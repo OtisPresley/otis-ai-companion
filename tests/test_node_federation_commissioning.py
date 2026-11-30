@@ -559,9 +559,12 @@ class TestFederationManager(unittest.TestCase):
         self.assertIsNotNone(res_audit)
         mock_comm.async_audit_unassigned.assert_called_once()
 
+        self.hass.auth.async_get_user = AsyncMock(return_value=MagicMock(is_admin=True))
+
         user_input_auto = MagicMock()
         user_input_auto.text = "Otis, please auto commission unassigned entities"
         user_input_auto.language = "en"
+        user_input_auto.context.user_id = "admin_user_1"
         user_input_auto.create_response = MagicMock(return_value=MagicMock())
 
         res_auto = asyncio.run(agent.async_process(user_input_auto))
@@ -586,6 +589,7 @@ class TestFederationManager(unittest.TestCase):
         user_input_sync = MagicMock()
         user_input_sync.text = "Otis, please sync edge nodes"
         user_input_sync.language = "en"
+        user_input_sync.context.user_id = "admin_user_1"
         user_input_sync.create_response = MagicMock(return_value=MagicMock())
 
         res_sync = asyncio.run(agent.async_process(user_input_sync))

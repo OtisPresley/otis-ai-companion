@@ -427,38 +427,3 @@ class AutonomousCommissioningManager:
             return {"success": True, "device_id": device_id, "area_id": area_id}
         except Exception as err:
             return {"success": False, "error": str(err)}
-
-
-async def async_remediate_entity_area_repairs(hass: Any) -> int:
-    """Remediate entities that trigger HA's 'entity_own_area_without_own_name' core repair.
-
-    If an entity belongs to a device and has an area assigned but no name of its own,
-    HA generates an 'entity_own_area_without_own_name' core repair issue.
-    This method safely moves the area assignment to the parent device and clears the entity's area_id
-    so it inherits the area cleanly, instantly resolving the repair.
-    """
-    entity_reg = er.async_get(hass)
-    device_reg = dr.async_get(hass)
-    remediated = 0
-
-    entities_list = list(entity_reg.entities.values()) if hasattr(entity_reg, "entities") else []
-    for entry in entities_list:
-        eid = getattr(entry, "entity_id", None)
-        aid = getattr(entry, "area_id", None)
-        did = getattr(entry, "device_id", None)
-        name = getattr(entry, "name", None)
-
-        if aid is not None and did is not None and not name:
-            try:
-                if hasattr(device_reg, "async_update_device"):
-                    device_reg.async_update_device(did, area_id=aid)
-                if hasattr(entity_reg, "async_update_entity"):
-                    entity_reg.async_update_entity(eid, area_id=None)
-                remediated += 1
-                _LOGGER.info("Remediated entity '%s' area into parent device '%s' to resolve repair issue", eid, did)
-            except Exception as err:
-                _LOGGER.debug("Could not remediate entity '%s': %s", eid, err)
-
-    if remediated > 0:
-        _LOGGER.info("Remediated %d entity area assignments to parent devices; core repairs resolved", remediated)
-    return remediated

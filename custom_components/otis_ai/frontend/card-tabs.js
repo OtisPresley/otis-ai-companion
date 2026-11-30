@@ -604,7 +604,7 @@ export const tabsMixin = {
         <div class="cap-block">
           <div class="cap-title">
             <span>Smart Home Maturity Score</span>
-            <span style="color: var(--otis-primary); font-weight: 700;">${mScore} / 100 • ${mStage}</span>
+            <span style="color: var(--otis-primary); font-weight: 700;">${Number(mScore) || 0} / 100 • ${this._escapeHtml(mStage)}</span>
           </div>
           <div class="maturity-bar-track">
             <div class="maturity-bar-fill" style="width: ${Math.min(100, Math.max(0, mScore))}%;"></div>
@@ -617,21 +617,21 @@ export const tabsMixin = {
           const isMax = val >= 20;
           return `
                   <div class="maturity-pill ${isMax ? "maturity-pill-max" : "maturity-pill-improve"}"
-                       data-cat="${c.key}"
-                       title="${tip.replace(/"/g, "&quot;")}">
+                       data-cat="${this._escapeHtml(c.key)}"
+                       title="${this._escapeHtml(tip)}">
                     <span class="maturity-pill-val">
-                      ${val}/20 ${isMax ? '<span style="color:#10b981; font-size:0.65rem;">✓</span>' : '<span style="color:#f59e0b; font-size:0.65rem;">↑</span>'}
+                      ${Number(val) || 0}/20 ${isMax ? '<span style="color:#10b981; font-size:0.65rem;">✓</span>' : '<span style="color:#f59e0b; font-size:0.65rem;">↑</span>'}
                     </span>
-                    <span class="maturity-pill-lbl">${c.label}</span>
+                    <span class="maturity-pill-lbl">${this._escapeHtml(c.label)}</span>
                     <div class="maturity-tooltip">
                       <div class="maturity-tooltip-header">
-                        <span>${c.label} (${val}/20)</span>
+                        <span>${this._escapeHtml(c.label)} (${Number(val) || 0}/20)</span>
                         <span class="maturity-tooltip-badge ${isMax ? "badge-max" : "badge-improve"}">
                           ${isMax ? "✓ Mature" : "Improve +"}
                         </span>
                       </div>
                       <div class="maturity-tooltip-body">
-                        ${tip}
+                        ${this._escapeHtml(tip)}
                       </div>
                       ${!isMax
               ? `<div class="maturity-tooltip-action">💡 Click to view recommendations in Feed ➔</div>`
@@ -1002,7 +1002,7 @@ export const tabsMixin = {
                       </span>
                     </div>
                     <div style="font-size: 0.68rem; color: var(--otis-text-muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px;">
-                      <span>⚡ Status: <strong>${arbitrage.ev_charging_plan.current_action ? arbitrage.ev_charging_plan.current_action.replace(/_/g, " ").toUpperCase() : "IDLE"}</strong> (${arbitrage.ev_charging_plan.current_ev_charge_kw || 0} kW)</span>
+                      <span>⚡ Status: <strong>${arbitrage.ev_charging_plan.current_action ? this._escapeHtml(String(arbitrage.ev_charging_plan.current_action).replace(/_/g, " ").toUpperCase()) : "IDLE"}</strong> (${Number(arbitrage.ev_charging_plan.current_ev_charge_kw) || 0} kW)</span>
                       <span>☀️ Solar Used: <strong>${(arbitrage.ev_charging_plan.solar_kwh_utilized || 0).toFixed(1)} kWh</strong> • Grid Off-Peak: <strong>${(arbitrage.ev_charging_plan.grid_kwh_utilized || 0).toFixed(1)} kWh</strong></span>
                     </div>
                   </div>
@@ -1999,7 +1999,7 @@ export const tabsMixin = {
                               <div>${this._escapeHtml(audit.summary || audit.safety_assessment || '')}</div>
                               ${tagList.length > 0
                   ? `<div style="display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px;">
-                                      ${tagList.map((t) => `<span class="tag-pill">${t === 'package' ? '📦 package' : t === 'person' ? '👤 person' : t === 'vehicle' ? '🚗 vehicle' : t}</span>`).join('')}
+                                      ${tagList.map((t) => `<span class="tag-pill">${t === 'package' ? '📦 package' : t === 'person' ? '👤 person' : t === 'vehicle' ? '🚗 vehicle' : this._escapeHtml(t)}</span>`).join('')}
                                     </div>`
                   : ''
                 }

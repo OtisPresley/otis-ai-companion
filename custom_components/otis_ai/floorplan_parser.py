@@ -827,7 +827,7 @@ class FloorplanParser:
         return await self._async_run_in_executor(self._read_svg_content_sync, full_path)
 
     def floorplan_exists(self) -> bool:
-        """Check if an interactive floorplan SVG already exists in www/."""
+        """Check if an interactive floorplan SVG already exists in managed storage."""
         if self._floorplan_exists or bool(self._cached_svg_room_bounds):
             return True
         if hasattr(self.hass, "config") and hasattr(self.hass.config, "path"):
@@ -3113,7 +3113,7 @@ class FloorplanParser:
                 box_classes.append("outdoor-box")
 
         sub_zones = room.get("sub_zones", [])
-        subzone_preview = html.escape(str(sub_zones[0])) if sub_zones else ""
+        subzone_preview = html.escape(str(sub_zones[0]), quote=True) if sub_zones else ""
 
         room_parts = [
             f'      <g class="room-group iso-room-group" data-area-id="{rid}" data-zone="{rzone}" data-iso-cx="{center[0]}" data-iso-cy="{center[1]}">\n',

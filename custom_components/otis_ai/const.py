@@ -12,7 +12,7 @@ except ImportError:
         SWITCH = "switch"
 
 DOMAIN = "otis_ai"
-INTEGRATION_VERSION = "0.3.15"
+INTEGRATION_VERSION = "0.4.4"
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,

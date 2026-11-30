@@ -179,7 +179,7 @@ export const floorplanMixin = {
               const seg = curPath.split("/").filter(Boolean)[0] || "command-center";
               const navPath = `/${seg}/area_${this._selectedRoomInfo.slug}`;
               return `
-                      <button type="button" class="btn-toolbar btn-nav-room" data-room-path="${navPath}" style="padding: 4px 10px; font-size: 0.75rem;">
+                      <button type="button" class="btn-toolbar btn-nav-room" data-room-path="${this._escapeHtml(navPath)}" style="padding: 4px 10px; font-size: 0.75rem;">
                         Open Room Controls →
                       </button>
                       `;
@@ -383,10 +383,10 @@ export const floorplanMixin = {
             class="floorplan-3d-room-shell ${isOccupied ? "is-occupied" : ""}"
             data-room-id="${this._escapeHtml(r.id)}"
             data-zone="${this._escapeHtml(r.zone)}"
-            data-x="${r.x}"
-            data-y="${r.y}"
-            data-w="${r.width}"
-            data-h="${r.height}"
+            data-x="${Number(r.x) || 0}"
+            data-y="${Number(r.y) || 0}"
+            data-w="${Number(r.width) || 0}"
+            data-h="${Number(r.height) || 0}"
             style="${isHidden ? "display: none; " : ""}left: ${pctX.toFixed(3)}%; top: ${pctY.toFixed(3)}%; width: ${pctW.toFixed(3)}%; height: ${pctH.toFixed(3)}%;"
           >
             <div class="floorplan-3d-wall floorplan-3d-wall-north"></div>
@@ -520,15 +520,15 @@ export const floorplanMixin = {
               <div
                 class="floorplan-device-pin ${isActive ? "is-active" : ""} ${this._editorActive ? "is-draggable" : ""}"
                 data-entity-id="${this._escapeHtml(eid)}"
-                data-x="${bx}"
-                data-y="${by}"
-                data-iso-x="${isoPt.x}"
-                data-iso-y="${isoPt.y}"
+                data-x="${Number(bx) || 0}"
+                data-y="${Number(by) || 0}"
+                data-iso-x="${Number(isoPt.x) || 0}"
+                data-iso-y="${Number(isoPt.y) || 0}"
                 data-is-upper="${isoPt.isUpper ? "1" : "0"}"
                 title="${this._escapeHtml(name)}: ${this._escapeHtml(state)}"
-                style="display: none; top: 0px; left: 0px; --paper-item-icon-color: ${pinColor}; --paper-item-icon-active-color: ${activeColor}; --state-icon-color: ${pinColor}; --state-icon-active-color: ${activeColor}; color: ${pinColor};"
+                style="display: none; top: 0px; left: 0px; --paper-item-icon-color: ${this._safeCssColor(pinColor)}; --paper-item-icon-active-color: ${this._safeCssColor(activeColor)}; --state-icon-color: ${this._safeCssColor(pinColor)}; --state-icon-active-color: ${this._safeCssColor(activeColor)}; color: ${this._safeCssColor(pinColor)};"
               >
-                <ha-state-icon style="color: ${pinColor}; --paper-item-icon-color: ${pinColor}; --state-icon-color: ${pinColor};"></ha-state-icon>
+                <ha-state-icon style="color: ${this._safeCssColor(pinColor)}; --paper-item-icon-color: ${this._safeCssColor(pinColor)}; --state-icon-color: ${this._safeCssColor(pinColor)};"></ha-state-icon>
               </div>
             `;
         })

@@ -265,9 +265,29 @@ class MacroManager:
         executed_details: list[dict[str, Any]] = []
         all_success = True
 
+        allowed_macro_domains = {
+            "light", "switch", "fan", "cover", "climate", "media_player",
+            "scene", "lock", "alarm_control_panel", "vacuum", "valve",
+            "water_heater", "humidifier", "select", "input_boolean",
+            "input_select", "input_number", "button", "input_button",
+            "remote", "siren", "notify", "tts", "homeassistant",
+        }
         for step in normalized_steps:
             domain = step["domain"]
             service = step["service"]
+            if domain not in allowed_macro_domains or (
+                domain == "homeassistant" and service not in ("turn_on", "turn_off", "toggle")
+            ):
+                executed_details.append({
+                    "step_index": step["step_index"],
+                    "name": step["name"],
+                    "domain": domain,
+                    "service": service,
+                    "status": "failed",
+                    "error": f"Disallowed macro service '{domain}.{service}'",
+                })
+                all_success = False
+                continue
             target = step["target"]
             service_data = dict(step.get("data") or {})
 
@@ -335,7 +355,9 @@ class MacroManager:
             ),
         }
 
-    async def async_rollback_macro(self, macro_id: str | None = None) -> dict[str, Any]:
+    async def async_rollback_macro(
+        self, macro_id: str | None = None, context: Any = None
+    ) -> dict[str, Any]:
         """Roll back an executed macro by restoring entities to their snapshotted states."""
         if not self._history:
             return {
@@ -379,6 +401,10 @@ class MacroManager:
         restored_entities: list[str] = []
         restore_errors: list[dict[str, Any]] = []
 
+        ctx_kwargs: dict[str, Any] = {"blocking": True}
+        if context is not None:
+            ctx_kwargs["context"] = context
+
         for entity_id, snap in snapshot.items():
             domain = entity_id.split(".", 1)[0]
             prev_state = snap.get("state")
@@ -387,7 +413,7 @@ class MacroManager:
             try:
                 if domain == "light":
                     if prev_state == "off":
-                        await self.hass.services.async_call("light", "turn_off", {"entity_id": entity_id}, blocking=True)
+                        await self.hass.services.async_call("light", "turn_off", {"entity_id": entity_id}, **ctx_kwargs)
                     else:
                         svc_data: dict[str, Any] = {"entity_id": entity_id}
                         if "brightness" in prev_attrs and prev_attrs["brightness"] is not None:
@@ -396,7 +422,7 @@ class MacroManager:
                             svc_data["color_temp"] = prev_attrs["color_temp"]
                         elif "rgb_color" in prev_attrs and prev_attrs["rgb_color"] is not None:
                             svc_data["rgb_color"] = prev_attrs["rgb_color"]
-                        await self.hass.services.async_call("light", "turn_on", svc_data, blocking=True)
+                        await self.hass.services.async_call("light", "turn_on", svc_data, **ctx_kwargs)
 
                 elif domain == "climate":
                     if "temperature" in prev_attrs and prev_attrs["temperature"] is not None:
@@ -404,35 +430,35 @@ class MacroManager:
                             "climate",
                             "set_temperature",
                             {"entity_id": entity_id, "temperature": prev_attrs["temperature"]},
-                            blocking=True,
+                            **ctx_kwargs,
                         )
                     if prev_state and prev_state not in ("unavailable", "unknown"):
                         await self.hass.services.async_call(
                             "climate",
                             "set_hvac_mode",
                             {"entity_id": entity_id, "hvac_mode": prev_state},
-                            blocking=True,
+                            **ctx_kwargs,
                         )
 
                 elif domain == "media_player":
                     if prev_state == "off":
-                        await self.hass.services.async_call("media_player", "turn_off", {"entity_id": entity_id}, blocking=True)
+                        await self.hass.services.async_call("media_player", "turn_off", {"entity_id": entity_id}, **ctx_kwargs)
                     else:
                         if prev_state in ("playing", "paused", "idle", "on"):
-                            await self.hass.services.async_call("media_player", "turn_on", {"entity_id": entity_id}, blocking=True)
+                            await self.hass.services.async_call("media_player", "turn_on", {"entity_id": entity_id}, **ctx_kwargs)
                             if "source" in prev_attrs and prev_attrs["source"]:
                                 await self.hass.services.async_call(
                                     "media_player",
                                     "select_source",
                                     {"entity_id": entity_id, "source": prev_attrs["source"]},
-                                    blocking=True,
+                                    **ctx_kwargs,
                                 )
                             if "volume_level" in prev_attrs and prev_attrs["volume_level"] is not None:
                                 await self.hass.services.async_call(
                                     "media_player",
                                     "volume_set",
                                     {"entity_id": entity_id, "volume_level": prev_attrs["volume_level"]},
-                                    blocking=True,
+                                    **ctx_kwargs,
                                 )
 
                 elif domain == "cover":
@@ -442,31 +468,31 @@ class MacroManager:
                             "cover",
                             "set_cover_position",
                             {"entity_id": entity_id, "position": curr_pos},
-                            blocking=True,
+                            **ctx_kwargs,
                         )
                     elif prev_state == "closed":
-                        await self.hass.services.async_call("cover", "close_cover", {"entity_id": entity_id}, blocking=True)
+                        await self.hass.services.async_call("cover", "close_cover", {"entity_id": entity_id}, **ctx_kwargs)
                     elif prev_state == "open":
-                        await self.hass.services.async_call("cover", "open_cover", {"entity_id": entity_id}, blocking=True)
+                        await self.hass.services.async_call("cover", "open_cover", {"entity_id": entity_id}, **ctx_kwargs)
 
                 elif domain == "lock":
                     if prev_state == "locked":
-                        await self.hass.services.async_call("lock", "lock", {"entity_id": entity_id}, blocking=True)
+                        await self.hass.services.async_call("lock", "lock", {"entity_id": entity_id}, **ctx_kwargs)
                     elif prev_state == "unlocked":
-                        await self.hass.services.async_call("lock", "unlock", {"entity_id": entity_id}, blocking=True)
+                        await self.hass.services.async_call("lock", "unlock", {"entity_id": entity_id}, **ctx_kwargs)
 
                 elif domain == "switch":
                     if prev_state == "on":
-                        await self.hass.services.async_call("switch", "turn_on", {"entity_id": entity_id}, blocking=True)
+                        await self.hass.services.async_call("switch", "turn_on", {"entity_id": entity_id}, **ctx_kwargs)
                     else:
-                        await self.hass.services.async_call("switch", "turn_off", {"entity_id": entity_id}, blocking=True)
+                        await self.hass.services.async_call("switch", "turn_off", {"entity_id": entity_id}, **ctx_kwargs)
 
                 else:
                     # Generic fallback
                     if prev_state == "on":
-                        await self.hass.services.async_call("homeassistant", "turn_on", {"entity_id": entity_id}, blocking=True)
+                        await self.hass.services.async_call("homeassistant", "turn_on", {"entity_id": entity_id}, **ctx_kwargs)
                     elif prev_state == "off":
-                        await self.hass.services.async_call("homeassistant", "turn_off", {"entity_id": entity_id}, blocking=True)
+                        await self.hass.services.async_call("homeassistant", "turn_off", {"entity_id": entity_id}, **ctx_kwargs)
 
                 restored_entities.append(entity_id)
             except Exception as r_err:

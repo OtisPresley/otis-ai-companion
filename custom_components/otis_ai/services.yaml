@@ -368,20 +368,14 @@ create_command_center:
 
 execute_macro:
   name: Execute Macro Sequence
-  description: Execute a multi-step smart home macro sequence with pre-flight safety checks and prior state snapshotting for 1-click rollback.
+  description: Execute a built-in smart home macro template (or admin-provided allowlisted steps) with pre-flight safety checks and prior state snapshotting for 1-click rollback.
   fields:
     macro_name:
       name: Macro Name / Template
-      description: Built-in macro template name ('movie_night', 'goodnight', 'party_mode', 'away_mode', 'welcome_home') or custom display name.
+      description: Built-in macro template name ('movie_night', 'goodnight', 'party_mode', 'away_mode', 'welcome_home').
       required: false
       selector:
         text:
-    steps:
-      name: Macro Steps
-      description: Optional list of customized action steps to execute sequentially.
-      required: false
-      selector:
-        object:
     confirmed:
       name: Confirmed
       description: Explicit confirmation flag to bypass pre-flight safety prompts for critical steps (e.g. locks/disarm).
@@ -1799,12 +1793,12 @@ arbitrate_satellite_audio:
         text:
 
 manage_local_llm_addon:
-  name: Manage Otis Edge AI (Ollama) Add-on
-  description: Inspect hardware suitability, install, start, stop, restart, or manage models on the Otis Edge AI (Ollama) Supervisor Add-on.
+  name: Manage Local Ollama Endpoint & Models
+  description: Inspect host hardware suitability, query endpoint status, or pull/switch/delete models on the configured Ollama HTTP endpoint (returns Add-on Store guidance for add-on lifecycle actions).
   fields:
     action:
       name: Action
-      description: Lifecycle or model action to perform on the Otis Edge AI (Ollama) add-on.
+      description: Endpoint status, suitability check, or HTTP Ollama model operation.
       required: false
       default: status
       selector:
@@ -1812,10 +1806,6 @@ manage_local_llm_addon:
           options:
             - status
             - suitability
-            - install
-            - start
-            - stop
-            - restart
             - pull_model
             - set_model
             - delete_model

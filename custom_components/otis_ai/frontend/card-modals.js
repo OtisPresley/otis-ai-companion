@@ -138,7 +138,7 @@ export const modalsMixin = {
               type="text"
               id="add-marker-search-input"
               placeholder="🔍 Search by room name, device, domain, or entity ID..."
-              value="${this._addMarkerFilter || ""}"
+              value="${this._escapeHtml(this._addMarkerFilter || "")}"
               style="width: 100%; box-sizing: border-box; padding: 9px 14px; background: rgba(0,0,0,0.35); border: 1px solid var(--otis-surface-border); border-radius: 8px; color: var(--otis-text); font-size: 0.82rem;"
             />
           </div>
@@ -600,29 +600,34 @@ export const modalsMixin = {
               <div class="theme-grid" style="margin-bottom: 14px;">
                 ${customThemes
           .map(
-            (th) => `
-                  <div class="theme-card" style="border-left: 3px solid ${th.preview.primary};">
+            (th) => {
+              const pPrimary = this._safeCssColor(th.preview?.primary, "#38bdf8");
+              const pAccent = this._safeCssColor(th.preview?.accent, "#a855f7");
+              const pBg = this._safeCssColor(th.preview?.background, "#0f172a");
+              return `
+                  <div class="theme-card" style="border-left: 3px solid ${pPrimary};">
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                       <span style="font-weight: 700; font-size: 0.85rem; color: var(--otis-text);">${this._escapeHtml(th.title)}</span>
                       <div class="theme-swatches">
-                        <span class="theme-swatch" style="background: ${th.preview.primary};" title="Primary"></span>
-                        <span class="theme-swatch" style="background: ${th.preview.accent};" title="Accent"></span>
-                        <span class="theme-swatch" style="background: ${th.preview.background};" title="Background"></span>
+                        <span class="theme-swatch" style="background: ${pPrimary};" title="Primary"></span>
+                        <span class="theme-swatch" style="background: ${pAccent};" title="Accent"></span>
+                        <span class="theme-swatch" style="background: ${pBg};" title="Background"></span>
                       </div>
                     </div>
                     <div style="font-size: 0.72rem; color: var(--otis-text-muted);">
-                      Radius: ${th.border_radius} • File: ${th.file_name}
+                      Radius: ${this._escapeHtml(th.border_radius)} • File: ${this._escapeHtml(th.file_name)}
                     </div>
                     <div style="display: flex; gap: 6px; margin-top: 4px;">
-                      <button type="button" class="btn-modal-primary btn-apply-theme" data-theme-key="${th.theme_key}" style="flex: 1; padding: 4px 8px; font-size: 0.75rem;">
+                      <button type="button" class="btn-modal-primary btn-apply-theme" data-theme-key="${this._escapeHtml(th.theme_key)}" style="flex: 1; padding: 4px 8px; font-size: 0.75rem;">
                         ⚡ Apply Live
                       </button>
-                      <button type="button" class="btn-toolbar btn-delete-theme" data-theme-key="${th.theme_key}" style="padding: 4px 8px; color: #f43f5e;" title="Delete Theme">
+                      <button type="button" class="btn-toolbar btn-delete-theme" data-theme-key="${this._escapeHtml(th.theme_key)}" style="padding: 4px 8px; color: #f43f5e;" title="Delete Theme">
                         🗑️
                       </button>
                     </div>
                   </div>
-                `
+                `;
+            }
           )
           .join("")}
               </div>
@@ -639,24 +644,29 @@ export const modalsMixin = {
             <div class="theme-grid">
               ${presets
         .map(
-          (p) => `
-                <div class="theme-card" style="border-left: 3px solid ${p.preview.primary};">
+          (p) => {
+            const pPrimary = this._safeCssColor(p.preview?.primary, "#38bdf8");
+            const pAccent = this._safeCssColor(p.preview?.accent, "#a855f7");
+            const pBg = this._safeCssColor(p.preview?.background, "#0f172a");
+            return `
+                <div class="theme-card" style="border-left: 3px solid ${pPrimary};">
                   <div style="display: flex; justify-content: space-between; align-items: center;">
                     <span style="font-weight: 700; font-size: 0.85rem; color: var(--otis-text);">${this._escapeHtml(p.name)}</span>
                     <div class="theme-swatches">
-                      <span class="theme-swatch" style="background: ${p.preview.primary};" title="Primary"></span>
-                      <span class="theme-swatch" style="background: ${p.preview.accent};" title="Accent"></span>
-                      <span class="theme-swatch" style="background: ${p.preview.background};" title="Background"></span>
+                      <span class="theme-swatch" style="background: ${pPrimary};" title="Primary"></span>
+                      <span class="theme-swatch" style="background: ${pAccent};" title="Accent"></span>
+                      <span class="theme-swatch" style="background: ${pBg};" title="Background"></span>
                     </div>
                   </div>
                   <div style="font-size: 0.72rem; color: var(--otis-text-muted); line-height: 1.35;">
                     ${this._escapeHtml(p.description || "Master aesthetic profile")}
                   </div>
-                  <button type="button" class="btn-modal-secondary btn-generate-preset" data-preset-key="${p.key}" style="padding: 4px 8px; font-size: 0.75rem; margin-top: 4px;">
+                  <button type="button" class="btn-modal-secondary btn-generate-preset" data-preset-key="${this._escapeHtml(p.key)}" style="padding: 4px 8px; font-size: 0.75rem; margin-top: 4px;">
                     ✨ Generate & Set Live
                   </button>
                 </div>
-              `
+              `;
+          }
         )
         .join("")}
             </div>
@@ -1375,7 +1385,7 @@ export const modalsMixin = {
             <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start; gap: 6px;">
               <div class="rules-setting-label">Temporary Guest Door Lock Code:</div>
               <div class="rules-setting-desc">Auto-programmed only to the locks and slot you select below when Guest Mode is turned ON, and cleared when OFF.</div>
-              <input type="text" id="wiz-guest-code" value="${this._escapeHtml(w.guestLockCode || "")}" placeholder="e.g. 4411" style="width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              <input type="password" id="wiz-guest-code" value="${w.guestLockCode && w.guestLockCode !== "[REDACTED]" ? this._escapeHtml(w.guestLockCode) : ""}" data-redacted="${w.guestLockCode === "[REDACTED]" ? "1" : "0"}" placeholder="${w.guestLockCode === "[REDACTED]" ? "Saved — enter new code to change" : "e.g. 4411"}" autocomplete="new-password" style="width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
               <div style="display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 4px;">
                 <span style="font-size: 0.78rem; color: var(--otis-text-muted); white-space: nowrap;">Usercode Slot (Z-Wave JS):</span>
                 <input type="number" id="wiz-guest-slot" min="1" max="250" value="${Number(w.guestLockSlot) || 9}" style="width: 90px; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />

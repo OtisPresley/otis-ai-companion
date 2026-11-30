@@ -163,7 +163,15 @@ class FederationManager:
 
         await self.async_save()
         self.publish_telemetry()
-        return self._nodes[node_id]
+        return self._mask_node_secret(self._nodes[node_id])
+
+    @staticmethod
+    def _mask_node_secret(node: dict[str, Any]) -> dict[str, Any]:
+        """Return a shallow copy of a node record with any bearer token redacted."""
+        masked = dict(node)
+        if "token" in masked:
+            masked["token"] = "***" if masked["token"] else ""
+        return masked
 
     async def async_remove_node(self, node_id: str) -> bool:
         """Remove a federated node from the registry."""
@@ -180,10 +188,10 @@ class FederationManager:
         return False
 
     async def async_get_nodes(self) -> list[dict[str, Any]]:
-        """Return all registered federated nodes."""
+        """Return all registered federated nodes with tokens redacted."""
         if not self._loaded:
             await self.async_load()
-        return list(self._nodes.values())
+        return [self._mask_node_secret(n) for n in self._nodes.values()]
 
     async def async_ping_node(self, node_id: str) -> dict[str, Any]:
         """Ping a remote node to check online status, round-trip latency, and version."""

@@ -621,29 +621,36 @@ class TestOtisAICore(unittest.TestCase):
         self.assertEqual(result, resp_success)
 
     def test_automation_manager(self):
-        """Test the AutomationManager class."""
-        from custom_components.otis_ai.automation_manager import AutomationManager
-        
-        self.hass.config.path = MagicMock(side_effect=lambda x: f"/config/{x}")
-        manager = AutomationManager(self.hass)
-        
-        # Test writing automation into store (zero user YAML writes)
-        manager._auto_store.async_load = AsyncMock(return_value=[])
-        manager._auto_store.async_save = AsyncMock()
-        
-        # Test writing automation
-        import asyncio
-        auto_data = {"alias": "Test Auto", "trigger": [], "action": []}
-        auto_id = asyncio.run(manager.async_write_automation(auto_data))
-        
-        self.assertIsNotNone(auto_id)
-        self.assertEqual(auto_data["id"], auto_id)
-        manager._auto_store.async_save.assert_called_once()
-        
-        # Test reloading
-        self.hass.services.async_call = AsyncMock()
-        asyncio.run(manager.async_reload_automations())
-        self.hass.services.async_call.assert_called_with("automation", "reload")
+        """Test the AutomationManager read-only YAML loading and no-alias dumping."""
+        import tempfile
+        from custom_components.otis_ai.automation_manager import AutomationManager, SafeNoAliasDumper
+        import yaml
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            auto_path = os.path.join(tmp_dir, "automations.yaml")
+            scripts_path = os.path.join(tmp_dir, "scripts.yaml")
+            with open(auto_path, "w") as f:
+                f.write("- id: test_auto_1\n  alias: Test Auto\n  trigger: []\n  action: []\n")
+            with open(scripts_path, "w") as f:
+                f.write("test_script:\n  alias: Test Script\n  sequence: []\n")
+
+            self.hass.config.path = MagicMock(side_effect=lambda x: os.path.join(tmp_dir, x))
+            self.hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *args: fn(*args))
+            manager = AutomationManager(self.hass)
+
+            # Verify zero raw write helpers or dead internal stores exist
+            self.assertFalse(hasattr(manager, "async_write_automation"))
+            self.assertFalse(hasattr(manager, "_auto_store"))
+
+            autos = asyncio.run(manager.async_read_automations())
+            scripts = asyncio.run(manager.async_read_scripts())
+            self.assertEqual(len(autos), 1)
+            self.assertEqual(autos[0]["alias"], "Test Auto")
+            self.assertIn("test_script", scripts)
+
+            shared = ["light.porch"]
+            dumped = yaml.dump({"a": shared, "b": shared}, Dumper=SafeNoAliasDumper)
+            self.assertNotIn("&id", dumped)
 
     def test_conversation_agent_wizard_proposal(self):
         """Test that the agent parses proposed YAML from the LLM and stores it."""
@@ -4150,20 +4157,23 @@ class TestMacroManager(unittest.TestCase):
         self.assertIn("Otis Energy & Load Orchestrator", speech1)
         self.assertIn("150.0 W", speech1)
 
-        # 2. Trigger load shed
+        # 2. Trigger load shed (admin context required)
+        self.hass.auth.async_get_user = AsyncMock(return_value=MagicMock(is_admin=True))
         u2 = MagicMock()
         u2.text = "Shed non-essential loads for peak hours"
         u2.conversation_id = "test_conv_energy"
+        u2.context.user_id = "admin_user_1"
         u2.create_response = MagicMock(return_value="mock_resp")
         asyncio.run(agent.async_process(u2))
         speech2 = u2.create_response.call_args[1]["speech"]
         self.assertIn("Dynamic Load Shedding Executed", speech2)
         self.assertIn("switch.pool_pump", speech2)
 
-        # 3. Restore shedded loads
+        # 3. Restore shedded loads (admin context required)
         u3 = MagicMock()
         u3.text = "Restore shedded loads"
         u3.conversation_id = "test_conv_energy"
+        u3.context.user_id = "admin_user_1"
         u3.create_response = MagicMock(return_value="mock_resp")
         asyncio.run(agent.async_process(u3))
         speech3 = u3.create_response.call_args[1]["speech"]
@@ -4969,37 +4979,23 @@ class TestModernSectionsDashboardGeneration(unittest.TestCase):
         self.assertIn("Voice Satellites", adopt_voice["title"])
 
     def test_async_write_blueprint_and_reload(self):
-        """Test writing and reloading automation blueprints in AutomationManager."""
-        from custom_components.otis_ai.automation_manager import AutomationManager
+        """Test read-only blueprint snippet inspection and absence of dead blueprint stores."""
+        from custom_components.otis_ai.automation_manager import AutomationManager, _read_blueprint_snippet
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             self.hass.config.path = lambda *args: os.path.join(tmp_dir, *args)
             self.hass.async_add_executor_job = AsyncMock(side_effect=lambda func, *args: func(*args))
             mgr = AutomationManager(self.hass)
-            mgr._bp_store.async_load = AsyncMock(return_value={})
-            mgr._bp_store.async_save = AsyncMock()
+            self.assertFalse(hasattr(mgr, "_bp_store"))
+            self.assertFalse(hasattr(mgr, "async_write_blueprint"))
 
-            bp_subpath = "lighting/test_adaptive_lighting.yaml"
-            bp_content = {
-                "blueprint": {
-                    "name": "Test Adaptive Lights",
-                    "domain": "automation",
-                    "input": {},
-                },
-                "mode": "single",
-                "trigger": [],
-                "action": [],
-            }
+            bp_file = os.path.join(tmp_dir, "test_adaptive_lighting.yaml")
+            with open(bp_file, "w") as f:
+                f.write("blueprint:\n  name: Test Adaptive Lights\n  domain: automation\n")
 
-            written_path = asyncio.run(mgr.async_write_blueprint(bp_subpath, bp_content))
-            self.assertEqual(written_path, bp_subpath)
-            mgr._bp_store.async_save.assert_called_once()
-            saved_dict = mgr._bp_store.async_save.call_args[0][0]
-            self.assertEqual(saved_dict[bp_subpath]["blueprint"]["name"], "Test Adaptive Lights")
-
-            # Traversal attempt should raise ValueError
-            with self.assertRaises(ValueError):
-                asyncio.run(mgr.async_write_blueprint("../escaped.yaml", "bad"))
+            snippet = _read_blueprint_snippet(bp_file)
+            self.assertIsNotNone(snippet)
+            self.assertIn("Test Adaptive Lights", snippet)
 
     def test_extract_pending_blueprint_from_speech(self):
         """Test extracting pending blueprint from model speech response."""
@@ -5223,9 +5219,11 @@ action:
         agent = OtisAIConversationAgent(self.hass, entry, engine, manager)
         agent.dashboard_manager = dm
 
+        self.hass.auth.async_get_user = AsyncMock(return_value=MagicMock(is_admin=True))
         u_input = MagicMock()
         u_input.text = "Please regenerate my dashboards and command center"
         u_input.conversation_id = "test_conv_regen"
+        u_input.context.user_id = "admin_user_1"
         u_input.create_response = MagicMock(side_effect=lambda speech, **kwargs: MagicMock(speech={"plain": {"speech": speech}}))
 
         res = asyncio.run(agent.async_process(u_input))
@@ -5360,9 +5358,11 @@ action:
         fp.async_unpin_entity = AsyncMock(return_value={"success": True})
 
         # Test Pin intent
+        self.hass.auth.async_get_user = AsyncMock(return_value=MagicMock(is_admin=True))
         u_pin = MagicMock()
         u_pin.text = "Pin dining chandelier to dining room on the floorplan"
         u_pin.conversation_id = "test_conv_fp"
+        u_pin.context.user_id = "admin_user_1"
         u_pin.create_response = MagicMock(side_effect=lambda speech, **kwargs: MagicMock(speech={"plain": {"speech": speech}}))
         res_conv_pin = asyncio.run(agent.async_process(u_pin))
         speech_pin = res_conv_pin.response.speech.get("plain", {}).get("speech", "")
@@ -5373,6 +5373,7 @@ action:
         u_unpin = MagicMock()
         u_unpin.text = "Unpin light.dining_chandelier from the floorplan"
         u_unpin.conversation_id = "test_conv_fp"
+        u_unpin.context.user_id = "admin_user_1"
         u_unpin.create_response = MagicMock(side_effect=lambda speech, **kwargs: MagicMock(speech={"plain": {"speech": speech}}))
         res_conv_unpin = asyncio.run(agent.async_process(u_unpin))
         speech_unpin = res_conv_unpin.response.speech.get("plain", {}).get("speech", "")
@@ -5464,10 +5465,12 @@ action:
         manager = MagicMock()
         agent = OtisAIConversationAgent(self.hass, entry, engine, manager, sentinel_manager=sm)
 
-        # Remediate intent
+        # Remediate intent (admin context required)
+        self.hass.auth.async_get_user = AsyncMock(return_value=MagicMock(is_admin=True))
         u_rem = MagicMock()
         u_rem.text = "Remediate anomalies and heal network"
         u_rem.conversation_id = "test_conv_sentinel"
+        u_rem.context.user_id = "admin_user_1"
         u_rem.create_response = MagicMock(side_effect=lambda speech, **kwargs: MagicMock(speech={"plain": {"speech": speech}}))
         res_conv_rem = asyncio.run(agent.async_process(u_rem))
         speech_rem = res_conv_rem.response.speech.get("plain", {}).get("speech", "")
@@ -5957,9 +5960,11 @@ action:
 
         agent = OtisAIConversationAgent(self.hass, entry, engine, manager)
 
+        self.hass.auth.async_get_user = AsyncMock(return_value=MagicMock(is_admin=True))
         user_input = MagicMock()
         user_input.text = "I see the problem. Notify Router was overwritten! The majority of it is missing. Can you help me find the latest backup with the full script in it and restore just that one script?"
         user_input.conversation_id = "recov_test"
+        user_input.context.user_id = "admin_user_1"
         user_input.create_response = MagicMock(side_effect=lambda speech, **kwargs: MagicMock(speech={"plain": {"speech": speech}}))
 
         result = asyncio.run(agent.async_process(user_input))

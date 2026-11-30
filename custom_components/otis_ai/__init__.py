@@ -535,7 +535,7 @@ def _register_admin_service(
 async def _async_is_admin_context(hass: HomeAssistant, context: Any) -> bool:
     """Return True if the caller context belongs to a Home Assistant administrator."""
     user_id = getattr(context, "user_id", None) if context else None
-    if not user_id:
+    if not isinstance(user_id, str) or not user_id:
         return False
     auth = getattr(hass, "auth", None)
     if auth and hasattr(auth, "async_get_user"):
@@ -601,6 +601,12 @@ class OtisWalkthroughUploadView(HomeAssistantView):
 
     async def post(self, request: web.Request) -> web.Response:
         """Handle uploaded video file(s), overwriting previous uploads to manage disk space."""
+        hass_user = request.get("hass_user") if hasattr(request, "get") else None
+        if hass_user is not None and getattr(hass_user, "is_admin", None) is False:
+            return web.json_response(
+                {"success": False, "error": "Unauthorized: Admin privileges required to upload walkthroughs."},
+                status=403,
+            )
         _LOGGER.info("Received video walkthrough upload request")
         if request.content_length and request.content_length > MAX_UPLOAD_SIZE_BYTES:
             _LOGGER.warning(
@@ -1018,13 +1024,13 @@ class OtisIssueReporterView(HomeAssistantView):
     async def get(self, request: web.Request) -> web.Response:
         """Handle issue reporter queries (diagnostics, device_code, poll_token, tracked_issues)."""
         hass_user = request.get("hass_user")
+        if not hass_user or not getattr(hass_user, "is_admin", False):
+            return web.json_response(
+                {"success": False, "error": "Unauthorized: Admin privileges required for issue reporter diagnostics."},
+                status=403,
+            )
         action = str(request.query.get("action") or "diagnostics").strip()
         if action == "diagnostics":
-            if not hass_user or not getattr(hass_user, "is_admin", False):
-                return web.json_response(
-                    {"success": False, "error": "Unauthorized: Admin privileges required to audit system logs."},
-                    status=403,
-                )
             if not self.log_monitor:
                 return web.json_response({"success": False, "error": "LogMonitor not initialized"}, status=503)
             audit = await self.log_monitor.async_audit_logs()
@@ -2631,7 +2637,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def handle_run_sentinel_watchdog(call) -> ServiceResponse:
         """Handle service call to run Sentinel watchdog audit."""
         _LOGGER.debug("Service 'run_sentinel_watchdog' triggered with data: %s", call.data)
-        auto_remediate = call.data.get("auto_remediate", False)
+        auto_remediate = bool(call.data.get("auto_remediate", False))
+        if auto_remediate:
+            ctx = getattr(call, "context", None)
+            uid = getattr(ctx, "user_id", None) if ctx else None
+            if isinstance(uid, str) and uid and not await _async_is_admin_context(hass, ctx):
+                raise Unauthorized(context=ctx, permission="admin")
         eng = _get_engine()
         sm = _get_sentinel_manager()
         anomalies = await sm.async_scan_all_anomalies(auto_remediate=auto_remediate)
@@ -2714,6 +2725,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         confirmed = call.data.get("confirmed", False)
         macro_id = call.data.get("macro_id")
 
+        if steps:
+            ctx = getattr(call, "context", None)
+            uid = getattr(ctx, "user_id", None) if ctx else None
+            if isinstance(uid, str) and uid and not await _async_is_admin_context(hass, ctx):
+                raise Unauthorized(context=ctx, permission="admin")
+
         if not steps and macro_name:
             cap_map = await eng.async_build_capability_map()
             smart = mm.build_smart_macro(macro_name, capability_map=cap_map)
@@ -2734,7 +2751,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.debug("Service 'rollback_macro' triggered: %s", call.data)
         mm = _get_macro_manager()
         macro_id = call.data.get("macro_id")
-        res = await mm.async_rollback_macro(macro_id=macro_id)
+        res = await mm.async_rollback_macro(macro_id=macro_id, context=getattr(call, "context", None))
         return res
 
     async def handle_cancel_preconditioning(call) -> ServiceResponse:
@@ -3663,7 +3680,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_AUTO_COMMISSION_ENTITIES, handle_auto_commission_entities, True),
         (SERVICE_REGISTER_FEDERATED_NODE, handle_register_federated_node, True),
         (SERVICE_REMOVE_FEDERATED_NODE, handle_remove_federated_node, True),
-        (SERVICE_SYNC_FEDERATED_NODES, handle_sync_federated_nodes, False),
+        (SERVICE_SYNC_FEDERATED_NODES, handle_sync_federated_nodes, True),
         (SERVICE_CALL_REMOTE_SERVICE, handle_call_remote_service, True),
         (SERVICE_GET_FEDERATION_STATUS, handle_get_federation_status, False),
         (SERVICE_BROADCAST_CLUSTER_MESSAGE, handle_broadcast_cluster_message, True),
@@ -3686,7 +3703,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_QUERY_KNOWLEDGE, handle_query_knowledge_base, False),
         (SERVICE_INDEX_ENTITY_HISTORY, handle_index_entity_history, True),
         (SERVICE_CLEAR_KNOWLEDGE, handle_clear_knowledge_base, True),
-        (SERVICE_SYNC_ENTITY_TELEMETRY, handle_sync_entity_telemetry, False),
+        (SERVICE_SYNC_ENTITY_TELEMETRY, handle_sync_entity_telemetry, True),
         (SERVICE_INDEX_DEVICE_MANUAL, handle_index_device_manual, True),
         (SERVICE_TOGGLE_AUDIO_FOLLOW, handle_toggle_audio_follow, True),
         (SERVICE_TOGGLE_VOICE_ANNOUNCEMENTS, handle_toggle_voice_announcements, True),
@@ -4475,6 +4492,7 @@ class OtisAIConversationAgent(AbstractAgent):
                         steps=pending_m["steps"],
                         confirmed=True,
                         macro_id=pending_m.get("macro_id"),
+                        context=getattr(user_input, "context", None),
                     )
                     if res.get("success"):
                         speech = (
@@ -4502,7 +4520,9 @@ class OtisAIConversationAgent(AbstractAgent):
         # Check for rollback / undo commands
         if any(w in user_text for w in ("rollback", "undo macro", "revert macro", "undo last macro", "rollback macro", "undo action", "revert changes", "undo changes")):
             if self.macro_manager:
-                res = await self.macro_manager.async_rollback_macro()
+                res = await self.macro_manager.async_rollback_macro(
+                    context=getattr(user_input, "context", None)
+                )
                 if res.get("success"):
                     count = res.get("restored_count", 0)
                     speech = (
@@ -4521,6 +4541,8 @@ class OtisAIConversationAgent(AbstractAgent):
             or ("majority of it is missing" in user_text)
         )
         if is_backup_recovery_query and getattr(self, "automation_manager", None):
+            if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                return self._create_response(user_input, "🔒 Only Home Assistant administrators can inspect configuration snapshots.")
             fire_progress("recovery", "Auditing Backups & Snapshots", "Searching historical backups & configuration snapshots...")
             target_name = None
             quoted = re.findall(r'["\']([^"\']{3,})["\']', user_input.text)
@@ -4659,6 +4681,7 @@ class OtisAIConversationAgent(AbstractAgent):
                     macro_name=macro_plan["name"],
                     steps=macro_plan["steps"],
                     confirmed=True,
+                    context=getattr(user_input, "context", None),
                 )
                 lines = [f"🚀 **{macro_plan['name']} Activated!**\n"]
                 for s_i, s in enumerate(macro_plan["steps"], 1):
@@ -4772,6 +4795,8 @@ class OtisAIConversationAgent(AbstractAgent):
                     re.IGNORECASE,
                 )
                 if unpin_m:
+                    if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                        return self._create_response(user_input, "🔒 Only Home Assistant administrators can modify floor plan pins.")
                     raw_target = unpin_m.group(1).strip()
                     raw_target = re.sub(r"\s+from\s+(?:the\s+)?floor\s*plan\s*$", "", raw_target, flags=re.IGNORECASE).strip()
                     cap_map = await self.engine.async_build_capability_map() if hasattr(self.engine, "async_build_capability_map") else {}
@@ -4798,6 +4823,8 @@ class OtisAIConversationAgent(AbstractAgent):
                     re.IGNORECASE,
                 )
                 if pin_m:
+                    if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                        return self._create_response(user_input, "🔒 Only Home Assistant administrators can modify floor plan pins.")
                     raw_ent = pin_m.group(1).strip()
                     raw_dest = pin_m.group(2).strip()
                     raw_dest = re.sub(r"\s+on\s+(?:the\s+)?floor\s*plan\s*$", "", raw_dest, flags=re.IGNORECASE).strip()
@@ -4854,6 +4881,8 @@ class OtisAIConversationAgent(AbstractAgent):
             "sentinel auto heal", "sentinel auto-heal", "fix sentinel alerts", "remediate all alerts",
             "self heal", "self-heal", "heal smart home"
         )):
+            if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                return self._create_response(user_input, "🔒 Only Home Assistant administrators can run Sentinel auto-remediations.")
             anomalies = await self.sentinel_manager.async_scan_all_anomalies(auto_remediate=True)
             remediated_count = getattr(self.sentinel_manager, "last_remediated_count", 0)
             if remediated_count > 0:
@@ -5016,6 +5045,8 @@ class OtisAIConversationAgent(AbstractAgent):
             "shed non-essential loads", "shed non essentials", "shed peak loads",
             "load shedding", "shed load", "shed loads", "cut peak power", "cut power"
         )):
+            if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                return self._create_response(user_input, "🔒 Only Home Assistant administrators can execute load shedding.")
             fire_progress("macro", "Executing Load Shed", "Snapshotting states & shedding deferrable loads")
             res = await self.energy_manager.async_execute_load_shed(tier=1)
             if res.get("success"):
@@ -5034,6 +5065,8 @@ class OtisAIConversationAgent(AbstractAgent):
             "restore shedded loads", "restore shed loads", "undo load shed",
             "restore shedded", "restore power loads"
         )):
+            if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                return self._create_response(user_input, "🔒 Only Home Assistant administrators can restore shed loads.")
             fire_progress("macro", "Restoring Loads", "Restoring shedded loads to prior snapshot states")
             res = await self.energy_manager.async_restore_shed_loads()
             return self._create_response(user_input, res.get("message", res.get("error", "")))
@@ -5042,6 +5075,8 @@ class OtisAIConversationAgent(AbstractAgent):
         if self.energy_manager and any(w in user_lower for w in (
             "execute energy arbitrage", "execute arbitrage", "apply energy schedule", "dispatch energy arbitrage"
         )):
+            if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                return self._create_response(user_input, "🔒 Only Home Assistant administrators can execute energy arbitrage.")
             fire_progress("macro", "Executing Arbitrage Dispatch", "Applying recommended battery & EV charging states")
             res = await self.energy_manager.async_execute_energy_arbitrage(dry_run=False)
             speech = (
@@ -5266,6 +5301,8 @@ class OtisAIConversationAgent(AbstractAgent):
         if getattr(self, "federation_manager", None) and any(w in user_lower for w in (
             "sync nodes", "sync edge nodes", "synchronize nodes", "synchronize edge nodes", "sync federated", "synchronize cluster"
         )):
+            if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                return self._create_response(user_input, "🔒 Only Home Assistant administrators can synchronize federated edge nodes.")
             fire_progress("domain", "Federation Sync", "Synchronizing entity states from all active edge nodes")
             sync_res = await self.federation_manager.async_sync_all_nodes()
             synced_count = sync_res.get("synced_nodes", 0)
@@ -5312,6 +5349,8 @@ class OtisAIConversationAgent(AbstractAgent):
             "reset dismissed", "restore dismissed", "reset ignored", "restore ignored", "clear dismissed recommendations"
         ))
         if is_reset_recs and getattr(self, "rules_manager", None):
+            if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                return self._create_response(user_input, "🔒 Only Home Assistant administrators can reset dismissed recommendations.")
             await self.rules_manager.async_reset_dismissed_recommendations()
             if hasattr(self.engine, "invalidate_cache"):
                 self.engine.invalidate_cache()
@@ -7959,7 +7998,7 @@ class DiscoveryEngine:
             if not include_suggestions:
                 cached["proactive_suggestions"] = []
             if getattr(self, "rules_manager", None):
-                cached["user_rules"] = self.rules_manager.get_rules()
+                cached["user_rules"] = scrub_sensitive_rules(self.rules_manager.get_rules())
             return cached
 
         _LOGGER.debug("Discovery Engine: Starting registry scan...")
@@ -8235,7 +8274,7 @@ class DiscoveryEngine:
 
         user_rules = {}
         if getattr(self, "rules_manager", None):
-            user_rules = self.rules_manager.get_rules()
+            user_rules = scrub_sensitive_rules(self.rules_manager.get_rules())
         cap_map["user_rules"] = user_rules
 
         reasoning_timeout = DEFAULT_REASONING_TIMEOUT

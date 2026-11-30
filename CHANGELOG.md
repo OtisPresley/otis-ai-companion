@@ -7,6 +7,20 @@ All notable changes to the Otis AI Companion integration are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.4] - 2026-11-30
+
+### 🔒 Security & HACS Compliance
+- **🛡️ Comprehensive Access Control & Context Propagation (`__init__.py`, `macro_manager.py`, `services.yaml`)**:
+  - Enforced admin checks across all remaining conversation-agent fast paths (`pin/unpin floorplan`, `remediate anomalies`, `load shedding` / `restore shed loads`, `execute energy arbitrage`, `sync federated nodes`, `reset dismissed recommendations`, and snapshot recovery), `OtisWalkthroughUploadView.post`, all `OtisIssueReporterView.get` actions, `run_sentinel_watchdog(auto_remediate=True)`, `execute_macro(steps=...)`, `sync_federated_nodes`, and `sync_entity_telemetry`.
+  - Added an explicit entity-domain allowlist in `MacroManager.async_execute_macro` and forwarded caller `Context` across all macro execute and rollback service calls.
+- **🔐 End-to-End Secret Redaction & Safe Save (`__init__.py`, `rules_manager.py`, `federation_manager.py`, `card-modals.js`, `otis-companion-card.js`)**:
+  - Scrubbed `cap_map["user_rules"]` via `scrub_sensitive_rules()` in `DiscoveryEngine.async_build_capability_map` so `get_capability_map` never exposes `guestLockCode` to non-admin users, while preserving existing stored secrets in `BehavioralRulesManager.async_save` when `[REDACTED]` placeholders are returned.
+  - Masked federated node bearer tokens in `FederationManager.async_register_node` and `async_get_nodes`.
+- **🧹 Removed Unused Automation Stores & Core `/backup` Tar Inspection (`automation_manager.py`, `commissioning_manager.py`, `services.yaml`)**:
+  - Removed the unused `otis_ai_automations`, `otis_ai_scripts`, and `otis_ai_blueprints` `Store` instances (`async_write_*` / `async_reload_*`), dropped `_inspect_tar_backups_sync` (`/backup/*.tar` extraction), removed unused `async_remediate_entity_area_repairs`, and removed Supervisor add-on lifecycle options (`install`/`start`/`stop`/`restart`) from `services.yaml`.
+- **🧼 Complete Frontend XSS, Inline Handler & CSS Color Sanitization (`otis-companion-card.js`, `card-modals.js`, `card-tabs.js`, `floorplan-3d.js`, `floorplan_parser.py`)**:
+  - Replaced dynamic string interpolation inside inline `onerror` handlers with `data-fallback-src` dataset reads, added `_safeCssColor()` validation on theme swatches and 3D floorplan pins, and escaped remaining search filter values, vision LLM tags, theme keys, maturity tooltips, room paths, and subview prefixes.
+
 ## [0.4.3] - 2026-11-25
 
 ### 🔒 Security & HACS Compliance

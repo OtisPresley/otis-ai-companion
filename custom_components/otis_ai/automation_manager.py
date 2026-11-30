@@ -5,26 +5,14 @@ import glob
 import logging
 import os
 import re
-import tarfile
 import time
 from typing import Any
 
 import yaml
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.storage import Store
 from homeassistant.util import yaml as yaml_util
 
-try:
-    from securetar import SecureTarFile
-except ImportError:
-    SecureTarFile = None
-
 _LOGGER = logging.getLogger(__name__)
-
-STORAGE_VERSION = 1
-STORAGE_KEY_AUTOMATIONS = "otis_ai_automations"
-STORAGE_KEY_SCRIPTS = "otis_ai_scripts"
-STORAGE_KEY_BLUEPRINTS = "otis_ai_blueprints"
 
 
 def _read_blueprint_snippet(full_path: str, max_lines: int = 120) -> str | None:
@@ -171,125 +159,14 @@ def _inspect_local_snapshots_sync(
     return candidates
 
 
-def _inspect_tar_backups_sync(
-    backup_dir: str,
-    password: str | None,
-    target_keys: set[str],
-    target_aliases: set[str],
-    item_type: str = "script",
-) -> list[dict[str, Any]]:
-    """Scan Home Assistant tar backups in /backup for target automation/script configurations."""
-    candidates: list[dict[str, Any]] = []
-    if not os.path.isdir(backup_dir):
-        return candidates
-
-    tar_files = sorted(
-        glob.glob(os.path.join(backup_dir, "*.tar")),
-        key=lambda p: os.path.getmtime(p),
-        reverse=True,
-    )
-
-    for tar_path in tar_files[:5]:
-        try:
-            with tarfile.open(tar_path, mode="r:*") as outer:
-                try:
-                    inner_f = outer.extractfile("homeassistant.tar.gz")
-                except KeyError:
-                    continue
-                if not inner_f:
-                    continue
-
-                inner_tar = None
-                try:
-                    if SecureTarFile and password:
-                        sec = SecureTarFile(fileobj=inner_f, password=password, gzip=True)
-                        inner_tar = sec.open()
-                    else:
-                        inner_tar = tarfile.open(fileobj=inner_f, mode="r:*")
-                except Exception:
-                    continue
-
-                if not inner_tar:
-                    continue
-
-                target_names = []
-                if item_type in ("script", "any"):
-                    target_names.extend(["data/scripts.yaml", "data/scripts.yaml.bak"])
-                if item_type in ("automation", "any"):
-                    target_names.extend(["data/automations.yaml", "data/automations.yaml.bak"])
-
-                count = 0
-                while count < 5000:
-                    try:
-                        m = inner_tar.next()
-                    except Exception:
-                        break
-                    if not m:
-                        break
-                    count += 1
-                    if m.name in target_names or any(m.name.endswith(tn) for tn in target_names):
-                        f = inner_tar.extractfile(m)
-                        if not f:
-                            continue
-                        content = f.read().decode("utf-8", errors="replace")
-                        content_lower = content.lower()
-                        if not any(k in content_lower for k in target_keys) and not any(a in content_lower for a in target_aliases):
-                            continue
-                        try:
-                            data = yaml.safe_load(content)
-                        except Exception:
-                            continue
-
-                        mtime = os.path.getmtime(tar_path)
-                        mtime_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime))
-                        tar_name = os.path.basename(tar_path)
-
-                        if item_type in ("script", "any") and isinstance(data, dict):
-                            for k, v in data.items():
-                                if not isinstance(v, dict):
-                                    continue
-                                k_low = str(k).lower()
-                                alias_low = str(v.get("alias", "")).lower()
-                                if k_low in target_keys or alias_low in target_aliases or any(a in alias_low for a in target_aliases if len(a) > 5):
-                                    clean_v = clean_yaml_dict(v)
-                                    dumped = yaml.dump({str(k): clean_v}, Dumper=SafeNoAliasDumper, sort_keys=False, default_flow_style=False)
-                                    lines = dumped.splitlines()
-                                    candidates.append({
-                                        "source": f"{tar_name} ({m.name})",
-                                        "path": tar_path,
-                                        "type": "script",
-                                        "key": str(k),
-                                        "name": v.get("alias", str(k)),
-                                        "mtime": mtime_str,
-                                        "timestamp": mtime,
-                                        "lines": len(lines),
-                                        "bytes": len(dumped),
-                                        "yaml": dumped,
-                                        "raw_item": clean_v,
-                                    })
-                        break
-        except Exception as err:
-            _LOGGER.debug("Error checking tar backup %s: %s", tar_path, err)
-    return candidates
-
-
 class AutomationManager:
-    """Manages reading user automations/scripts and managing integration configurations via .storage."""
+    """Reads user automations/scripts and generates formatted YAML snippets (zero user YAML or dead store writes)."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the manager."""
         self.hass = hass
         self.automations_path = hass.config.path("automations.yaml")
         self.scripts_path = hass.config.path("scripts.yaml")
-        self._auto_store: Store[list[dict[str, Any]]] = Store(
-            hass, STORAGE_VERSION, STORAGE_KEY_AUTOMATIONS
-        )
-        self._script_store: Store[dict[str, Any]] = Store(
-            hass, STORAGE_VERSION, STORAGE_KEY_SCRIPTS
-        )
-        self._bp_store: Store[dict[str, Any]] = Store(
-            hass, STORAGE_VERSION, STORAGE_KEY_BLUEPRINTS
-        )
 
     def _read_yaml_file(self, path: str) -> Any:
         """Read a YAML file from disk (blocking, read-only)."""
@@ -311,149 +188,14 @@ class AutomationManager:
         return [] if "automations" in path else {}
 
     async def async_read_automations(self) -> list[dict[str, Any]]:
-        """Read all automations from automations.yaml and Otis managed store."""
+        """Read all automations from automations.yaml via executor."""
         user_autos = await self.hass.async_add_executor_job(self._read_yaml_file, self.automations_path)
-        if not isinstance(user_autos, list):
-            user_autos = []
-        try:
-            stored_autos = await self._auto_store.async_load()
-        except Exception as err:
-            _LOGGER.debug("Could not load stored automations: %s", err)
-            stored_autos = []
-        if not isinstance(stored_autos, list):
-            stored_autos = []
-
-        merged = list(user_autos)
-        user_ids = {str(a.get("id")) for a in user_autos if isinstance(a, dict) and a.get("id")}
-        for sa in stored_autos:
-            if isinstance(sa, dict) and str(sa.get("id")) not in user_ids:
-                merged.append(sa)
-        return merged
+        return list(user_autos) if isinstance(user_autos, list) else []
 
     async def async_read_scripts(self) -> dict[str, Any]:
-        """Read all scripts from scripts.yaml and Otis managed store."""
+        """Read all scripts from scripts.yaml via executor."""
         user_scripts = await self.hass.async_add_executor_job(self._read_yaml_file, self.scripts_path)
-        if not isinstance(user_scripts, dict):
-            user_scripts = {}
-        try:
-            stored_scripts = await self._script_store.async_load()
-        except Exception as err:
-            _LOGGER.debug("Could not load stored scripts: %s", err)
-            stored_scripts = {}
-        if isinstance(stored_scripts, dict):
-            merged = dict(user_scripts)
-            merged.update(stored_scripts)
-            return merged
-        return user_scripts
-
-    async def async_write_automation(self, automation_data: dict[str, Any]) -> str:
-        """Add or update an integration-managed automation in the otis_ai_automations store (zero user YAML writes)."""
-        # Clean temporary internal keys
-        clean_data = {k: v for k, v in automation_data.items() if not str(k).startswith("_")}
-        target_id = clean_data.get("id")
-        target_alias = clean_data.get("alias")
-
-        stored_autos = await self._auto_store.async_load()
-        if not isinstance(stored_autos, list):
-            stored_autos = []
-
-        # Find existing automation by ID or by exact alias in store
-        index = -1
-        for i, auto in enumerate(stored_autos):
-            if not isinstance(auto, dict):
-                continue
-            if target_id and str(auto.get("id")) == str(target_id):
-                index = i
-                break
-            if target_alias and auto.get("alias") == target_alias:
-                index = i
-                if not target_id and auto.get("id"):
-                    target_id = auto.get("id")
-                    clean_data["id"] = target_id
-                break
-
-        if not target_id:
-            all_known = await self.async_read_automations()
-            existing_ids = {str(a.get("id")) for a in all_known if isinstance(a, dict) and a.get("id")}
-            base_id = str(int(time.time()))
-            candidate_id = base_id
-            suffix = 1
-            while candidate_id in existing_ids:
-                candidate_id = f"{base_id}_{suffix}"
-                suffix += 1
-            target_id = candidate_id
-            clean_data["id"] = target_id
-            automation_data["id"] = target_id
-            _LOGGER.debug("Generated unique ID for automation: %s", target_id)
-        else:
-            automation_data["id"] = target_id
-
-        if index >= 0:
-            stored_autos[index] = clean_data
-            _LOGGER.debug("Updated existing stored automation %s ('%s')", target_id, target_alias)
-        else:
-            stored_autos.append(clean_data)
-            _LOGGER.debug("Appended new stored automation %s ('%s')", target_id, target_alias)
-
-        await self._auto_store.async_save(stored_autos)
-        _LOGGER.info("Saved automation %s to otis_ai_automations store (zero user YAML writes)", target_id)
-        return str(target_id)
-
-    async def async_write_script(self, script_key: str, script_data: dict[str, Any]) -> None:
-        """Add or update an integration-managed script in the otis_ai_scripts store (zero user YAML writes)."""
-        stored_scripts = await self._script_store.async_load()
-        if not isinstance(stored_scripts, dict):
-            stored_scripts = {}
-        clean_data = {k: v for k, v in script_data.items() if not str(k).startswith("_")}
-        stored_scripts[script_key] = clean_data
-        await self._script_store.async_save(stored_scripts)
-        _LOGGER.info("Saved script %s to otis_ai_scripts store (zero user YAML writes)", script_key)
-
-    async def async_write_blueprint(self, blueprint_subpath: str, blueprint_content: str | dict[str, Any]) -> str:
-        """Add or update an integration-managed blueprint in the otis_ai_blueprints store (zero user YAML writes)."""
-        # Sanitize path to prevent directory traversal
-        clean_subpath = os.path.normpath(blueprint_subpath.lstrip("/")).replace("\\", "/")
-        if clean_subpath.startswith("../") or clean_subpath.startswith("..") or clean_subpath.startswith("/"):
-            raise ValueError(f"Invalid blueprint path: {blueprint_subpath}")
-
-        stored_bps = await self._bp_store.async_load()
-        if not isinstance(stored_bps, dict):
-            stored_bps = {}
-        stored_bps[clean_subpath] = blueprint_content
-        await self._bp_store.async_save(stored_bps)
-        _LOGGER.info("Saved blueprint %s to otis_ai_blueprints store (zero user YAML writes)", clean_subpath)
-        return clean_subpath
-
-    async def async_reload_automations(self) -> bool:
-        """Trigger a reload of the automation integration."""
-        _LOGGER.debug("Reloading Home Assistant automations...")
-        try:
-            await self.hass.services.async_call("automation", "reload")
-            return True
-        except Exception as err:
-            _LOGGER.error("Failed to reload automations: %s", err)
-            return False
-
-    async def async_reload_scripts(self) -> bool:
-        """Trigger a reload of the script integration."""
-        _LOGGER.debug("Reloading Home Assistant scripts...")
-        try:
-            await self.hass.services.async_call("script", "reload")
-            return True
-        except Exception as err:
-            _LOGGER.error("Failed to reload scripts: %s", err)
-            return False
-
-    async def async_reload_blueprints(self) -> bool:
-        """Trigger a reload of blueprints in Home Assistant."""
-        _LOGGER.debug("Reloading Home Assistant blueprints...")
-        try:
-            if self.hass.services.has_service("blueprint", "reload"):
-                await self.hass.services.async_call("blueprint", "reload")
-            return True
-        except Exception as err:
-            _LOGGER.debug("Blueprint reload service call note: %s", err)
-            return False
+        return dict(user_scripts) if isinstance(user_scripts, dict) else {}
 
     async def async_inspect_backups_for_item(
         self,
@@ -530,7 +272,7 @@ class AutomationManager:
                     item_type = "automation"
                     break
 
-        # 2. Scan local snapshots in /config
+        # 2. Scan local snapshots in /config (never inspect Core /backup archives)
         config_dir = self.hass.config.config_dir if hasattr(self.hass, "config") else "/config"
         candidates = await self.hass.async_add_executor_job(
             _inspect_local_snapshots_sync,
@@ -540,22 +282,7 @@ class AutomationManager:
             item_type,
         )
 
-        # 3. If no local candidates or more depth needed, check /backup
-        backup_dir = "/backup"
-        pwd = None
-
-        if not candidates and await self.hass.async_add_executor_job(os.path.isdir, backup_dir):
-            tar_candidates = await self.hass.async_add_executor_job(
-                _inspect_tar_backups_sync,
-                backup_dir,
-                pwd,
-                target_keys,
-                target_aliases,
-                item_type,
-            )
-            candidates.extend(tar_candidates)
-
-        # 4. Filter and score candidates
+        # 3. Filter and score candidates
         for c in candidates:
             c["is_recovery_candidate"] = False
             if active_lines > 0:

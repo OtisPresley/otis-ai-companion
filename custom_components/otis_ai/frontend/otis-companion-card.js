@@ -1,7 +1,7 @@
-import { CARD_STYLES } from "./card-styles.js?v=0.4.3";
-import { floorplanMixin } from "./floorplan-3d.js?v=0.4.3";
-import { modalsMixin } from "./card-modals.js?v=0.4.3";
-import { tabsMixin } from "./card-tabs.js?v=0.4.3";
+import { CARD_STYLES } from "./card-styles.js?v=0.4.4";
+import { floorplanMixin } from "./floorplan-3d.js?v=0.4.4";
+import { modalsMixin } from "./card-modals.js?v=0.4.4";
+import { tabsMixin } from "./card-tabs.js?v=0.4.4";
 
 /**
  * Otis AI Companion - Lovelace Dashboard Card
@@ -18,7 +18,7 @@ import { tabsMixin } from "./card-tabs.js?v=0.4.3";
  * - Phase 10 Autonomous Home Commissioning & Multi-Node Federation Hub
  */
 
-const CARD_VERSION = "0.4.3";
+const CARD_VERSION = "0.4.4";
 console.info(
   `%c OTIS AI COMPANION CARD %c v${CARD_VERSION} `,
   "background: #0ea5e9; color: #fff; font-weight: bold; border-radius: 4px 0 0 4px; padding: 2px 6px;",
@@ -304,13 +304,25 @@ class OtisCompanionCard extends HTMLElement {
   }
 
   _escapeHtml(str) {
-    if (!str) return "";
+    if (str === undefined || str === null) return "";
     return String(str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#039;");
+  }
+
+  _safeCssColor(val, fallback = "var(--otis-primary)") {
+    if (!val || typeof val !== "string") return fallback;
+    const trimmed = val.trim();
+    if (/[;"'<>\\{}]/.test(trimmed)) return fallback;
+    if (typeof CSS !== "undefined" && typeof CSS.supports === "function") {
+      return CSS.supports("color", trimmed) ? trimmed : fallback;
+    }
+    return /^(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)|hsla?\([^)]+\)|var\(--[a-zA-Z0-9_-]+(?:\s*,\s*[^)]+)?\)|[a-zA-Z]+)$/.test(trimmed)
+      ? trimmed
+      : fallback;
   }
 
   _getRoomEmoji(name) {
@@ -662,11 +674,12 @@ class OtisCompanionCard extends HTMLElement {
     if (!this._reasoningSteps || this._reasoningSteps.length === 0) return "";
     return this._reasoningSteps
       .map((s) => {
+        const safeStatus = this._escapeHtml(s.status || "");
         const isDone = s.status === "done";
         const isActive = s.status === "active";
         return `
-          <div class="thinking-step-row ${s.status}">
-            <span class="step-indicator ${s.status}">
+          <div class="thinking-step-row ${safeStatus}">
+            <span class="step-indicator ${safeStatus}">
               ${isDone
             ? "✓"
             : isActive
@@ -675,8 +688,8 @@ class OtisCompanionCard extends HTMLElement {
           }
             </span>
             <div class="step-info">
-              <span class="step-name ${s.status}">${this._escapeHtml(s.title)}</span>
-              ${s.detail ? `<span class="step-sub ${s.status}">${this._escapeHtml(s.detail)}</span>` : ""}
+              <span class="step-name ${safeStatus}">${this._escapeHtml(s.title)}</span>
+              ${s.detail ? `<span class="step-sub ${safeStatus}">${this._escapeHtml(s.detail)}</span>` : ""}
             </div>
             ${s.time ? `<span class="step-badge">${this._escapeHtml(s.time)}</span>` : ""}
           </div>
@@ -1040,10 +1053,10 @@ class OtisCompanionCard extends HTMLElement {
         const allAttrs = `${preAttrs} ${postAttrs}`;
         const xm = allAttrs.match(/x="([0-9.]+)"/) || content.match(/x="([0-9.]+)"/);
         const ym = allAttrs.match(/y="([0-9.]+)"/) || content.match(/y="([0-9.]+)"/);
-        const xVal = xm ? xm[1] : "40";
-        const yVal = ym ? ym[1] : "40";
+        const xVal = xm ? Number(xm[1]) || 40 : 40;
+        const yVal = ym ? Number(ym[1]) || 40 : 40;
         const cleanContent = content.replace(/^(?:\s*(?:x|y)="[^"]*"[>\s]*)+/g, "").trim();
-        return `<text x="${xVal}" y="${yVal}" class="${clsName}">${cleanContent}</text>`;
+        return `<text x="${xVal}" y="${yVal}" class="${this._escapeHtml(clsName)}">${cleanContent}</text>`;
       }
     );
     clean = clean.replace(/<g\b[^>]*class="[^"]*entity-badge[^"]*"[^>]*>[\s\S]*?<\/g>\s*/gi, "");
@@ -2403,11 +2416,8 @@ class OtisCompanionCard extends HTMLElement {
     src = src.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (match, lang, code) => {
       const idx = codeBlocks.length;
       const cleanCode = code.trim();
-      const escapedCode = cleanCode
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-      const langLabel = lang ? `<span class="code-lang">${lang}</span>` : `<span class="code-lang">code</span>`;
+      const escapedCode = this._escapeHtml(cleanCode);
+      const langLabel = lang ? `<span class="code-lang">${this._escapeHtml(lang)}</span>` : `<span class="code-lang">code</span>`;
       const encodedCode = this._escapeHtml(cleanCode);
       codeBlocks.push(
         `<div class="code-block-wrapper">` +
@@ -2794,7 +2804,7 @@ class OtisCompanionCard extends HTMLElement {
         ${bestDetPic ? `
           <div class="camera-preview-container" data-cam-id="${this._escapeHtml(bestDetEid || camEid || "")}" data-snapshot-pic="${this._escapeHtml(bestDetPic)}" data-snapshot-title="${this._escapeHtml(`${areaName} • ${detLabel} Snapshot${detTimeStr}`)}" data-snapshot-bbox="${this._escapeHtml(bbox ? JSON.stringify(bbox) : "")}" title="Click to enlarge detection snapshot" style="position: relative; border-radius: 10px; overflow: hidden; border: 1px solid rgba(56, 189, 248, 0.38); background: #090d16; cursor: pointer; display: flex; align-items: center; justify-content: center; max-height: 195px;">
             <div style="position: relative; display: inline-block; max-width: 100%; max-height: 195px;">
-              <img src="${this._escapeHtml(bestDetPic)}" alt="${this._escapeHtml(areaName)} Detection Snapshot" loading="lazy" style="max-width: 100%; max-height: 195px; width: auto; height: auto; display: block;" onerror="${camPic && camPic !== bestDetPic ? `this.onerror=null; this.src='${this._escapeHtml(camPic)}';` : `this.closest('.camera-preview-container').style.display='none';`}" />
+              <img src="${this._escapeHtml(bestDetPic)}" data-fallback-src="${camPic && camPic !== bestDetPic ? this._escapeHtml(camPic) : ""}" alt="${this._escapeHtml(areaName)} Detection Snapshot" loading="lazy" style="max-width: 100%; max-height: 195px; width: auto; height: auto; display: block;" onerror="this.onerror=null; if (this.dataset.fallbackSrc) { this.src = this.dataset.fallbackSrc; } else if (this.closest('.camera-preview-container')) { this.closest('.camera-preview-container').style.display='none'; }" />
               ${bboxOverlayHtml}
             </div>
             <span style="position: absolute; top: 6px; left: 6px; background: rgba(15, 23, 42, 0.86); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.45); border-radius: 6px; padding: 2px 7px; font-size: 0.67rem; font-weight: 700; backdrop-filter: blur(6px);">
@@ -3180,11 +3190,11 @@ class OtisCompanionCard extends HTMLElement {
           <div class="subviews-launchpad">
             <div class="launchpad-row">
               <span class="subviews-label">Studios:</span>
-              <button type="button" class="subview-chip" data-subview="${dashPrefix}/media">🎵 Media Studio</button>
-              <button type="button" class="subview-chip" data-subview="${dashPrefix}/security">🛡️ Security Center</button>
-              <button type="button" class="subview-chip" data-subview="${dashPrefix}/climate">🌡️ Climate & Pool</button>
-              <button type="button" class="subview-chip" data-subview="${dashPrefix}/energy">⚡ Energy Studio</button>
-              <button type="button" class="subview-chip" data-subview="${dashPrefix}/floorplan">🗺️ Floor Plan</button>
+              <button type="button" class="subview-chip" data-subview="${this._escapeHtml(dashPrefix)}/media">🎵 Media Studio</button>
+              <button type="button" class="subview-chip" data-subview="${this._escapeHtml(dashPrefix)}/security">🛡️ Security Center</button>
+              <button type="button" class="subview-chip" data-subview="${this._escapeHtml(dashPrefix)}/climate">🌡️ Climate & Pool</button>
+              <button type="button" class="subview-chip" data-subview="${this._escapeHtml(dashPrefix)}/energy">⚡ Energy Studio</button>
+              <button type="button" class="subview-chip" data-subview="${this._escapeHtml(dashPrefix)}/floorplan">🗺️ Floor Plan</button>
               ${isAdmin ? `
                 <button type="button" class="subview-chip" id="btn-sync-dashboards" title="Sync all Studios & Rooms to Command Center" style="margin-left: auto;">🔄 Sync</button>
                 <button type="button" class="subview-chip" id="btn-regenerate-dashboards" title="Regenerate Command Center, all Studios & Rooms from scratch" style="margin-left: 6px; background: rgba(14, 165, 233, 0.15); border-color: rgba(14, 165, 233, 0.4); color: var(--otis-primary);">⚡ Regenerate</button>
@@ -3438,7 +3448,7 @@ class OtisCompanionCard extends HTMLElement {
               🔇 Disable Follow
             </button>
           ` : ""}
-          <button type="button" class="btn-cancel-preconditioning subview-chip" data-macro-id="${macroId}" style="background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; font-weight: 600; padding: 4px 10px; font-size: 0.74rem; cursor: pointer; border-radius: 6px; white-space: nowrap;">
+          <button type="button" class="btn-cancel-preconditioning subview-chip" data-macro-id="${this._escapeHtml(macroId)}" style="background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; font-weight: 600; padding: 4px 10px; font-size: 0.74rem; cursor: pointer; border-radius: 6px; white-space: nowrap;">
             ✕ Cancel
           </button>
         </div>
@@ -3941,7 +3951,16 @@ class OtisCompanionCard extends HTMLElement {
         if (sleepInput) w.sleepHabits = sleepInput.value.trim();
 
         const codeInput = root.querySelector("#wiz-guest-code");
-        if (codeInput) w.guestLockCode = codeInput.value.trim();
+        if (codeInput) {
+          const typedCode = codeInput.value.trim();
+          if (typedCode) {
+            w.guestLockCode = typedCode;
+          } else if (codeInput.getAttribute("data-redacted") === "1") {
+            w.guestLockCode = "[REDACTED]";
+          } else {
+            w.guestLockCode = "";
+          }
+        }
         const slotInput = root.querySelector("#wiz-guest-slot");
         if (slotInput) w.guestLockSlot = Math.max(1, parseInt(slotInput.value, 10) || 9);
         const lockChks = root.querySelectorAll(".wiz-guest-lock-chk");
@@ -8497,13 +8516,25 @@ class OtisCompanionCardEditor extends HTMLElement {
   }
 
   _escapeHtml(str) {
-    if (!str) return "";
+    if (str === undefined || str === null) return "";
     return String(str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#039;");
+  }
+
+  _safeCssColor(val, fallback = "var(--otis-primary)") {
+    if (!val || typeof val !== "string") return fallback;
+    const trimmed = val.trim();
+    if (/[;"'<>\\{}]/.test(trimmed)) return fallback;
+    if (typeof CSS !== "undefined" && typeof CSS.supports === "function") {
+      return CSS.supports("color", trimmed) ? trimmed : fallback;
+    }
+    return /^(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)|hsla?\([^)]+\)|var\(--[a-zA-Z0-9_-]+(?:\s*,\s*[^)]+)?\)|[a-zA-Z]+)$/.test(trimmed)
+      ? trimmed
+      : fallback;
   }
 
   _bindEvents() {

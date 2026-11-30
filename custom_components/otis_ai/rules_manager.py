@@ -284,7 +284,15 @@ class BehavioralRulesManager:
                 merged["excluded_load_shed_entities"] = []
 
         if "wizard_state" in new_rules and isinstance(new_rules["wizard_state"], dict):
-            merged["wizard_state"] = dict(new_rules["wizard_state"])
+            existing_wiz = dict(self._rules.get("wizard_state") or {})
+            incoming_wiz = dict(new_rules["wizard_state"])
+            for wk, wv in list(incoming_wiz.items()):
+                if wv == "[REDACTED]":
+                    if wk in existing_wiz:
+                        incoming_wiz[wk] = existing_wiz[wk]
+                    else:
+                        incoming_wiz.pop(wk, None)
+            merged["wizard_state"] = incoming_wiz
         if "person_profiles" in new_rules and isinstance(new_rules["person_profiles"], dict):
             merged["person_profiles"] = dict(new_rules["person_profiles"])
         if "ignored_persons" in new_rules and isinstance(new_rules["ignored_persons"], (list, set, tuple)):

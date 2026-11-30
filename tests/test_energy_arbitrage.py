@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from custom_components.otis_ai.energy_manager import (
@@ -436,10 +436,12 @@ def test_conversational_assist_ev_schedule_and_dispatch(mock_hass, energy_manage
     assert "Smart EV Charging Schedule" in speech
     assert "Energy Needed" in speech
 
-    # Dispatch command
+    # Dispatch command (admin context required)
+    mock_hass.auth.async_get_user = AsyncMock(return_value=MagicMock(is_admin=True))
     user_input_dispatch = MagicMock()
     user_input_dispatch.text = "Execute energy arbitrage"
     user_input_dispatch.conversation_id = "conv_ev_2"
+    user_input_dispatch.context.user_id = "admin_user_1"
     user_input_dispatch.create_response = MagicMock(return_value=MagicMock(conversation_id="conv_ev_2"))
 
     result_dispatch = asyncio.run(agent.async_process(user_input_dispatch))

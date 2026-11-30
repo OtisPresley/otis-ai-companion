@@ -769,3 +769,195 @@ def test_conversation_agent_admin_gating_and_guest_code_scrubbing():
     })
     assert "4411" not in str(scrubbed)
     assert scrubbed["wizard_state"]["guestLockCode"] == "[REDACTED]"
+
+
+def test_capability_map_scrubs_user_rules_and_save_preserves_redacted_secrets():
+    """Verify DiscoveryEngine scrubs user_rules in capability_map and rules_manager preserves [REDACTED] secrets."""
+    from custom_components.otis_ai import DiscoveryEngine
+    from custom_components.otis_ai.rules_manager import BehavioralRulesManager
+
+    hass = MagicMock()
+    hass.states.async_all = MagicMock(return_value=[])
+    hass.config_entries.async_entries = MagicMock(return_value=[])
+    hass.services.async_services = MagicMock(return_value={})
+
+    rm = BehavioralRulesManager(hass)
+    rm._loaded = True
+    rm._store.async_save = AsyncMock()
+    rm._rules["wizard_state"] = {"guestLockCode": "4411", "guestLockSlot": 9}
+
+    engine = DiscoveryEngine(hass, rules_manager=rm)
+    cap_fresh = asyncio.run(engine.async_build_capability_map(force_refresh=True))
+    assert cap_fresh["user_rules"]["wizard_state"]["guestLockCode"] == "[REDACTED]"
+    assert "4411" not in str(cap_fresh["user_rules"])
+
+    cap_cached = asyncio.run(engine.async_build_capability_map(force_refresh=False))
+    assert cap_cached["user_rules"]["wizard_state"]["guestLockCode"] == "[REDACTED]"
+    assert "4411" not in str(cap_cached["user_rules"])
+
+    # Saving [REDACTED] back from UI must preserve real secret "4411"
+    asyncio.run(rm.async_save({"wizard_state": {"guestLockCode": "[REDACTED]", "guestLockSlot": 7}}))
+    assert rm.get_rules()["wizard_state"]["guestLockCode"] == "4411"
+    assert rm.get_rules()["wizard_state"]["guestLockSlot"] == 7
+
+    # Saving a new explicit code updates it
+    asyncio.run(rm.async_save({"wizard_state": {"guestLockCode": "8822", "guestLockSlot": 7}}))
+    assert rm.get_rules()["wizard_state"]["guestLockCode"] == "8822"
+
+
+def test_federation_manager_masks_bearer_tokens():
+    """Verify FederationManager masks long-lived access tokens in node payloads."""
+    from custom_components.otis_ai.federation_manager import FederationManager
+
+    hass = MagicMock()
+    fm = FederationManager(hass)
+    fm._store.async_load = AsyncMock(return_value={"nodes": {}})
+    fm._store.async_save = AsyncMock()
+    fm.async_sync_node = AsyncMock(return_value={"status": "online"})
+
+    reg = asyncio.run(
+        fm.async_register_node(
+            node_id="barn_node",
+            name="Barn Node",
+            host="192.168.1.50",
+            token="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.secret_token",
+        )
+    )
+    assert reg["token"] == "***"
+    assert "secret_token" not in str(reg)
+
+    nodes = asyncio.run(fm.async_get_nodes())
+    assert len(nodes) == 1
+    assert nodes[0]["token"] == "***"
+    assert "secret_token" not in str(nodes)
+
+
+def test_issue_reporter_all_get_actions_and_walkthrough_upload_enforce_admin():
+    """Verify non-admin users receive HTTP 403 across all IssueReporter GET actions and WalkthroughUpload POST."""
+    hass = MagicMock()
+    log_monitor = MagicMock()
+    issue_view = OtisIssueReporterView(hass, log_monitor)
+    upload_view = OtisWalkthroughUploadView(hass, MagicMock(), MagicMock())
+
+    non_admin_user = MagicMock()
+    non_admin_user.is_admin = False
+
+    for action in ("diagnostics", "tracked_issues", "device_code", "poll_token", "get_issue"):
+        req = MagicMock()
+        req.query = {"action": action}
+        req.get = MagicMock(return_value=non_admin_user)
+        resp = asyncio.run(issue_view.get(req))
+        assert resp.status == 403, f"Expected 403 for non-admin action={action}"
+
+    req_upload = MagicMock()
+    req_upload.get = MagicMock(return_value=non_admin_user)
+    resp_upload = asyncio.run(upload_view.post(req_upload))
+    assert resp_upload.status == 403
+
+
+def test_macro_manager_domain_allowlist_and_context_propagation():
+    """Verify MacroManager blocks disallowed domains and forwards caller context on execute and rollback."""
+    from types import SimpleNamespace
+    from custom_components.otis_ai.macro_manager import MacroManager
+
+    hass = MagicMock()
+    hass.states.get = MagicMock(return_value=SimpleNamespace(entity_id="light.den", state="on", attributes={"brightness": 200}))
+    hass.services.async_call = AsyncMock()
+
+    mm = MacroManager(hass)
+    caller_ctx = MagicMock()
+
+    steps = [
+        {"domain": "light", "service": "turn_off", "target": {"entity_id": "light.den"}},
+        {"domain": "shell_command", "service": "run_root", "data": {}},
+        {"domain": "hassio", "service": "addon_stdin", "data": {}},
+    ]
+    res = asyncio.run(mm.async_execute_macro("Test Macro", steps=steps, confirmed=True, context=caller_ctx))
+    assert res["steps_executed"] == 1
+    called_domains = [c.kwargs.get("domain") or (c.args[0] if c.args else None) for c in hass.services.async_call.call_args_list]
+    assert called_domains == ["light"]
+    assert hass.services.async_call.call_args_list[0].kwargs.get("context") == caller_ctx
+
+    hass.services.async_call.reset_mock()
+    rb = asyncio.run(mm.async_rollback_macro(context=caller_ctx))
+    assert rb["success"] is True
+    assert hass.services.async_call.call_args_list[0].kwargs.get("context") == caller_ctx
+
+
+def test_conversation_agent_all_remaining_admin_fast_paths():
+    """Verify non-admin contexts are blocked across all mutating/admin Assist fast-paths."""
+    from types import SimpleNamespace
+    from custom_components.otis_ai import OtisAIConversationAgent
+
+    hass = MagicMock()
+    hass.data = {}
+    hass.auth = MagicMock()
+    hass.auth.async_get_user = AsyncMock(return_value=SimpleNamespace(is_admin=False))
+
+    entry = MagicMock()
+    entry.entry_id = "entry_gate_all"
+    entry.options = {}
+    entry.data = {}
+
+    engine = MagicMock()
+    engine.async_build_capability_map = AsyncMock(return_value={"areas": {}, "entities": [], "proactive_suggestions": []})
+    auto_mgr = MagicMock()
+    auto_mgr.async_inspect_backups_for_item = AsyncMock()
+    fp_mgr = MagicMock()
+    fp_mgr.async_pin_entity = AsyncMock()
+    fp_mgr.async_unpin_entity = AsyncMock()
+    sentinel_mgr = MagicMock()
+    sentinel_mgr.async_scan_all_anomalies = AsyncMock()
+    energy_mgr = MagicMock()
+    energy_mgr.async_execute_load_shed = AsyncMock()
+    energy_mgr.async_restore_shed_loads = AsyncMock()
+    energy_mgr.async_execute_energy_arbitrage = AsyncMock()
+    fed_mgr = MagicMock()
+    fed_mgr.async_sync_all_nodes = AsyncMock()
+    rules_mgr = MagicMock()
+    rules_mgr.async_reset_dismissed_recommendations = AsyncMock()
+    engine.rules_manager = rules_mgr
+
+    agent = OtisAIConversationAgent(
+        hass,
+        entry,
+        engine,
+        auto_mgr,
+        floorplan_parser=fp_mgr,
+        sentinel_manager=sentinel_mgr,
+        energy_manager=energy_mgr,
+        federation_manager=fed_mgr,
+    )
+    agent.copilot_engine = None
+    agent._create_response = MagicMock(side_effect=lambda ui, sp: sp)
+
+    prompts = [
+        "My script was overwritten, check backup for full script",
+        "Pin kitchen light to kitchen on the floorplan",
+        "Unpin light.kitchen from the floorplan",
+        "Remediate anomalies and heal network",
+        "Shed non-essential loads for peak hours",
+        "Restore shedded loads",
+        "Execute energy arbitrage",
+        "Otis, please sync edge nodes",
+        "Reset dismissed suggestions",
+    ]
+    for prompt in prompts:
+        ui = SimpleNamespace(
+            text=prompt,
+            conversation_id="conv_non_admin_all",
+            context=SimpleNamespace(user_id="guest_user_2"),
+            language="en",
+        )
+        speech = asyncio.run(agent.async_process(ui))
+        assert "administrators" in speech.lower(), f"Expected admin rejection for prompt: {prompt!r}, got: {speech!r}"
+
+    auto_mgr.async_inspect_backups_for_item.assert_not_called()
+    fp_mgr.async_pin_entity.assert_not_called()
+    fp_mgr.async_unpin_entity.assert_not_called()
+    sentinel_mgr.async_scan_all_anomalies.assert_not_called()
+    energy_mgr.async_execute_load_shed.assert_not_called()
+    energy_mgr.async_restore_shed_loads.assert_not_called()
+    energy_mgr.async_execute_energy_arbitrage.assert_not_called()
+    fed_mgr.async_sync_all_nodes.assert_not_called()
+    rules_mgr.async_reset_dismissed_recommendations.assert_not_called()
