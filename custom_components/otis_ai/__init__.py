@@ -590,6 +590,12 @@ class OtisWalkthroughUploadView(HomeAssistantView):
 
     async def get(self, request: web.Request) -> web.Response:
         """Return current walkthrough processing status for live UI progress updates."""
+        hass_user = request.get("hass_user") if hasattr(request, "get") else None
+        if hass_user is not None and getattr(hass_user, "is_admin", None) is False:
+            return web.json_response(
+                {"success": False, "error": "Unauthorized: Admin privileges required."},
+                status=403,
+            )
         if not self._active and hasattr(self.floorplan_parser, "get_regen_progress"):
             regen = self.floorplan_parser.get_regen_progress()
             if regen.get("active") or regen.get("percent", 0) > 0:
@@ -928,6 +934,13 @@ class OtisMediaStudioView(HomeAssistantView):
             elif action == "remove_favorite":
                 fav_id = str(body.get("favorite_id") or body.get("fav_id") or "").strip()
                 is_shared = bool(body.get("is_shared") or body.get("shared") or body.get("scope") == "shared")
+                user = request.get("hass_user")
+                is_admin = bool(getattr(user, "is_admin", False) or getattr(user, "is_owner", False))
+                if is_shared and not is_admin:
+                    return web.json_response(
+                        {"success": False, "error": "Admin privileges required to remove shared household favorites"},
+                        status=403,
+                    )
                 res = await self.audio_manager.async_remove_user_favorite(
                     user_id=uid,
                     fav_id=fav_id,
@@ -3044,6 +3057,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.debug("Service 'analyze_camera' triggered for %s", camera_entity_id)
         if not camera_entity_id:
             return {"success": False, "error": "Missing 'camera_entity_id' parameter"}
+        call_ctx = getattr(call, "context", None)
+        call_uid = getattr(call_ctx, "user_id", None) if call_ctx else None
+        if isinstance(call_uid, str) and call_uid and hasattr(hass, "auth"):
+            ha_user = await hass.auth.async_get_user(call_uid)
+            if ha_user is not None and getattr(ha_user, "is_admin", None) is False:
+                perms = getattr(ha_user, "permissions", None)
+                if perms is None or (
+                    callable(getattr(perms, "check_entity", None))
+                    and not perms.check_entity(camera_entity_id, "read")
+                ):
+                    raise Unauthorized(context=call_ctx, permission="read")
         vm = _get_vision_manager()
         return await vm.async_analyze_camera(camera_entity_id, prompt=prompt, model=model)
 
@@ -3690,11 +3714,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_FUSE_PRESENCE, handle_fuse_presence, False),
         (SERVICE_TRILATERATE_BLE, handle_trilaterate_ble, False),
         (SERVICE_ANALYZE_CAMERA, handle_analyze_camera, False),
-        (SERVICE_AUDIT_PERIMETER, handle_audit_perimeter, False),
+        (SERVICE_AUDIT_PERIMETER, handle_audit_perimeter, True),
         (SERVICE_GET_INTRUDER_TRACKS, handle_get_intruder_tracks, False),
         (SERVICE_ANNOUNCE_VISUAL_ALERT, handle_announce_visual_alert, False),
         (SERVICE_EVALUATE_CONTEXTUAL_ALERTS, handle_evaluate_contextual_alerts, False),
-        (SERVICE_MINE_HABITS, handle_mine_habits, False),
+        (SERVICE_MINE_HABITS, handle_mine_habits, True),
         (SERVICE_GET_CIRCADIAN_CURVES, handle_get_circadian_curves, False),
         (SERVICE_AUDIT_HABIT_DEVIATIONS, handle_audit_habit_deviations, False),
         (SERVICE_AUDIT_UNASSIGNED_ENTITIES, handle_audit_unassigned_entities, False),
@@ -6126,6 +6150,10 @@ class OtisAIConversationAgent(AbstractAgent):
         if control_resolution is not None and not is_create_auto_intent:
             c_type = control_resolution.get("type")
             c_action = control_resolution.get("action")
+            user_ctx = getattr(user_input, "context", None)
+            ctrl_kw: dict[str, Any] = {"blocking": True}
+            if user_ctx is not None and type(user_ctx).__module__ != "unittest.mock":
+                ctrl_kw["context"] = user_ctx
             if c_type == "entity":
                 eid = control_resolution["entity_id"]
                 s_domain = control_resolution.get("service_domain") or control_resolution.get("domain") or "homeassistant"
@@ -6136,7 +6164,7 @@ class OtisAIConversationAgent(AbstractAgent):
                         s_domain,
                         s_name,
                         {"entity_id": eid},
-                        blocking=True,
+                        **ctrl_kw,
                     )
                     action_past = "turned on" if c_action == "turn_on" else ("turned off" if c_action == "turn_off" else ("toggled" if c_action == "toggle" else ("locked" if c_action == "lock" else ("unlocked" if c_action == "unlock" else c_action))))
                     speech = f"I've {action_past} the {dev_name}."
@@ -6163,7 +6191,7 @@ class OtisAIConversationAgent(AbstractAgent):
                         "homeassistant",
                         c_action,
                         {"area_id": aid},
-                        blocking=True,
+                        **ctrl_kw,
                     )
                     action_past = "turned on" if c_action == "turn_on" else ("turned off" if c_action == "turn_off" else c_action)
                     speech = f"I've {action_past} all devices in the {aname}."

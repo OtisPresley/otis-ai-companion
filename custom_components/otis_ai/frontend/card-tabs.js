@@ -979,10 +979,10 @@ export const tabsMixin = {
           const border = isPeak ? '#ef4444' : (isShoulder ? '#f59e0b' : '#10b981');
           const flowSymbol = step.battery_flow_kw > 0 ? '📥' : (step.battery_flow_kw < 0 ? '📤' : '•');
           return `
-                          <div style="flex: 1; min-width: 32px; background: ${bg}; border: 1px solid ${border}; border-radius: 4px; padding: 3px 2px; text-align: center; font-size: 0.62rem;" title="${step.time_label} [${step.tariff_period.toUpperCase()} @ $${step.rate_per_kwh.toFixed(2)}/kWh]: ${step.action} (${step.battery_flow_kw}kW) - Ending SoC: ${step.ending_soc_pct}%">
-                            <div style="font-weight: 600; color: var(--otis-text);">${step.hour}:00</div>
+                          <div style="flex: 1; min-width: 32px; background: ${bg}; border: 1px solid ${border}; border-radius: 4px; padding: 3px 2px; text-align: center; font-size: 0.62rem;" title="${this._escapeHtml(step.time_label)} [${this._escapeHtml(String(step.tariff_period || "").toUpperCase())} @ $${Number(step.rate_per_kwh || 0).toFixed(2)}/kWh]: ${this._escapeHtml(step.action)} (${Number(step.battery_flow_kw) || 0}kW) - Ending SoC: ${Number(step.ending_soc_pct) || 0}%">
+                            <div style="font-weight: 600; color: var(--otis-text);">${Number(step.hour) || 0}:00</div>
                             <div style="font-size: 0.60rem; margin: 1px 0;">${flowSymbol}</div>
-                            <div style="color: var(--otis-text-muted); font-size: 0.58rem;">${Math.round(step.ending_soc_pct)}%</div>
+                            <div style="color: var(--otis-text-muted); font-size: 0.58rem;">${Math.round(Number(step.ending_soc_pct) || 0)}%</div>
                           </div>
                         `;
         }).join('')}
@@ -1905,10 +1905,10 @@ export const tabsMixin = {
                       </div>
                       <div class="presence-sensors-row">
                         <span class="presence-sensor-pill ${mmwave.active ? 'active' : ''}" title="mmWave Micro-movement Radar (breathing / stationary / moving targets)">
-                          📡 mmWave: ${mmwave.mode && mmwave.mode !== 'clear' ? mmwave.mode : (mmwave.active ? 'Active' : 'Idle')}
+                          📡 mmWave: ${mmwave.mode && mmwave.mode !== 'clear' ? this._escapeHtml(mmwave.mode) : (mmwave.active ? 'Active' : 'Idle')}
                         </span>
                         <span class="presence-sensor-pill ${thermal.detected ? 'active' : ''}" title="Thermal Infrared Heat Signature (human body vs pets/appliances)">
-                          🌡️ Thermal: ${thermal.detected ? `Body Heat (${thermal.delta_c ? '+' + thermal.delta_c + '°C' : 'Human'})` : (thermal.target_type === 'pet_or_appliance' ? 'Pet Filtered' : 'None')}
+                          🌡️ Thermal: ${thermal.detected ? `Body Heat (${Number.isFinite(Number(thermal.delta_c)) && Number(thermal.delta_c) !== 0 ? '+' + Number(thermal.delta_c) + '°C' : 'Human'})` : (thermal.target_type === 'pet_or_appliance' ? 'Pet Filtered' : 'None')}
                         </span>
                         ${ble.active || r.attributed_user ? `
                         <span class="presence-sensor-pill active" title="BLE Beacon Proximity &amp; Trilateration">
@@ -1953,7 +1953,7 @@ export const tabsMixin = {
             const entityPic = camState?.attributes?.entity_picture || cam.entity_picture;
             let imgSrc = entityPic;
             if (!imgSrc && token) {
-              imgSrc = `/api/camera_proxy/${cam.entity_id}?token=${token}&time=${Date.now()}`;
+              imgSrc = `/api/camera_proxy/${encodeURIComponent(cam.entity_id)}?token=${encodeURIComponent(token)}&time=${Date.now()}`;
             }
 
             return `

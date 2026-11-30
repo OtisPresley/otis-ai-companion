@@ -34,6 +34,7 @@ from .const import (
     INTEGRATION_VERSION,
     SENSOR_FEDERATED_NODES,
     SENSOR_FEDERATION_CLUSTER,
+    validate_outbound_endpoint,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -133,11 +134,12 @@ class FederationManager:
 
         if not node_id or not host:
             raise ValueError("node_id and host are required to register a federated node")
+        clean_host = validate_outbound_endpoint(host, is_url=False, port=int(port))
 
         node_data: dict[str, Any] = {
             "node_id": node_id,
             "name": name or node_id,
-            "host": host,
+            "host": clean_host,
             "port": int(port),
             "ssl": bool(ssl),
             "token": token,

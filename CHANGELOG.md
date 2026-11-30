@@ -7,6 +7,16 @@ All notable changes to the Otis AI Companion integration are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.5] - 2026-11-30
+
+### 🔒 Security & HACS Compliance
+- **🌐 Outbound SSRF & Host Validation (`const.py`, `federation_manager.py`, `local_llm.py`)**:
+  - Added shared `validate_outbound_endpoint()` helper enforcing `http`/`https` schemes, rejecting embedded URL credentials and invalid/out-of-range ports (`1-65535`), preventing path/query injection on federated hostnames, and blocking link-local / cloud metadata / unspecified targets (`169.254.0.0/16`, `fe80::/10`, `0.0.0.0`, `metadata.google.internal`).
+- **🛡️ Symmetric RBAC & Caller Context Propagation (`__init__.py`)**:
+  - Enforced `is_admin` on `OtisWalkthroughUploadView.get` and shared favorite deletion (`OtisMediaStudioView.post` `remove_favorite`), added `ha_user.permissions.check_entity(camera_entity_id, "read")` validation on `analyze_camera`, registered `audit_perimeter` and `mine_habits` as admin services, and forwarded caller `Context` in Assist Direct Control.
+- **🧼 Additional Frontend Escaping, URL Encoding & Numeric SVG Coercion (`card-tabs.js`, `otis-companion-card.js`)**:
+  - Escaped energy schedule tooltips and `mmWave` mode text, wrapped `/api/camera_proxy` / `/api/image_proxy` entity IDs and tokens in `encodeURIComponent(...)`, and coerced snap-guide SVG coordinates and thermal/energy numerics with `Number(...)`.
+
 ## [0.4.4] - 2026-11-30
 
 ### ✨ Added

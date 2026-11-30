@@ -1,5 +1,7 @@
 """Constants for the Otis AI Companion integration."""
+import ipaddress
 from typing import Any
+from urllib.parse import urlparse
 
 try:
     from homeassistant.const import Platform
@@ -12,7 +14,7 @@ except ImportError:
         SWITCH = "switch"
 
 DOMAIN = "otis_ai"
-INTEGRATION_VERSION = "0.4.4"
+INTEGRATION_VERSION = "0.4.5"
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -274,4 +276,61 @@ def resolve_otis_entity_id(hass: Any, domain: str, key: str) -> str:
         except Exception:
             pass
     return default_eid
+
+
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata",
+    "0.0.0.0",
+})
+
+
+def validate_outbound_endpoint(
+    value: str,
+    *,
+    is_url: bool = True,
+    port: int | None = None,
+) -> str:
+    """Validate an outbound HTTP(S) URL or hostname/IP and block metadata/SSRF targets."""
+    cleaned = str(value or "").strip()
+    if not cleaned:
+        raise ValueError("Outbound endpoint cannot be empty")
+
+    if is_url:
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(f"Unsupported URL scheme '{parsed.scheme}'; only http/https allowed")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("Embedded URL credentials are not allowed")
+        hostname = parsed.hostname
+        if not hostname:
+            raise ValueError("URL must include a valid hostname or IP address")
+        try:
+            parsed_port = parsed.port
+        except ValueError as err:
+            raise ValueError(f"Invalid URL port: {err}") from err
+        if parsed_port is not None and not (1 <= parsed_port <= 65535):
+            raise ValueError(f"Port {parsed_port} out of valid range (1-65535)")
+    else:
+        if "://" in cleaned or any(ch in cleaned for ch in ("/", "?", "#", "@", " ")):
+            raise ValueError(f"Invalid host '{cleaned}'")
+        hostname = cleaned.strip("[]")
+        if port is not None and not (1 <= int(port) <= 65535):
+            raise ValueError(f"Port {port} out of valid range (1-65535)")
+
+    if hostname.lower() in _BLOCKED_METADATA_HOSTS:
+        raise ValueError(f"Blocked outbound endpoint host '{hostname}'")
+
+    try:
+        ip_obj = ipaddress.ip_address(hostname)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None and (
+        ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified
+    ):
+        raise ValueError(f"Blocked link-local/multicast/unspecified IP target '{hostname}'")
+
+    return cleaned.rstrip("/") if is_url else cleaned
+
 

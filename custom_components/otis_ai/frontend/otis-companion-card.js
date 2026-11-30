@@ -1,11 +1,11 @@
-import { CARD_STYLES } from "./card-styles.js?v=0.4.4";
-import { floorplanMixin } from "./floorplan-3d.js?v=0.4.4";
-import { modalsMixin } from "./card-modals.js?v=0.4.4";
-import { tabsMixin } from "./card-tabs.js?v=0.4.4";
+import { CARD_STYLES } from "./card-styles.js?v=0.4.5";
+import { floorplanMixin } from "./floorplan-3d.js?v=0.4.5";
+import { modalsMixin } from "./card-modals.js?v=0.4.5";
+import { tabsMixin } from "./card-tabs.js?v=0.4.5";
 
 /**
  * Otis AI Companion - Lovelace Dashboard Card
- * Version: 0.4.4
+ * Version: 0.4.5
  * 
  * An interactive, proactive smart home co-pilot card featuring:
  * - Frosted glassmorphism with Sky Cyan & Lavender Purple neon accents
@@ -18,7 +18,7 @@ import { tabsMixin } from "./card-tabs.js?v=0.4.4";
  * - Phase 10 Autonomous Home Commissioning & Multi-Node Federation Hub
  */
 
-const CARD_VERSION = "0.4.4";
+const CARD_VERSION = "0.4.5";
 console.info(
   `%c OTIS AI COMPANION CARD %c v${CARD_VERSION} `,
   "background: #0ea5e9; color: #fff; font-weight: bold; border-radius: 4px 0 0 4px; padding: 2px 6px;",
@@ -2755,7 +2755,7 @@ class OtisCompanionCard extends HTMLElement {
         if (st.attributes?.entity_picture) return st.attributes.entity_picture;
         if (st.attributes?.access_token) {
           const proxy = eid.startsWith("image.") ? "image_proxy" : "camera_proxy";
-          return `/api/${proxy}/${eid}?token=${st.attributes.access_token}`;
+          return `/api/${proxy}/${encodeURIComponent(eid)}?token=${encodeURIComponent(st.attributes.access_token)}`;
         }
       }
       return fallbackPic || null;
@@ -7151,59 +7151,63 @@ class OtisCompanionCard extends HTMLElement {
                 let guides = [];
 
                 for (const o of otherRooms) {
+                  const ox = Number(o.x) || 0;
+                  const oy = Number(o.y) || 0;
+                  const or_ = Number(o.r) || 0;
+                  const ob = Number(o.b) || 0;
                   if (isMove) {
                     // Left edge snaps
-                    if (Math.abs(candX - o.x) <= snapDist) {
-                      sx = o.x;
-                      guides.push(`<line x1="${o.x}" y1="${Math.min(candY, o.y) - 30}" x2="${o.x}" y2="${Math.max(candY + candH, o.b) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
-                    } else if (Math.abs(candX - o.r) <= snapDist) {
-                      sx = o.r;
-                      guides.push(`<line x1="${o.r}" y1="${Math.min(candY, o.y) - 30}" x2="${o.r}" y2="${Math.max(candY + candH, o.b) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    if (Math.abs(candX - ox) <= snapDist) {
+                      sx = ox;
+                      guides.push(`<line x1="${ox}" y1="${Math.min(candY, oy) - 30}" x2="${ox}" y2="${Math.max(candY + candH, ob) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    } else if (Math.abs(candX - or_) <= snapDist) {
+                      sx = or_;
+                      guides.push(`<line x1="${or_}" y1="${Math.min(candY, oy) - 30}" x2="${or_}" y2="${Math.max(candY + candH, ob) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
                     // Right edge snaps
-                    else if (Math.abs(candX + candW - o.r) <= snapDist) {
-                      sx = o.r - candW;
-                      guides.push(`<line x1="${o.r}" y1="${Math.min(candY, o.y) - 30}" x2="${o.r}" y2="${Math.max(candY + candH, o.b) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
-                    } else if (Math.abs(candX + candW - o.x) <= snapDist) {
-                      sx = o.x - candW;
-                      guides.push(`<line x1="${o.x}" y1="${Math.min(candY, o.y) - 30}" x2="${o.x}" y2="${Math.max(candY + candH, o.b) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    else if (Math.abs(candX + candW - or_) <= snapDist) {
+                      sx = or_ - candW;
+                      guides.push(`<line x1="${or_}" y1="${Math.min(candY, oy) - 30}" x2="${or_}" y2="${Math.max(candY + candH, ob) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    } else if (Math.abs(candX + candW - ox) <= snapDist) {
+                      sx = ox - candW;
+                      guides.push(`<line x1="${ox}" y1="${Math.min(candY, oy) - 30}" x2="${ox}" y2="${Math.max(candY + candH, ob) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
 
                     // Top edge snaps
-                    if (Math.abs(candY - o.y) <= snapDist) {
-                      sy = o.y;
-                      guides.push(`<line x1="${Math.min(candX, o.x) - 30}" y1="${o.y}" x2="${Math.max(candX + candW, o.r) + 30}" y2="${o.y}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
-                    } else if (Math.abs(candY - o.b) <= snapDist) {
-                      sy = o.b;
-                      guides.push(`<line x1="${Math.min(candX, o.x) - 30}" y1="${o.b}" x2="${Math.max(candX + candW, o.r) + 30}" y2="${o.b}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    if (Math.abs(candY - oy) <= snapDist) {
+                      sy = oy;
+                      guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${oy}" x2="${Math.max(candX + candW, or_) + 30}" y2="${oy}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    } else if (Math.abs(candY - ob) <= snapDist) {
+                      sy = ob;
+                      guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${ob}" x2="${Math.max(candX + candW, or_) + 30}" y2="${ob}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
                     // Bottom edge snaps
-                    else if (Math.abs(candY + candH - o.b) <= snapDist) {
-                      sy = o.b - candH;
-                      guides.push(`<line x1="${Math.min(candX, o.x) - 30}" y1="${o.b}" x2="${Math.max(candX + candW, o.r) + 30}" y2="${o.b}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
-                    } else if (Math.abs(candY + candH - o.y) <= snapDist) {
-                      sy = o.y - candH;
-                      guides.push(`<line x1="${Math.min(candX, o.x) - 30}" y1="${o.y}" x2="${Math.max(candX + candW, o.r) + 30}" y2="${o.y}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    else if (Math.abs(candY + candH - ob) <= snapDist) {
+                      sy = ob - candH;
+                      guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${ob}" x2="${Math.max(candX + candW, or_) + 30}" y2="${ob}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    } else if (Math.abs(candY + candH - oy) <= snapDist) {
+                      sy = oy - candH;
+                      guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${oy}" x2="${Math.max(candX + candW, or_) + 30}" y2="${oy}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
                   } else {
                     // Resizing edge snaps
-                    if (Math.abs(candX - o.x) <= snapDist) {
-                      sx = o.x;
+                    if (Math.abs(candX - ox) <= snapDist) {
+                      sx = ox;
                       sw = (candX + candW) - sx;
-                      guides.push(`<line x1="${o.x}" y1="${Math.min(candY, o.y) - 30}" x2="${o.x}" y2="${Math.max(candY + candH, o.b) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                      guides.push(`<line x1="${ox}" y1="${Math.min(candY, oy) - 30}" x2="${ox}" y2="${Math.max(candY + candH, ob) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
-                    if (Math.abs(candX + candW - o.r) <= snapDist) {
-                      sw = o.r - candX;
-                      guides.push(`<line x1="${o.r}" y1="${Math.min(candY, o.y) - 30}" x2="${o.r}" y2="${Math.max(candY + candH, o.b) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    if (Math.abs(candX + candW - or_) <= snapDist) {
+                      sw = or_ - candX;
+                      guides.push(`<line x1="${or_}" y1="${Math.min(candY, oy) - 30}" x2="${or_}" y2="${Math.max(candY + candH, ob) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
-                    if (Math.abs(candY - o.y) <= snapDist) {
-                      sy = o.y;
+                    if (Math.abs(candY - oy) <= snapDist) {
+                      sy = oy;
                       sh = (candY + candH) - sy;
-                      guides.push(`<line x1="${Math.min(candX, o.x) - 30}" y1="${o.y}" x2="${Math.max(candX + candW, o.r) + 30}" y2="${o.y}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                      guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${oy}" x2="${Math.max(candX + candW, or_) + 30}" y2="${oy}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
-                    if (Math.abs(candY + candH - o.b) <= snapDist) {
-                      sh = o.b - candY;
-                      guides.push(`<line x1="${Math.min(candX, o.x) - 30}" y1="${o.b}" x2="${Math.max(candX + candW, o.r) + 30}" y2="${o.b}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    if (Math.abs(candY + candH - ob) <= snapDist) {
+                      sh = ob - candY;
+                      guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${ob}" x2="${Math.max(candX + candW, or_) + 30}" y2="${ob}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
                   }
                 }

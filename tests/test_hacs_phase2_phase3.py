@@ -961,3 +961,109 @@ def test_conversation_agent_all_remaining_admin_fast_paths():
     energy_mgr.async_execute_energy_arbitrage.assert_not_called()
     fed_mgr.async_sync_all_nodes.assert_not_called()
     rules_mgr.async_reset_dismissed_recommendations.assert_not_called()
+
+
+def test_validate_outbound_endpoint_blocks_ssrf_and_invalid_targets():
+    """Verify validate_outbound_endpoint blocks metadata/link-local SSRF and invalid schemes/hosts/ports."""
+    from custom_components.otis_ai.const import validate_outbound_endpoint
+    from custom_components.otis_ai.federation_manager import FederationManager
+
+    for bad_url in (
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[fe80::1]:11434",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://0.0.0.0:11434",
+        "ftp://192.168.1.50:11434",
+        "http://user:pass@192.168.1.50:11434",
+        "http://192.168.1.50:99999",
+    ):
+        with pytest.raises(ValueError):
+            validate_outbound_endpoint(bad_url, is_url=True)
+
+    assert validate_outbound_endpoint("http://192.168.1.50:11434/", is_url=True) == "http://192.168.1.50:11434"
+    assert validate_outbound_endpoint("http://local-otis-ollama:11434", is_url=True) == "http://local-otis-ollama:11434"
+
+    for bad_host, port in (
+        ("169.254.169.254", 8123),
+        ("10.0.12.247/evil", 8123),
+        ("http://10.0.12.247", 8123),
+        ("10.0.12.247", 70000),
+    ):
+        with pytest.raises(ValueError):
+            validate_outbound_endpoint(bad_host, is_url=False, port=port)
+
+    assert validate_outbound_endpoint("10.0.12.247", is_url=False, port=8123) == "10.0.12.247"
+
+    llm = LocalLLMManager(MagicMock(), url="http://169.254.169.254")
+    res_health = asyncio.run(llm.async_health_check())
+    assert res_health["success"] is False
+
+    fm = FederationManager(MagicMock())
+    fm._loaded = True
+    with pytest.raises(ValueError):
+        asyncio.run(fm.async_register_node(node_id="evil", name="Evil", host="169.254.169.254", port=80))
+
+
+def test_shared_favorite_remove_and_walkthrough_get_enforce_admin():
+    """Verify non-admin users get HTTP 403 on shared favorite deletion and walkthrough upload status GET."""
+    from types import SimpleNamespace
+    from custom_components.otis_ai import OtisMediaStudioView
+
+    hass = MagicMock()
+    audio_mgr = MagicMock()
+    audio_mgr.async_remove_user_favorite = AsyncMock()
+    media_view = OtisMediaStudioView(hass, audio_manager=audio_mgr)
+    upload_view = OtisWalkthroughUploadView(hass, MagicMock(), MagicMock())
+
+    non_admin_user = SimpleNamespace(id="u_regular", name="Regular", is_admin=False, is_owner=False)
+
+    req_rem = MagicMock()
+    req_rem.get = MagicMock(side_effect=lambda k, d=None: non_admin_user if k == "hass_user" else d)
+    req_rem.json = AsyncMock(return_value={"action": "remove_favorite", "favorite_id": "fav_1", "is_shared": True})
+    resp_rem = asyncio.run(media_view.post(req_rem))
+    assert resp_rem.status == 403
+    audio_mgr.async_remove_user_favorite.assert_not_called()
+
+    req_get = MagicMock()
+    req_get.get = MagicMock(side_effect=lambda k, d=None: non_admin_user if k == "hass_user" else d)
+    resp_get = asyncio.run(upload_view.get(req_get))
+    assert resp_get.status == 403
+
+
+def test_analyze_camera_enforces_entity_read_permission_and_admin_services():
+    """Verify analyze_camera checks entity read permission and audit_perimeter/mine_habits require admin."""
+    from types import SimpleNamespace
+    from custom_components.otis_ai import async_setup_entry
+
+    hass = MagicMock()
+    hass.async_add_executor_job = AsyncMock()
+    hass.config.path = MagicMock(return_value="/tmp/test_storage_rbac")
+    registered_services = {}
+
+    def mock_reg(d, s, h, **kw):
+        registered_services[(d, s)] = h
+
+    hass.services.async_register = mock_reg
+
+    entry = MagicMock(entry_id="test_entry_cam_rbac", data={}, options={})
+    asyncio.run(async_setup_entry(hass, entry))
+
+    analyze_handler = registered_services[(DOMAIN, "analyze_camera")]
+    non_admin_perms = MagicMock()
+    non_admin_perms.check_entity = MagicMock(return_value=False)
+    non_admin_user = SimpleNamespace(is_admin=False, permissions=non_admin_perms)
+    hass.auth.async_get_user = AsyncMock(return_value=non_admin_user)
+
+    call = MagicMock()
+    call.data = {"camera_entity_id": "camera.private_room"}
+    call.context = SimpleNamespace(user_id="regular_user_1")
+
+    with pytest.raises(Unauthorized):
+        asyncio.run(analyze_handler(call))
+    non_admin_perms.check_entity.assert_called_once_with("camera.private_room", "read")
+
+    # Verify audit_perimeter and mine_habits reject non-admin callers
+    for srv_name in ("audit_perimeter", "mine_habits"):
+        srv_call = MagicMock(data={}, context=SimpleNamespace(user_id="regular_user_1"))
+        with pytest.raises(Unauthorized):
+            asyncio.run(registered_services[(DOMAIN, srv_name)](srv_call))

@@ -20,7 +20,7 @@ from aiohttp import ClientSession, ClientTimeout
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import DOMAIN, DEFAULT_LOCAL_MAX_TOKENS
+from .const import DOMAIN, DEFAULT_LOCAL_MAX_TOKENS, validate_outbound_endpoint
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -713,7 +713,11 @@ class LocalLLMManager:
 
     async def async_health_check(self, target_url: str | None = None) -> dict[str, Any]:
         """Perform a low-overhead health check and discover active models."""
-        base_url = (target_url or self.url).rstrip("/")
+        raw_url = (target_url or self.url).rstrip("/")
+        try:
+            base_url = validate_outbound_endpoint(raw_url, is_url=True)
+        except ValueError as err:
+            return {"status": "error", "success": False, "url": raw_url, "error": str(err)}
         session = self._get_session()
         headers = self._get_headers()
         t0 = time.perf_counter()
@@ -828,7 +832,11 @@ class LocalLLMManager:
 
     async def async_pull_model(self, model_name: str, target_url: str | None = None) -> dict[str, Any]:
         """Pull/download a model onto the local Ollama instance."""
-        base_url = (target_url or self.url).rstrip("/")
+        raw_url = (target_url or self.url).rstrip("/")
+        try:
+            base_url = validate_outbound_endpoint(raw_url, is_url=True)
+        except ValueError as err:
+            return {"success": False, "model": model_name, "status": "error", "error": str(err)}
         session = self._get_session()
         headers = self._get_headers()
         t0 = time.perf_counter()
