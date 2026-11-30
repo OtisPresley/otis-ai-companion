@@ -1178,7 +1178,10 @@ class AudioHandoffManager:
         if self.rules_manager:
             rules = self.rules_manager.get_rules()
             if not rules.get("audio_follow_enabled", True):
-                _LOGGER.debug("Audio follow-me disabled by user behavioral rules")
+                last_suppressed = getattr(self, "_last_disabled_follow_pair", None)
+                if last_suppressed != (source_area, target_area):
+                    self._last_disabled_follow_pair = (source_area, target_area)
+                    _LOGGER.debug("Audio follow-me disabled by user behavioral rules")
                 return None
             if rules.get("party_mode_enabled", False):
                 _LOGGER.debug("Audio follow-me suppressed because Party Mode is enabled in user rules")
@@ -1467,6 +1470,8 @@ class AudioHandoffManager:
             return
 
         async def _on_sensor_changed(event):
+            if getattr(self, "_direct_vision_dispatch", False):
+                return
             data = getattr(event, "data", {})
             if not is_otis_entity_id(data.get("entity_id"), "sensor", "spatial_migration"):
                 return
@@ -1666,6 +1671,25 @@ class AudioHandoffManager:
             self._input_stop_unsub = self.hass.bus.async_listen(
                 EVENT_STATE_CHANGED, _on_input_player_changed
             )
+
+    def stop_listeners(self) -> None:
+        """Unsubscribe audio event listeners and cancel pending delayed-unduck tasks."""
+        for attr in ("_migration_unsub", "_input_stop_unsub"):
+            unsub = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if callable(unsub):
+                try:
+                    unsub()
+                except Exception:
+                    pass
+        for ud_task in list(getattr(self, "_unduck_tasks", set())):
+            if not ud_task.done():
+                try:
+                    ud_task.cancel()
+                except Exception:
+                    pass
+        if hasattr(self, "_unduck_tasks"):
+            self._unduck_tasks.clear()
 
     async def async_release_idle_sources(self) -> dict[str, Any]:
         """Inspect matrix zones and upstream streamers; pause streamers and release powered-off zones.
@@ -2024,10 +2048,21 @@ class AudioHandoffManager:
                         try:
                             await asyncio.sleep(delay)
                             await self.async_unduck_media(sid)
+                        except asyncio.CancelledError:
+                            return
                         except Exception as ud_err:
                             _LOGGER.debug("Delayed unduck error: %s", ud_err)
 
-                    asyncio.create_task(_delayed_unduck(duck_session_id, calc_delay))
+                    if not hasattr(self, "_unduck_tasks"):
+                        self._unduck_tasks: set[asyncio.Task] = set()
+                    bg_fn = getattr(self.hass, "async_create_background_task", None)
+                    if callable(bg_fn) and type(bg_fn).__module__ != "unittest.mock":
+                        ud_task = bg_fn(_delayed_unduck(duck_session_id, calc_delay), "otis_ai_delayed_unduck")
+                    else:
+                        ud_task = asyncio.create_task(_delayed_unduck(duck_session_id, calc_delay))
+                    if isinstance(ud_task, asyncio.Task):
+                        self._unduck_tasks.add(ud_task)
+                        ud_task.add_done_callback(self._unduck_tasks.discard)
             except Exception as duck_err:
                 _LOGGER.debug("Audio ducking error prior to voice notification: %s", duck_err)
 

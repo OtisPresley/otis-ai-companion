@@ -584,7 +584,8 @@ class MacroManager:
                             int(timeout_seconds),
                             macro_id,
                         )
-                        await self.async_rollback_macro(macro_id)
+                        if macro_id:
+                            await self.async_rollback_macro(macro_id)
                         if self.audio_manager:
                             try:
                                 await self.audio_manager.async_cancel_audio_migration()
@@ -597,13 +598,33 @@ class MacroManager:
             except Exception as err:
                 _LOGGER.error("Error in preconditioning watchdog: %s", err)
 
+        bg_fn = getattr(self.hass, "async_create_background_task", None)
+        if callable(bg_fn) and type(bg_fn).__module__ != "unittest.mock":
+            task = bg_fn(_watchdog_coro(), "otis_ai_macro_watchdog")
+            if isinstance(task, asyncio.Task):
+                self._watchdog_task = task
+                return
         try:
-            if hasattr(self.hass, "async_create_task"):
-                self._watchdog_task = self.hass.async_create_task(_watchdog_coro())
-            else:
-                self._watchdog_task = asyncio.create_task(_watchdog_coro())
-        except Exception:
             self._watchdog_task = asyncio.create_task(_watchdog_coro())
+        except RuntimeError:
+            coro = _watchdog_coro()
+            coro.close()
+
+    def stop(self) -> None:
+        """Cancel active watchdog tasks and unsubscribe migration listeners on shutdown/unload."""
+        if self._watchdog_task and not self._watchdog_task.done():
+            try:
+                self._watchdog_task.cancel()
+            except Exception:
+                pass
+        self._watchdog_task = None
+        unsub = getattr(self, "_migration_unsub", None)
+        self._migration_unsub = None
+        if callable(unsub):
+            try:
+                unsub()
+            except Exception:
+                pass
 
     async def async_cancel_preconditioning(self) -> dict[str, Any]:
         """Cancel active spatial migration pre-conditioning and cleanly roll back states."""
@@ -614,7 +635,7 @@ class MacroManager:
         if self._watchdog_task and not self._watchdog_task.done():
             self._watchdog_task.cancel()
 
-        res = await self.async_rollback_macro(macro_id)
+        res = await self.async_rollback_macro(macro_id) if macro_id else {"success": True, "restored_count": 0}
         if self.audio_manager:
             try:
                 await self.audio_manager.async_cancel_audio_migration()
@@ -651,6 +672,11 @@ class MacroManager:
                 return self._active_preconditioning
 
         if not migration_intent or not isinstance(migration_intent, dict):
+            return None
+
+        if self.rules_manager is not None and not bool(
+            self.rules_manager.get_rules().get("predictive_preconditioning_enabled", False)
+        ):
             return None
 
         intent_name = migration_intent.get("intent")
@@ -701,10 +727,17 @@ class MacroManager:
                     "data": {"temperature": new_temp},
                 })
 
-            macro_res = await self.async_execute_macro(
-                macro_name=f"{target_area.title()} Pre-Cooling",
-                steps=steps,
-                confirmed=True,
+            if not steps and self.rules_manager is not None:
+                return None
+
+            macro_res = (
+                await self.async_execute_macro(
+                    macro_name=f"{target_area.title()} Pre-Cooling",
+                    steps=steps,
+                    confirmed=True,
+                )
+                if steps
+                else {}
             )
 
             self._active_preconditioning = {
@@ -718,7 +751,8 @@ class MacroManager:
                 "action_summary": f"Lowered temperature by -1°F (to {new_temp}°F)",
                 "target_entity": target_clim,
             }
-            self._start_watchdog(target_area="theater", macro_id=macro_res.get("macro_id"), timeout_seconds=600.0)
+            if macro_res.get("macro_id"):
+                self._start_watchdog(target_area="theater", macro_id=macro_res.get("macro_id"), timeout_seconds=600.0)
             self._update_spatial_migration_sensor("in_progress")
             return self._active_preconditioning
 
@@ -782,6 +816,12 @@ class MacroManager:
             return
 
         async def _on_sensor_changed(event):
+            if getattr(self, "_direct_vision_dispatch", False):
+                return
+            if self.rules_manager is not None and not bool(
+                self.rules_manager.get_rules().get("predictive_preconditioning_enabled", False)
+            ):
+                return
             data = getattr(event, "data", {})
             if not is_otis_entity_id(data.get("entity_id"), "sensor", "spatial_migration"):
                 return

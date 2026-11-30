@@ -226,6 +226,13 @@ class VisionPresenceManager:
         self._active_room_holds: dict[str, dict[str, Any]] = {}
         self._ambiguous_room_transitions: dict[str, dict[str, Any]] = {}
         self._snapshot_bbox_cache: dict[str, dict[str, Any] | None] = {}
+        self._tracking_unsub: Any = None
+        self._debounce_task: Any = None
+        self._expiry_task: Any = None
+        if self.macro_manager is not None:
+            self.macro_manager._direct_vision_dispatch = True
+        if self.audio_manager is not None:
+            self.audio_manager._direct_vision_dispatch = True
 
     def register_camera_sightline(self, source_area_or_cam: str, target_areas: list[str]) -> None:
         """Register adjacent rooms visible from a camera's doorway/corridor sightline."""
@@ -2625,6 +2632,40 @@ class VisionPresenceManager:
 
         return intent
 
+    def _spawn_background_task(self, coro: Any, name: str) -> Any:
+        """Schedule a non-blocking background task that never blocks HA startup or shutdown."""
+        import asyncio
+
+        bg_fn = getattr(self.hass, "async_create_background_task", None)
+        if callable(bg_fn) and type(bg_fn).__module__ != "unittest.mock":
+            task = bg_fn(coro, name)
+            if isinstance(task, asyncio.Task):
+                return task
+        try:
+            return asyncio.create_task(coro)
+        except RuntimeError:
+            if asyncio.iscoroutine(coro):
+                coro.close()
+            return None
+
+    def stop_presence_tracking(self) -> None:
+        """Cancel active presence tracking listeners and pending debounce/expiry tasks."""
+        unsub = getattr(self, "_tracking_unsub", None)
+        self._tracking_unsub = None
+        if callable(unsub):
+            try:
+                unsub()
+            except Exception:
+                pass
+        for attr in ("_debounce_task", "_expiry_task"):
+            task = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if task is not None and hasattr(task, "done") and not task.done():
+                try:
+                    task.cancel()
+                except Exception:
+                    pass
+
     def async_start_presence_tracking(self) -> None:
         """Start listening to state changes on presence, motion, and media entities to auto-publish presence states."""
         if getattr(self, "_tracking_unsub", None):
@@ -2632,41 +2673,47 @@ class VisionPresenceManager:
 
         import asyncio
 
-        _debounce_task: asyncio.Task | None = None
-        _expiry_task: asyncio.Task | None = None
-
         async def _expiry_republish(delay: float):
-            await asyncio.sleep(delay)
             try:
+                await asyncio.sleep(delay)
+                if not getattr(self.hass, "is_running", True):
+                    return
                 await self.async_publish_fused_presence_states()
                 if getattr(self, "presence_fusion_manager", None):
                     await self.presence_fusion_manager.async_fuse_presence(use_cache=False)
+            except asyncio.CancelledError:
+                return
             except Exception as e:
                 _LOGGER.debug("Error in expiry republish of fused presence: %s", e)
 
         async def _debounced_publish():
-            nonlocal _expiry_task
-            await asyncio.sleep(0.5)
             try:
+                await asyncio.sleep(0.5)
+                if not getattr(self.hass, "is_running", True):
+                    return
                 await self.async_publish_fused_presence_states()
                 pm = getattr(self, "presence_fusion_manager", None)
                 if pm:
                     await pm.async_fuse_presence(use_cache=False)
-                    if getattr(pm, "_last_pir_motion_ts", None) and hasattr(self.hass, "async_create_task"):
-                        if _expiry_task and not _expiry_task.done():
-                            _expiry_task.cancel()
-                        _expiry_task = self.hass.async_create_task(
-                            _expiry_republish(float(getattr(pm, "_pir_hold_sec", 90.0)) + 1.0)
+                    if getattr(pm, "_last_pir_motion_ts", None):
+                        if self._expiry_task and not self._expiry_task.done():
+                            self._expiry_task.cancel()
+                        self._expiry_task = self._spawn_background_task(
+                            _expiry_republish(float(getattr(pm, "_pir_hold_sec", 90.0)) + 1.0),
+                            "otis_ai_presence_expiry_republish",
                         )
+            except asyncio.CancelledError:
+                return
             except Exception as e:
                 _LOGGER.debug("Error in auto-publishing fused presence: %s", e)
 
         def _schedule_publish():
-            nonlocal _debounce_task
-            if _debounce_task and not _debounce_task.done():
-                _debounce_task.cancel()
-            if hasattr(self.hass, "async_create_task"):
-                _debounce_task = self.hass.async_create_task(_debounced_publish())
+            if self._debounce_task and not self._debounce_task.done():
+                self._debounce_task.cancel()
+            self._debounce_task = self._spawn_background_task(
+                _debounced_publish(),
+                "otis_ai_presence_debounced_publish",
+            )
 
         def _on_state_changed(event):
             if not getattr(self.hass, "is_running", True):

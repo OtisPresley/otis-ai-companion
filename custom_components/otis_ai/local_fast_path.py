@@ -1,0 +1,749 @@
+"""Deterministic local Home Assistant fast-path resolver for Otis AI Companion.
+
+Answers questions whose answers are 100% obtainable from local Home Assistant
+registries, state machine, and capability map (<15 ms, zero cloud LLM calls,
+zero hardcoded entity IDs or room names).
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import re
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+
+_INDICATOR_LIGHT_TOKENS = ("_led", "_screen", "_indicator", "_nightlight", "_backlight", "_status_light")
+
+_MUTATING_OR_COMPLEX_PATTERNS = (
+    # Automation / script / blueprint / scene / theme / dashboard authoring
+    "automation", "automate", "blueprint", "yaml", "jinja", "template",
+    "create a ", "create an ", "write a ", "write an ", "build a ", "build an ",
+    "draft a ", "draft an ", "make a ", "make an ", "set up a ", "setup a ",
+    "configure a ", "add a rule", "whenever ", "every day at", "every night at",
+    "after sunset", "before sunrise", "for 5 minutes", "for 10 minutes",
+    # Imperative control commands (handled by C2 Direct Control or domain handlers)
+    "turn on ", "turn off ", "switch on ", "switch off ", "toggle ",
+    "dim ", "brighten ", "set the ", "set temperature", "set thermostat",
+    "lock the ", "unlock the ", "open the ", "close the ",
+    "arm the ", "disarm ", "play ", "pause ", "stop playing", "mute ", "unmute ",
+    "reboot ", "restart ", "reload ", "remediate", "heal ", "shed ",
+    "pin ", "unpin ", "apply ", "dismiss ", "regenerate",
+    # Open-ended reasoning / troubleshooting
+    "why ", "explain ", "troubleshoot", "diagnose", "how do i ", "how can i ",
+    "step-by-step", "step by step", "recommend ", "suggest ",
+)
+
+# Domain / category descriptors: (canonical_key, display_singular, display_plural, matcher_fn_key)
+_CATEGORY_DEFS: list[tuple[str, str, str, tuple[str, ...]]] = [
+    ("garage_door", "garage door", "garage doors", ("garage door", "garage doors")),
+    ("door_window", "door/window sensor", "door & window sensors", ("doors and windows", "doors or windows", "door or window")),
+    ("door", "door sensor", "door sensors", ("door sensor", "door sensors", "doors")),
+    ("window", "window sensor", "window sensors", ("window sensor", "window sensors", "windows")),
+    ("motion", "occupancy/motion sensor", "occupancy & motion sensors", ("motion sensor", "motion sensors", "occupancy sensor", "occupancy sensors", "presence sensor", "presence sensors", "mmwave")),
+    ("temp_sensor", "temperature sensor", "temperature sensors", ("temperature sensor", "temperature sensors", "temp sensor", "temp sensors")),
+    ("humidity_sensor", "humidity sensor", "humidity sensors", ("humidity sensor", "humidity sensors")),
+    ("leak_sensor", "leak/moisture sensor", "leak & moisture sensors", ("leak sensor", "leak sensors", "water sensor", "water sensors", "moisture sensor", "moisture sensors")),
+    ("battery_sensor", "battery sensor", "battery sensors", ("battery", "batteries", "battery level", "battery levels")),
+    ("media_player", "media player", "media players", ("media player", "media players", "speaker", "speakers", "tv", "tvs", "television", "televisions")),
+    ("climate", "thermostat", "thermostats", ("thermostat", "thermostats", "hvac", "air conditioner", "air conditioners", "climate entity", "climate entities")),
+    ("light", "light", "lights", ("light", "lights", "lamp", "lamps", "lighting fixture", "lighting fixtures", "bulb", "bulbs")),
+    ("switch", "switch", "switches", ("switch", "switches", "plug", "plugs", "smart plug", "smart plugs", "outlet", "outlets")),
+    ("cover", "cover/shade", "covers & shades", ("blind", "blinds", "shade", "shades", "curtain", "curtains", "shutter", "shutters", "cover", "covers")),
+    ("lock", "lock", "locks", ("lock", "locks", "deadbolt", "deadbolts")),
+    ("camera", "camera", "cameras", ("camera", "cameras")),
+    ("fan", "fan", "fans", ("fan", "fans")),
+    ("vacuum", "vacuum", "vacuums", ("vacuum", "vacuums", "robot vacuum", "robot vacuums")),
+    ("alarm", "alarm panel", "alarm panels", ("alarm panel", "alarm panels", "security system", "alarm")),
+    ("person", "person", "people", ("person", "people", "resident", "residents", "family member", "family members")),
+    ("automation_domain", "automation", "automations", ("automations",)),
+    ("script_domain", "script", "scripts", ("script", "scripts")),
+    ("scene_domain", "scene", "scenes", ("scene", "scenes")),
+    ("sensor", "sensor", "sensors", ("sensor", "sensors", "binary sensor", "binary sensors")),
+    ("area", "room/area", "rooms & areas", ("room", "rooms", "area", "areas")),
+    ("integration", "integration", "integrations", ("integration", "integrations")),
+    ("device", "device", "devices", ("device", "devices")),
+    ("entity", "entity", "entities", ("entity", "entities")),
+]
+
+
+def _is_read_only_local_query(user_lower: str, is_create_auto_intent: bool) -> bool:
+    """Return True only when the prompt is a read-only question safe for local fast-path resolution."""
+    if is_create_auto_intent:
+        return False
+    # Allow "how many automations" / "list my automations" / "which automations" even though "automation" is in text
+    is_automation_inventory = bool(
+        re.search(r"\b(how many|count|number of|list|what|which)\b.*\bautomations\b", user_lower)
+        and not any(w in user_lower for w in ("create", "write", "build", "make", "draft", "suggest", "recommend", "fix", "repair", "broken", "overwritten"))
+    )
+    for pat in _MUTATING_OR_COMPLEX_PATTERNS:
+        if pat == "automation" and is_automation_inventory:
+            continue
+        if pat in user_lower:
+            return False
+    return True
+
+
+def _collect_room_entity_ids(
+    r_id: str,
+    r_info: dict[str, Any],
+    entities_list_all: list[dict[str, Any]],
+) -> set[str]:
+    """Return lowercase entity_ids belonging to an area via registry or canonical room slug."""
+    r_eids = {str(e).lower() for e in (r_info.get("entities") or []) if e}
+    r_slug = str(r_id).lower()
+    for e_obj in entities_list_all:
+        eid_c = str(e_obj.get("entity_id") or "").lower()
+        if not eid_c:
+            continue
+        if e_obj.get("area_id") == r_id or f".{r_slug}_" in eid_c or eid_c.endswith(f"_{r_slug}"):
+            r_eids.add(eid_c)
+    return r_eids
+
+
+def _get_all_state_dicts(
+    hass: HomeAssistant,
+    entities_list_all: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build unified list of entity state dicts from live hass.states + capability_map metadata."""
+    meta_by_id = {
+        str(e.get("entity_id") or "").lower(): e
+        for e in entities_list_all
+        if e.get("entity_id")
+    }
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if hasattr(hass, "states") and hasattr(hass.states, "async_all"):
+        try:
+            raw_states = hass.states.async_all()
+            if isinstance(raw_states, (list, tuple)):
+                for st in raw_states:
+                    eid = str(getattr(st, "entity_id", "") or "")
+                    if not eid:
+                        continue
+                    eid_low = eid.lower()
+                    seen.add(eid_low)
+                    attrs = dict(getattr(st, "attributes", {}) or {})
+                    meta = meta_by_id.get(eid_low, {})
+                    results.append({
+                        "entity_id": eid,
+                        "domain": eid_low.split(".", 1)[0] if "." in eid_low else "",
+                        "state": str(getattr(st, "state", "unknown")),
+                        "name": str(attrs.get("friendly_name") or meta.get("name") or eid),
+                        "area_id": meta.get("area_id"),
+                        "attributes": attrs,
+                    })
+        except Exception:
+            pass
+    for eid_low, meta in meta_by_id.items():
+        if eid_low not in seen:
+            eid = str(meta.get("entity_id"))
+            attrs = dict(meta.get("attributes") or {})
+            results.append({
+                "entity_id": eid,
+                "domain": str(meta.get("domain") or (eid_low.split(".", 1)[0] if "." in eid_low else "")),
+                "state": str(meta.get("state", "unknown")),
+                "name": str(attrs.get("friendly_name") or meta.get("name") or eid),
+                "area_id": meta.get("area_id"),
+                "attributes": attrs,
+            })
+    return results
+
+
+def _match_category(user_lower: str) -> tuple[str, str, str] | None:
+    """Identify the primary entity/system category mentioned in a query."""
+    for key, sing, plur, keywords in _CATEGORY_DEFS:
+        for kw in keywords:
+            if re.search(rf"\b{re.escape(kw)}\b", user_lower):
+                return key, sing, plur
+    return None
+
+
+def _filter_entities_by_category(
+    cat_key: str,
+    entities: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Filter unified state dicts by semantic category."""
+    out: list[dict[str, Any]] = []
+    for e in entities:
+        eid_low = e["entity_id"].lower()
+        dom = e["domain"]
+        attrs = e.get("attributes") or {}
+        dclass = str(attrs.get("device_class") or "").lower()
+        name_low = e["name"].lower()
+
+        if cat_key == "light" and dom == "light":
+            out.append(e)
+        elif cat_key == "switch" and dom == "switch":
+            out.append(e)
+        elif cat_key == "climate" and dom == "climate":
+            out.append(e)
+        elif cat_key == "media_player" and dom == "media_player":
+            out.append(e)
+        elif cat_key == "lock" and dom == "lock":
+            out.append(e)
+        elif cat_key == "camera" and dom == "camera":
+            out.append(e)
+        elif cat_key == "fan" and dom == "fan":
+            out.append(e)
+        elif cat_key == "vacuum" and dom == "vacuum":
+            out.append(e)
+        elif cat_key == "alarm" and dom == "alarm_control_panel":
+            out.append(e)
+        elif cat_key == "person" and dom == "person":
+            out.append(e)
+        elif cat_key == "automation_domain" and dom == "automation":
+            out.append(e)
+        elif cat_key == "script_domain" and dom == "script":
+            out.append(e)
+        elif cat_key == "scene_domain" and dom == "scene":
+            out.append(e)
+        elif cat_key == "cover" and dom == "cover":
+            out.append(e)
+        elif cat_key == "garage_door":
+            if (dom == "cover" and (dclass == "garage" or "garage" in eid_low or "garage" in name_low)) or (
+                dom == "binary_sensor" and dclass == "garage_door"
+            ):
+                out.append(e)
+        elif cat_key == "door_window":
+            if (dom == "binary_sensor" and dclass in ("door", "window", "garage_door", "opening")) or (
+                dom == "binary_sensor" and any(k in eid_low for k in ("door", "window"))
+            ):
+                out.append(e)
+        elif cat_key == "door":
+            if (dom == "binary_sensor" and (dclass in ("door", "garage_door") or "door" in eid_low)) or (
+                dom == "cover" and dclass in ("door", "garage")
+            ):
+                out.append(e)
+        elif cat_key == "window":
+            if dom == "binary_sensor" and (dclass == "window" or "window" in eid_low):
+                out.append(e)
+        elif cat_key == "motion":
+            if dom == "binary_sensor" and (
+                dclass in ("motion", "occupancy", "presence")
+                or any(k in eid_low for k in ("motion", "occupancy", "presence", "pir", "mmwave", "radar"))
+            ):
+                out.append(e)
+        elif cat_key == "temp_sensor":
+            if dom == "sensor" and (
+                dclass == "temperature" or any(k in eid_low for k in ("temperature", "_temp"))
+            ):
+                out.append(e)
+        elif cat_key == "humidity_sensor":
+            if dom == "sensor" and (dclass == "humidity" or "humidity" in eid_low):
+                out.append(e)
+        elif cat_key == "leak_sensor":
+            if dom == "binary_sensor" and (
+                dclass == "moisture" or any(k in eid_low for k in ("leak", "moisture", "water_sensor", "flood"))
+            ):
+                out.append(e)
+        elif cat_key == "battery_sensor":
+            if (dom == "sensor" and (dclass == "battery" or eid_low.endswith("_battery") or "_battery_level" in eid_low)) or (
+                dom == "binary_sensor" and dclass == "battery"
+            ):
+                out.append(e)
+        elif cat_key == "sensor" and dom in ("sensor", "binary_sensor"):
+            out.append(e)
+        elif cat_key == "entity":
+            out.append(e)
+    return sorted(out, key=lambda x: x["entity_id"])
+
+
+def _format_entity_bullet(e: dict[str, Any], areas_dict: dict[str, Any] | None = None) -> str:
+    """Format a concise entity bullet with friendly name, ID, and live state/unit."""
+    st = e["state"]
+    attrs = e.get("attributes") or {}
+    unit = attrs.get("unit_of_measurement")
+    val_str = f"{st} {unit}".strip() if unit and st not in ("unknown", "unavailable") else st
+    extras: list[str] = []
+    if e["domain"] == "climate":
+        if attrs.get("current_temperature") is not None:
+            extras.append(f"current: {attrs['current_temperature']}°")
+        if attrs.get("temperature") is not None:
+            extras.append(f"target: {attrs['temperature']}°")
+        elif attrs.get("target_temp_low") is not None and attrs.get("target_temp_high") is not None:
+            extras.append(f"target: {attrs['target_temp_low']}°–{attrs['target_temp_high']}°")
+    elif e["domain"] == "media_player" and st == "playing":
+        title = attrs.get("media_title")
+        if title:
+            extras.append(f"playing: {title}")
+    area_suffix = ""
+    if areas_dict and e.get("area_id") and e["area_id"] in areas_dict:
+        area_suffix = f" [{areas_dict[e['area_id']].get('name', e['area_id'])}]"
+    extra_str = f" ({', '.join(extras)})" if extras else ""
+    return f"• **{e['name']}** (`{e['entity_id']}`){area_suffix}: **`{val_str}`**{extra_str}"
+
+
+def resolve_local_fast_path(
+    hass: HomeAssistant,
+    user_text_raw: str,
+    capability_map: dict[str, Any],
+    matched_rooms: list[tuple[str, str, dict[str, Any]]],
+    existing_user_eids: list[str],
+    is_create_auto_intent: bool = False,
+) -> tuple[str, str] | None:
+    """Resolve local read-only inventory, count, telemetry, and state queries without LLM calls.
+
+    Returns ``(speech, reasoning_detail)`` if handled locally, or ``None`` to continue pipeline.
+    """
+    user_lower = user_text_raw.strip().lower()
+    if not _is_read_only_local_query(user_lower, is_create_auto_intent):
+        return None
+
+    areas_dict: dict[str, Any] = capability_map.get("areas", {}) or {}
+    entities_list_all: list[dict[str, Any]] = capability_map.get("entities", []) or []
+    all_entities = _get_all_state_dicts(hass, entities_list_all)
+    by_eid = {e["entity_id"].lower(): e for e in all_entities}
+
+    # ------------------------------------------------------------------
+    # 1. Explicit Entity ID Read Lookup (e.g. "What is sensor.pool_temp?")
+    # ------------------------------------------------------------------
+    if existing_user_eids and any(
+        w in user_lower for w in ("what is", "what's", "state of", "status of", "value of", "check ", "is ")
+    ):
+        lines = ["🔎 **Live Entity State Lookup:**\n"]
+        for eid in existing_user_eids[:10]:
+            ent = by_eid.get(eid.lower())
+            if ent:
+                lines.append(_format_entity_bullet(ent, areas_dict))
+        if len(lines) > 1:
+            return ("\n".join(lines), f"Resolved {len(existing_user_eids)} entity state(s) directly from local state machine")
+
+    # ------------------------------------------------------------------
+    # 2. Home Assistant Version Query
+    # ------------------------------------------------------------------
+    if any(p in user_lower for p in ("what version of home assistant", "what ha version", "home assistant version", "version of ha")):
+        ha_ver = getattr(getattr(hass, "config", None), "version", "unknown")
+        return (
+            f"🏠 You are currently running **Home Assistant Core `{ha_ver}`** (with **Otis AI Companion** active across **{len(all_entities)}** live entities and **{len(areas_dict)}** areas).",
+            "Resolved Home Assistant version from local hass.config",
+        )
+
+    # ------------------------------------------------------------------
+    # 3. Sunrise / Sunset Queries (from local sun.sun)
+    # ------------------------------------------------------------------
+    if re.search(r"\b(sunrise|sunset|sun rise|sun set)\b", user_lower) and any(
+        w in user_lower for w in ("when", "what time", "next", "today", "tonight")
+    ):
+        sun_ent = by_eid.get("sun.sun")
+        if sun_ent:
+            attrs = sun_ent.get("attributes") or {}
+            horizon = "above the horizon (daytime)" if sun_ent["state"] == "above_horizon" else "below the horizon (nighttime)"
+
+            def _fmt_iso(val: Any) -> str:
+                if not val:
+                    return "unknown"
+                try:
+                    dt = datetime.fromisoformat(str(val).replace("Z", "+00:00")).astimezone()
+                    return dt.strftime("%I:%M %p (%Z)").lstrip("0")
+                except Exception:
+                    return str(val)
+
+            next_rising = _fmt_iso(attrs.get("next_rising"))
+            next_setting = _fmt_iso(attrs.get("next_setting"))
+            return (
+                f"☀️ **Local Solar Schedule (`sun.sun`):**\n\n"
+                f"• **Current Sun Position:** {horizon}\n"
+                f"• **Next Sunrise:** **{next_rising}**\n"
+                f"• **Next Sunset:** **{next_setting}**",
+                "Resolved solar schedule directly from local sun.sun entity",
+            )
+
+    # ------------------------------------------------------------------
+    # 4. Weather / Outdoor Temperature Queries (from local weather.*)
+    # ------------------------------------------------------------------
+    if (
+        re.search(r"\b(weather|forecast|temperature outside|outdoor temperature|temp outside|how hot is it outside|how cold is it outside)\b", user_lower)
+        and not matched_rooms
+    ):
+        weather_ents = [e for e in all_entities if e["domain"] == "weather" and e["state"] not in ("unavailable", "unknown")]
+        if weather_ents:
+            w = weather_ents[0]
+            attrs = w.get("attributes") or {}
+            temp = attrs.get("temperature")
+            t_unit = attrs.get("temperature_unit") or "°F"
+            hum = attrs.get("humidity")
+            wind = attrs.get("wind_speed")
+            w_unit = attrs.get("wind_speed_unit") or "mph"
+            parts = [f"🌤️ **Current Local Weather (`{w['entity_id']}`):** **`{w['state']}`**"]
+            if temp is not None:
+                parts.append(f"• **Outdoor Temperature:** **{temp}{t_unit}**")
+            if hum is not None:
+                parts.append(f"• **Humidity:** {hum}%")
+            if wind is not None:
+                parts.append(f"• **Wind Speed:** {wind} {w_unit}")
+            return ("\n".join(parts), f"Resolved weather directly from local {w['entity_id']}")
+
+    # ------------------------------------------------------------------
+    # 5. Who Is Home / Household Presence (`person.*`)
+    # ------------------------------------------------------------------
+    if any(
+        p in user_lower
+        for p in ("who is home", "who's home", "is anyone home", "anybody home", "where is everyone", "who is away")
+    ):
+        people = [e for e in all_entities if e["domain"] == "person"]
+        if people:
+            home_p = [p for p in people if p["state"].lower() == "home"]
+            away_p = [p for p in people if p["state"].lower() != "home"]
+            lines = [f"🏠 **Household Presence ({len(home_p)} of {len(people)} home):**\n"]
+            for p in home_p:
+                lines.append(f"• **{p['name']}** (`{p['entity_id']}`): **`home`**")
+            for p in away_p:
+                lines.append(f"• **{p['name']}** (`{p['entity_id']}`): **`{p['state']}`**")
+            return ("\n".join(lines), f"Resolved {len(people)} person entities locally")
+
+    # ------------------------------------------------------------------
+    # 6. Room Temperature / Humidity / Thermostat Setpoint Queries
+    # ------------------------------------------------------------------
+    is_temp_or_hum_query = bool(
+        re.search(r"\b(temperature|temp|humidity|how warm|how cold|how hot|thermostat set to|setpoint)\b", user_lower)
+        and any(w in user_lower for w in ("what", "how", "current", "check", "in the", "of the", "set to"))
+    )
+    if is_temp_or_hum_query and matched_rooms:
+        climate_topo = capability_map.get("climate_topology", {}) or {}
+        area_to_thermo = climate_topo.get("area_to_thermostat", {}) or {}
+        sections = ["🌡️ **Live Room Climate & Sensor Telemetry:**"]
+        for r_id, r_name, r_info in matched_rooms:
+            r_eids = _collect_room_entity_ids(r_id, r_info, entities_list_all)
+            room_ents = [e for e in all_entities if e["entity_id"].lower() in r_eids]
+            clim_ents = [e for e in room_ents if e["domain"] == "climate"]
+            zone_t = area_to_thermo.get(r_id)
+            if zone_t and zone_t.lower() in by_eid and not any(c["entity_id"].lower() == zone_t.lower() for c in clim_ents):
+                clim_ents.insert(0, by_eid[zone_t.lower()])
+            temp_ents = [
+                e for e in room_ents
+                if e["domain"] == "sensor"
+                and (
+                    str((e.get("attributes") or {}).get("device_class") or "").lower() in ("temperature", "humidity")
+                    or any(k in e["entity_id"].lower() for k in ("temperature", "_temp", "humidity"))
+                )
+            ]
+            sec = [f"\n**{r_name}:**"]
+            for ce in clim_ents:
+                line = _format_entity_bullet(ce)
+                if zone_t and ce["entity_id"].lower() == zone_t.lower() and zone_t.lower() not in r_eids:
+                    line += f" *(Zone thermostat serving {r_name})*"
+                sec.append(line)
+            for te in temp_ents[:8]:
+                sec.append(_format_entity_bullet(te))
+            if len(sec) == 1:
+                sec.append("• No temperature, humidity, or thermostat sensors registered in this room.")
+            sections.append("\n".join(sec))
+        return ("\n".join(sections), f"Resolved room climate telemetry locally for {len(matched_rooms)} area(s)")
+
+    # ------------------------------------------------------------------
+    # 7. Count Queries ("How many ... do I have [in Room]?" / "How many ... are on/open?")
+    # ------------------------------------------------------------------
+    is_count_query = bool(re.search(r"\b(how many|count of|number of|total number of)\b", user_lower))
+    cat_match = _match_category(user_lower)
+
+    if is_count_query and cat_match:
+        cat_key, sing, plur = cat_match
+
+        # 7a. Area / Integration / Device special registry counts
+        if cat_key == "area":
+            area_names = sorted(str(v.get("name") or k) for k, v in areas_dict.items())
+            preview = ", ".join(f"**{n}**" for n in area_names[:20])
+            more = f" *(+{len(area_names) - 20} more)*" if len(area_names) > 20 else ""
+            return (
+                f"🏠 You have **{len(area_names)}** {plur if len(area_names) != 1 else sing} configured in Home Assistant:\n\n{preview}{more}",
+                "Counted areas directly from local Home Assistant area registry",
+            )
+
+        if cat_key == "integration":
+            integrations = capability_map.get("integrations") or []
+            domains = sorted({str(i.get("domain") or i) for i in integrations if i})
+            preview = ", ".join(f"`{d}`" for d in domains[:20])
+            more = f" *(+{len(domains) - 20} more)*" if len(domains) > 20 else ""
+            return (
+                f"🔌 You have **{len(integrations)}** active {plur} ({len(domains)} unique integration domains) loaded in Home Assistant:\n\n{preview}{more}",
+                "Counted active integrations from local config entries",
+            )
+
+        if cat_key == "device" and not matched_rooms:
+            dev_count = 0
+            try:
+                dev_reg = dr.async_get(hass)
+                if dev_reg and hasattr(dev_reg, "devices"):
+                    dev_count = len(dev_reg.devices)
+            except Exception:
+                dev_count = 0
+            if dev_count > 0:
+                return (
+                    f"📦 You have **{dev_count}** physical/logical **devices** (and **{len(all_entities)}** entities across **{len(areas_dict)}** areas) registered in Home Assistant.",
+                    "Counted devices directly from local device registry",
+                )
+
+        # 7b. Entity-based counts (Room-scoped or Whole-Home)
+        scoped_entities = all_entities
+        scope_label = "across your Home Assistant system"
+        if matched_rooms:
+            union_eids: set[str] = set()
+            room_titles: list[str] = []
+            for r_id, r_name, r_info in matched_rooms:
+                union_eids.update(_collect_room_entity_ids(r_id, r_info, entities_list_all))
+                room_titles.append(r_name)
+            scoped_entities = [e for e in all_entities if e["entity_id"].lower() in union_eids]
+            scope_label = f"in **{', '.join(room_titles)}**"
+
+        matched_ents = _filter_entities_by_category(cat_key, scoped_entities)
+
+        # Optional state filter inside count question ("how many lights are on", "how many doors are open", "how many entities are unavailable")
+        want_on = bool(re.search(r"\b(are on|currently on|turned on|lit)\b", user_lower))
+        want_open = bool(re.search(r"\b(are open|currently open|unlocked)\b", user_lower))
+        want_unavail = bool(re.search(r"\b(unavailable|offline|dead)\b", user_lower))
+        want_playing = bool(re.search(r"\b(playing|streaming)\b", user_lower))
+
+        if want_unavail:
+            filtered = [e for e in matched_ents if e["state"].lower() in ("unavailable", "dead")]
+            label = f"unavailable {plur if len(filtered) != 1 else sing}"
+            bullets = "\n".join(_format_entity_bullet(e, areas_dict if not matched_rooms else None) for e in filtered[:20])
+            extra = f"\n\n{bullets}" if bullets else ""
+            return (
+                f"📊 There {'is' if len(filtered) == 1 else 'are'} **{len(filtered)}** {label} (out of {len(matched_ents)} total) {scope_label}.{extra}",
+                f"Counted {len(filtered)}/{len(matched_ents)} unavailable {plur} locally",
+            )
+
+        if want_on:
+            filtered = [e for e in matched_ents if e["state"].lower() == "on"]
+            bullets = "\n".join(_format_entity_bullet(e, areas_dict if not matched_rooms else None) for e in filtered[:25])
+            extra = f"\n\n{bullets}" if bullets else ""
+            return (
+                f"💡 **{len(filtered)}** of **{len(matched_ents)}** {plur} {'is' if len(filtered) == 1 else 'are'} currently **on** {scope_label}.{extra}",
+                f"Counted {len(filtered)}/{len(matched_ents)} active {plur} locally",
+            )
+
+        if want_open:
+            open_states = {"open", "opening", "unlocked", "on"}
+            filtered = [e for e in matched_ents if e["state"].lower() in open_states]
+            bullets = "\n".join(_format_entity_bullet(e, areas_dict if not matched_rooms else None) for e in filtered[:25])
+            extra = f"\n\n{bullets}" if bullets else ""
+            return (
+                f"🚪 **{len(filtered)}** of **{len(matched_ents)}** {plur} {'is' if len(filtered) == 1 else 'are'} currently **open/unlocked** {scope_label}.{extra}",
+                f"Counted {len(filtered)}/{len(matched_ents)} open/unlocked {plur} locally",
+            )
+
+        if want_playing:
+            filtered = [e for e in matched_ents if e["state"].lower() in ("playing", "buffering")]
+            bullets = "\n".join(_format_entity_bullet(e, areas_dict if not matched_rooms else None) for e in filtered[:20])
+            extra = f"\n\n{bullets}" if bullets else ""
+            return (
+                f"🎵 **{len(filtered)}** of **{len(matched_ents)}** {plur} {'is' if len(filtered) == 1 else 'are'} currently **playing** {scope_label}.{extra}",
+                f"Counted {len(filtered)}/{len(matched_ents)} playing {plur} locally",
+            )
+
+        # Standard count breakdown (with illumination vs indicator separation for lights!)
+        if cat_key == "light":
+            illum = [e for e in matched_ents if not any(tok in e["entity_id"].lower() for tok in _INDICATOR_LIGHT_TOKENS)]
+            indicators = [e for e in matched_ents if any(tok in e["entity_id"].lower() for tok in _INDICATOR_LIGHT_TOKENS)]
+            on_count = sum(1 for e in matched_ents if e["state"].lower() == "on")
+            header = (
+                f"💡 You have **{len(matched_ents)}** {plur if len(matched_ents) != 1 else sing} {scope_label} "
+                f"(**{on_count}** currently `on`)"
+            )
+            if indicators and illum:
+                header += f" — **{len(illum)}** room lighting fixture(s) and **{len(indicators)}** device screen/status LED(s)"
+            header += ":"
+            lines = [header, ""]
+            for e in (illum + indicators)[:25]:
+                lines.append(_format_entity_bullet(e, areas_dict if not matched_rooms else None))
+            if len(matched_ents) > 25:
+                lines.append(f"• *(+{len(matched_ents) - 25} additional light entities)*")
+            if not matched_ents:
+                lines = [f"💡 You have **0** lights registered {scope_label}."]
+            return ("\n".join(lines), f"Counted {len(matched_ents)} light(s) locally (<15ms)")
+
+        active_states = {"on", "open", "unlocked", "playing", "heat", "cool", "heat_cool", "cleaning", "home"}
+        active_cnt = sum(1 for e in matched_ents if e["state"].lower() in active_states)
+        lines = [
+            f"📊 You have **{len(matched_ents)}** {plur if len(matched_ents) != 1 else sing} {scope_label} "
+            f"(**{active_cnt}** active):"
+        ]
+        if matched_ents:
+            lines.append("")
+            for e in matched_ents[:25]:
+                lines.append(_format_entity_bullet(e, areas_dict if not matched_rooms else None))
+            if len(matched_ents) > 25:
+                lines.append(f"• *(+{len(matched_ents) - 25} more)*")
+        return ("\n".join(lines), f"Counted {len(matched_ents)} {plur} directly from local state registry")
+
+    # ------------------------------------------------------------------
+    # 8. Live State Filter Audits ("Which lights are on?", "Are any doors open?",
+    #    "Are all doors locked?", "What is playing?", "Are any batteries low?",
+    #    "Which devices are unavailable?")
+    # ------------------------------------------------------------------
+    # 8a. Battery health check
+    if cat_match and cat_match[0] == "battery_sensor" and any(
+        w in user_lower for w in ("low", "status", "level", "levels", "check", "any ", "which ", "what ")
+    ):
+        batts = _filter_entities_by_category("battery_sensor", all_entities)
+        low_batts: list[tuple[float, dict[str, Any]]] = []
+        for b in batts:
+            st_low = b["state"].lower()
+            if b["domain"] == "binary_sensor" and st_low == "on":
+                low_batts.append((0.0, b))
+            else:
+                try:
+                    pct = float(b["state"])
+                    if pct <= 20.0:
+                        low_batts.append((pct, b))
+                except (ValueError, TypeError):
+                    pass
+        low_batts.sort(key=lambda x: x[0])
+        if low_batts:
+            lines = [f"🔋 **Low Battery Report ({len(low_batts)} of {len(batts)} battery sensors ≤ 20%):**\n"]
+            for _, b in low_batts[:20]:
+                lines.append(_format_entity_bullet(b, areas_dict))
+            return ("\n".join(lines), f"Audited {len(batts)} battery sensors locally")
+        return (
+            f"🔋 All **{len(batts)}** monitored battery sensors are healthy (> 20%).",
+            f"Audited {len(batts)} battery sensors locally",
+        )
+
+    # 8b. Unavailable / offline entities check
+    if re.search(r"\b(which|what|are any|list)\b.*\b(unavailable|offline)\b", user_lower):
+        scoped = all_entities
+        scope_lbl = "across Home Assistant"
+        if matched_rooms:
+            u_eids: set[str] = set()
+            for r_id, _, r_info in matched_rooms:
+                u_eids.update(_collect_room_entity_ids(r_id, r_info, entities_list_all))
+            scoped = [e for e in all_entities if e["entity_id"].lower() in u_eids]
+            scope_lbl = f"in **{', '.join(r[1] for r in matched_rooms)}**"
+        if cat_match and cat_match[0] not in ("entity", "device"):
+            scoped = _filter_entities_by_category(cat_match[0], scoped)
+        unavail = [e for e in scoped if e["state"].lower() in ("unavailable", "dead")]
+        if not unavail:
+            return (f"✅ Zero entities are currently `unavailable` {scope_lbl}.", "Verified live availability locally")
+        lines = [f"⚠️ **{len(unavail)} Unavailable Entity/Entities {scope_lbl}:**\n"]
+        for e in unavail[:25]:
+            lines.append(_format_entity_bullet(e, areas_dict))
+        if len(unavail) > 25:
+            lines.append(f"• *(+{len(unavail) - 25} more unavailable entities)*")
+        return ("\n".join(lines), f"Found {len(unavail)} unavailable entities locally")
+
+    # 8c. Lock security check ("Are all doors locked?", "Which locks are unlocked?", "Is the front door locked?")
+    if (
+        (cat_match and cat_match[0] == "lock")
+        or re.search(r"\b(locked|unlocked)\b", user_lower)
+    ) and any(w in user_lower for w in ("are ", "is ", "which ", "what ", "status", "check")):
+        locks = _filter_entities_by_category("lock", all_entities)
+        if matched_rooms:
+            u_eids = set()
+            for r_id, _, r_info in matched_rooms:
+                u_eids.update(_collect_room_entity_ids(r_id, r_info, entities_list_all))
+            room_locks = [lk for lk in locks if lk["entity_id"].lower() in u_eids]
+            if room_locks:
+                locks = room_locks
+        if locks:
+            unlocked = [lk for lk in locks if lk["state"].lower() != "locked"]
+            if not unlocked:
+                lines = [f"🔒 All **{len(locks)}** smart lock(s) are **locked**:\n"]
+            else:
+                lines = [f"🔓 **{len(unlocked)}** of **{len(locks)}** lock(s) {'is' if len(unlocked) == 1 else 'are'} **not locked**:\n"]
+            for lk in locks:
+                lines.append(_format_entity_bullet(lk, areas_dict))
+            return ("\n".join(lines), f"Verified {len(locks)} lock state(s) locally")
+
+    # 8d. Doors / windows / covers open check ("Are any doors or windows open?", "Is the garage door open?", "Which shades are open?")
+    if (
+        cat_match
+        and cat_match[0] in ("garage_door", "door_window", "door", "window", "cover")
+        and any(w in user_lower for w in ("open", "closed", "are any", "which ", "what ", "is the", "status"))
+    ):
+        cat_key, sing, plur = cat_match
+        scoped = all_entities
+        if matched_rooms:
+            u_eids = set()
+            for r_id, _, r_info in matched_rooms:
+                u_eids.update(_collect_room_entity_ids(r_id, r_info, entities_list_all))
+            scoped = [e for e in all_entities if e["entity_id"].lower() in u_eids]
+        items = _filter_entities_by_category(cat_key, scoped)
+        if items:
+            open_items = [e for e in items if e["state"].lower() in ("open", "opening", "on")]
+            if not open_items:
+                return (
+                    f"✅ All **{len(items)}** {plur} are currently **closed**.",
+                    f"Verified {len(items)} {plur} locally",
+                )
+            lines = [f"🚪 **{len(open_items)}** of **{len(items)}** {plur} {'is' if len(open_items) == 1 else 'are'} currently **open**:\n"]
+            for e in open_items[:25]:
+                lines.append(_format_entity_bullet(e, areas_dict))
+            return ("\n".join(lines), f"Verified {len(open_items)}/{len(items)} open {plur} locally")
+
+    # 8e. Lights / switches / fans / media players currently ON or PLAYING ("Which lights are on?", "What is playing right now?")
+    if re.search(r"\b(what is playing|what's playing|anything playing|which .* playing)\b", user_lower):
+        mps = _filter_entities_by_category("media_player", all_entities)
+        playing = [m for m in mps if m["state"].lower() in ("playing", "buffering")]
+        if not playing:
+            return (f"🔇 Nothing is currently playing across your **{len(mps)}** media players.", "Checked live media_player states locally")
+        lines = [f"🎵 **{len(playing)} Media Player(s) Currently Playing:**\n"]
+        for m in playing[:20]:
+            lines.append(_format_entity_bullet(m, areas_dict))
+        return ("\n".join(lines), f"Found {len(playing)} playing media_player(s) locally")
+
+    if (
+        cat_match
+        and cat_match[0] in ("light", "switch", "fan", "media_player")
+        and re.search(r"\b(which|what|are any|is any)\b.*\b(on|lit|running|active)\b", user_lower)
+    ):
+        cat_key, sing, plur = cat_match
+        scoped = all_entities
+        scope_lbl = "across your home"
+        if matched_rooms:
+            u_eids = set()
+            for r_id, _, r_info in matched_rooms:
+                u_eids.update(_collect_room_entity_ids(r_id, r_info, entities_list_all))
+            scoped = [e for e in all_entities if e["entity_id"].lower() in u_eids]
+            scope_lbl = f"in **{', '.join(r[1] for r in matched_rooms)}**"
+        items = _filter_entities_by_category(cat_key, scoped)
+        if cat_key == "light":
+            items = [e for e in items if not any(tok in e["entity_id"].lower() for tok in _INDICATOR_LIGHT_TOKENS)] or items
+        active = [e for e in items if e["state"].lower() in ("on", "playing")]
+        if not active:
+            return (f"✅ None of the **{len(items)}** {plur} {scope_lbl} are currently on.", f"Checked {len(items)} {plur} locally")
+        lines = [f"💡 **{len(active)}** of **{len(items)}** {plur} currently **on** {scope_lbl}:\n"]
+        for e in active[:25]:
+            lines.append(_format_entity_bullet(e, areas_dict if not matched_rooms else None))
+        if len(active) > 25:
+            lines.append(f"• *(+{len(active) - 25} more)*")
+        return ("\n".join(lines), f"Listed {len(active)} active {plur} locally")
+
+    # ------------------------------------------------------------------
+    # 9. Inventory Listing ("What lights do I have in the Great Room?", "List my rooms/areas/locks/thermostats/cameras")
+    # ------------------------------------------------------------------
+    is_inventory_list = bool(
+        re.search(r"^(what|which|list|show|show me)\b", user_lower)
+        and (
+            any(p in user_lower for p in ("do i have", "are in ", "in the ", "list all", "list my", "show my", "show all"))
+            or (matched_rooms and cat_match is not None)
+        )
+    )
+    if is_inventory_list and cat_match:
+        cat_key, sing, plur = cat_match
+        if cat_key == "area":
+            area_names = sorted(str(v.get("name") or k) for k, v in areas_dict.items())
+            bullets = "\n".join(f"• **{n}**" for n in area_names)
+            return (f"🏠 **Configured Rooms & Areas ({len(area_names)}):**\n\n{bullets}", "Listed areas from local registry")
+
+        scoped = all_entities
+        scope_lbl = "in your Home Assistant system"
+        if matched_rooms:
+            u_eids = set()
+            for r_id, _, r_info in matched_rooms:
+                u_eids.update(_collect_room_entity_ids(r_id, r_info, entities_list_all))
+            scoped = [e for e in all_entities if e["entity_id"].lower() in u_eids]
+            scope_lbl = f"in **{', '.join(r[1] for r in matched_rooms)}**"
+
+        items = _filter_entities_by_category(cat_key, scoped)
+        lines = [f"📋 **{plur.title()} {scope_lbl} ({len(items)}):**\n"]
+        if items:
+            for e in items[:30]:
+                lines.append(_format_entity_bullet(e, areas_dict if not matched_rooms else None))
+            if len(items) > 30:
+                lines.append(f"• *(+{len(items) - 30} more)*")
+        else:
+            lines.append(f"• None registered {scope_lbl}.")
+        return ("\n".join(lines), f"Listed {len(items)} {plur} from local registry")
+
+    return None

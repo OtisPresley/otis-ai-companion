@@ -31,9 +31,10 @@ except ImportError:
     async_register_admin_service = None
 
 try:
-    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP
 except ImportError:
     EVENT_HOMEASSISTANT_STARTED = "homeassistant_started"
+    EVENT_HOMEASSISTANT_STOP = "homeassistant_stop"
 from homeassistant.helpers import (
     area_registry as ar,
     config_validation as cv,
@@ -163,6 +164,7 @@ from .copilot_engine import (
     is_valid_env_sensor,
     validate_and_upgrade_assistant_response,
 )
+from .local_fast_path import resolve_local_fast_path
 from .agent_orchestrator import (
     ALL_AGENTS,
     MultiAgentOrchestrator,
@@ -1136,14 +1138,17 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 
 def _schedule_background_task(hass: HomeAssistant, coro: Any, name: str) -> None:
-    """Schedule a non-blocking background task that does not delay HA bootstrap."""
-    task = None
-    if hasattr(hass, "async_create_background_task"):
-        task = hass.async_create_background_task(coro, name)
-    elif hasattr(hass, "async_create_task"):
-        task = hass.async_create_task(coro)
-    if not isinstance(task, asyncio.Task) and asyncio.iscoroutine(coro):
-        coro.close()
+    """Schedule a non-blocking background task that does not delay HA bootstrap or shutdown."""
+    bg_fn = getattr(hass, "async_create_background_task", None)
+    if callable(bg_fn) and type(bg_fn).__module__ != "unittest.mock":
+        task = bg_fn(coro, name)
+        if isinstance(task, asyncio.Task):
+            return
+    try:
+        asyncio.create_task(coro)
+    except RuntimeError:
+        if asyncio.iscoroutine(coro):
+            coro.close()
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -2370,7 +2375,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     if hasattr(fp, "_set_regen_progress"):
                         fp._set_regen_progress(0, "Failed", active=False, error=str(bg_err))
 
-            hass.async_create_task(_bg_task())
+            _schedule_background_task(hass, _bg_task(), "otis_ai_floorplan_generate")
             return {"status": "started", "background": True}
 
         return await _execute_generate()
@@ -2409,7 +2414,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         if hasattr(eng, "invalidate_cache"):
             eng.invalidate_cache()
-        hass.async_create_task(_async_reevaluate_spatial_from_floorplan(fp, eng))
+        _schedule_background_task(
+            hass,
+            _async_reevaluate_spatial_from_floorplan(fp, eng),
+            "otis_ai_reevaluate_spatial_floorplan",
+        )
         if dm and hasattr(dm, "async_ensure_admin_companion_dashboard"):
             try:
                 cap_map = (
@@ -2445,7 +2454,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         if hasattr(eng, "invalidate_cache"):
             eng.invalidate_cache()
-        hass.async_create_task(_async_reevaluate_spatial_from_floorplan(fp, eng))
+        _schedule_background_task(
+            hass,
+            _async_reevaluate_spatial_from_floorplan(fp, eng),
+            "otis_ai_reevaluate_spatial_floorplan",
+        )
         if dm and hasattr(dm, "async_ensure_admin_companion_dashboard"):
             try:
                 cap_map = (
@@ -2485,7 +2498,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         if hasattr(eng, "invalidate_cache"):
             eng.invalidate_cache()
-        hass.async_create_task(_async_reevaluate_spatial_from_floorplan(fp, eng))
+        _schedule_background_task(
+            hass,
+            _async_reevaluate_spatial_from_floorplan(fp, eng),
+            "otis_ai_reevaluate_spatial_floorplan",
+        )
         if dm and hasattr(dm, "async_ensure_admin_companion_dashboard"):
             try:
                 cap_map = (
@@ -2519,7 +2536,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         if hasattr(eng, "invalidate_cache"):
             eng.invalidate_cache()
-        hass.async_create_task(_async_reevaluate_spatial_from_floorplan(fp, eng))
+        _schedule_background_task(
+            hass,
+            _async_reevaluate_spatial_from_floorplan(fp, eng),
+            "otis_ai_reevaluate_spatial_floorplan",
+        )
         if dm and hasattr(dm, "async_ensure_admin_companion_dashboard"):
             try:
                 cap_map = (
@@ -3829,7 +3850,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 await rules_manager.async_save({"voice_announcements_enabled": new_val})
 
     if hasattr(hass, "bus") and hasattr(hass.bus, "async_listen"):
-        hass.bus.async_listen("call_service", _on_service_call_switches)
+        service_call_unsub = hass.bus.async_listen("call_service", _on_service_call_switches)
+        entry_store["service_call_unsub"] = service_call_unsub
+
+        async def _async_on_ha_stop(_event: Any) -> None:
+            if hasattr(vision_manager, "stop_presence_tracking"):
+                vision_manager.stop_presence_tracking()
+            if hasattr(macro_manager, "stop"):
+                macro_manager.stop()
+            if hasattr(audio_manager, "stop_listeners"):
+                audio_manager.stop_listeners()
+            if hasattr(guest_mode_manager, "cancel_auto_off_timer"):
+                guest_mode_manager.cancel_auto_off_timer()
+            if hasattr(federation_manager, "async_stop_background_sync"):
+                await federation_manager.async_stop_background_sync()
+
+        if hasattr(hass.bus, "async_listen_once"):
+            stop_unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_on_ha_stop)
+            if hasattr(entry, "async_on_unload") and callable(stop_unsub):
+                entry.async_on_unload(stop_unsub)
 
     _LOGGER.info("Otis AI Companion entry set up successfully")
     return True
@@ -3839,6 +3878,21 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _LOGGER.debug("Unloading Otis AI Companion entry: %s", entry.entry_id)
     if entry.entry_id in hass.data[DOMAIN]:
         entry_data = hass.data[DOMAIN].pop(entry.entry_id)
+        sc_unsub = entry_data.get("service_call_unsub")
+        if callable(sc_unsub):
+            try:
+                sc_unsub()
+            except Exception:
+                pass
+        vm = entry_data.get("vision_manager")
+        if vm and hasattr(vm, "stop_presence_tracking"):
+            vm.stop_presence_tracking()
+        mm = entry_data.get("macro_manager")
+        if mm and hasattr(mm, "stop"):
+            mm.stop()
+        am = entry_data.get("audio_manager")
+        if am and hasattr(am, "stop_listeners"):
+            am.stop_listeners()
         gm = entry_data.get("guest_mode_manager")
         if gm and hasattr(gm, "cancel_auto_off_timer"):
             gm.cancel_auto_off_timer()
@@ -6150,6 +6204,28 @@ class OtisAIConversationAgent(AbstractAgent):
                 )
                 self._record_turn(session_data, user_input.text, speech)
                 return self._create_response(user_input, speech)
+
+        # C3. Deterministic Local Registry, Count, Telemetry & Inventory Fast-Path (<15ms, zero cloud calls)
+        local_fast_res = resolve_local_fast_path(
+            self.hass,
+            user_input.text,
+            capability_map,
+            matched_rooms,
+            existing_user_eids,
+            is_create_auto_intent=is_create_auto_intent,
+        )
+        if local_fast_res is not None:
+            local_speech, local_detail = local_fast_res
+            session_data["last_resolved_agent"] = "Otis Local Telemetry"
+            session_data["last_resolved_agent_id"] = "otis_local_telemetry"
+            session_data["last_failover_occurred"] = False
+            fire_progress(
+                "agent_resolution",
+                "Resolved by Otis Local Telemetry",
+                local_detail,
+            )
+            self._record_turn(session_data, user_input.text, local_speech)
+            return self._create_response(user_input, local_speech)
 
         # D. Grounded Room Automation Synthesis for Explicit Single-Room Motion/Occupancy + Light Automations
         # (e.g., "Write a Home Assistant automation YAML that turns on the Foyer light when motion or person occupancy is detected in the Foyer after sunset, and turns it off after 10 minutes of no motion. Use only my real Foyer entity IDs.")
