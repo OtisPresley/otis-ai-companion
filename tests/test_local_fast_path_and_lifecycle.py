@@ -1,4 +1,4 @@
-"""Unit tests for v0.4.5 Local Fast-Path Resolver & Non-Blocking Task Lifecycles."""
+"""Unit tests for v0.4.4 Local Fast-Path Resolver & Non-Blocking Task Lifecycles."""
 from __future__ import annotations
 
 import asyncio

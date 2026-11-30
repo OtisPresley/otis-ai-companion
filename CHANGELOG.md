@@ -7,7 +7,7 @@ All notable changes to the Otis AI Companion integration are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.5] - 2026-11-30
+## [0.4.4] - 2026-11-30
 
 ### ✨ Added
 - **⚡ Deterministic Local Registry, Count, Telemetry & Inventory Fast-Path (`local_fast_path.py`, `__init__.py`)**:
@@ -18,8 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Replaced sleeping `hass.async_create_task(...)` timers (PIR expiry republish, presence debounce, pre-conditioning watchdog, and background floorplan re-evaluations) with `hass.async_create_background_task(...)` and registered `EVENT_HOMEASSISTANT_STOP` + `async_unload_entry` teardown hooks cancelling all pending tasks and unsubscribing event-bus listeners so startup wrap-up and shutdown final-writes are never delayed.
 - **🛡️ Strict Opt-In Predictive Pre-Conditioning & Empty-Step Guard (`macro_manager.py`, `vision_manager.py`, `audio_manager.py`)**:
   - Enforced `predictive_preconditioning_enabled` inside `MacroManager.async_process_spatial_migration` and `_on_sensor_changed`, prevented empty-step pre-conditioning from starting `macro_id=None` watchdogs or rolling back unrelated macros, and deduplicated direct vs. `EVENT_STATE_CHANGED` spatial migration dispatch across `MacroManager` and `AudioHandoffManager`.
-
-## [0.4.4] - 2026-11-30
 
 ### 🔒 Security & HACS Compliance
 - **🛡️ Comprehensive Access Control & Context Propagation (`__init__.py`, `macro_manager.py`, `services.yaml`)**:
