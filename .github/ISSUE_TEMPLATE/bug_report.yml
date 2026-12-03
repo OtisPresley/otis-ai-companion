@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug, error, or unexpected behavior in Otis AI Companion.
+labels: ["bug"]
+body:
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant Version
+      placeholder: e.g. 2026.12.0
+    validations:
+      required: true
+
+  - type: input
+    id: integration_version
+    attributes:
+      label: Otis AI Companion Version
+      placeholder: e.g. v1.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: ai_provider
+    attributes:
+      label: AI Provider & Model
+      placeholder: e.g. Google Gemini 2.5 Pro, OpenAI GPT-4o, Ollama (llama3.1)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug, the prompt or action you tried, and steps to reproduce it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Home Assistant Logs
+      description: Enable debug logging if possible and paste the relevant output here (remove any API keys).
+      render: text
+    validations:
+      required: false
