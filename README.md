@@ -343,6 +343,7 @@ show_chat: true
 ## 🛣️ Changelog & Project Links
 
 - 📦 **[Changelog](https://github.com/OtisPresley/otis-ai-companion/blob/main/CHANGELOG.md)**: Full release notes and historical upgrades.
+- 💬 **[Discussions](https://github.com/OtisPresley/otis-ai-companion/discussions)**: Ask questions, share ideas, and join community discussions.
 - 🐞 **[Issues](https://github.com/OtisPresley/otis-ai-companion/issues)**: Report bugs or request enhancements.
 - 📘 **[GitHub Wiki](https://github.com/OtisPresley/otis-ai-companion/wiki)**: Complete documentation.
 
