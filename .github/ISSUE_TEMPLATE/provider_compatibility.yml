@@ -1,0 +1,46 @@
+name: AI Provider / Model Compatibility Issue
+description: Report an issue with a specific LLM provider, local model, API endpoint, or tool-calling behavior.
+labels: ["compatibility"]
+body:
+  - type: input
+    id: ai_provider
+    attributes:
+      label: AI Provider / Backend
+      placeholder: e.g. Gemini, OpenAI, Anthropic, Ollama, OpenRouter
+    validations:
+      required: true
+
+  - type: input
+    id: model_name
+    attributes:
+      label: Model Name / Version
+      placeholder: e.g. gemini-2.5-flash, qwen2.5:14b
+    validations:
+      required: true
+
+  - type: dropdown
+    id: hosting_type
+    attributes:
+      label: Hosting Type
+      options:
+        - Cloud API
+        - Local / Self-hosted
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What is working vs. not working?
+      description: Describe whether basic chat works, or if specific features (tool calling, entity control, streaming, context) are failing.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Home Assistant Debug Logs
+      description: Paste any API error responses or debug logs here (remove any API keys).
+      render: text
+    validations:
+      required: false
