@@ -150,6 +150,7 @@ class MultiAgentOrchestrator:
         energy_manager: Any = None,
         habit_manager: Any = None,
         rules_manager: Any = None,
+        system_broker: Any = None,
         storage_key: str = STORAGE_KEY,
     ) -> None:
         """Initialize the Multi-Agent Orchestrator."""
@@ -162,6 +163,7 @@ class MultiAgentOrchestrator:
         self.energy_manager = energy_manager
         self.habit_manager = habit_manager
         self.rules_manager = rules_manager
+        self.system_broker = system_broker
 
         self._store = Store(hass, STORAGE_VERSION, storage_key)
         self._satellite_configs: dict[str, dict[str, Any]] = {}
@@ -394,6 +396,31 @@ class MultiAgentOrchestrator:
                 except Exception as err:
                     _LOGGER.debug("Presence summary context notice: %s", err)
 
+        # Build permission-scoped Local System Broker fact packet for real local grounding
+        broker_snapshot = ""
+        try:
+            from .local_system_broker import BrokerCaller, LocalSystemBroker
+
+            broker = self.system_broker or LocalSystemBroker(
+                self.hass,
+                rules_manager=self.rules_manager,
+                sentinel_manager=self.sentinel_manager,
+            )
+            if context is not None and not isinstance(context, dict):
+                caller = await broker.async_resolve_caller(context)
+            else:
+                caller = BrokerCaller(user_id=None, is_admin=True, ha_user=None, context=None)
+            packet = await broker.async_build_fact_packet(
+                prompt,
+                caller,
+                tier="local_small",
+                include_rag=False,
+            )
+            if packet.entity_count > 0:
+                broker_snapshot = packet.text
+        except Exception as br_err:
+            _LOGGER.debug("Specialist broker grounding notice: %s", br_err)
+
         # Generate response using local LLM if available, otherwise domain-grounded synthesis
         if self.local_llm_manager and getattr(self.local_llm_manager, "model", None):
             try:
@@ -402,10 +429,12 @@ class MultiAgentOrchestrator:
                     f"{spec['system_prompt']} "
                     f"Relevant telemetry: {' '.join(domain_insights)} "
                     f"{rules_snip} "
+                    "Use ONLY exact entity IDs and live states in [LOCAL_SYSTEM_BROKER_SNAPSHOT]. "
                     "Respond concisely and actionably in 1-2 sentences."
                 )
+                grounded_prompt = f"{broker_snapshot}\n\nUser Request: {prompt}" if broker_snapshot else prompt
                 res = await self.local_llm_manager.async_generate(
-                    prompt=prompt,
+                    prompt=grounded_prompt,
                     system_prompt=system_prompt,
                     timeout=min(timeout, 15.0),
                 )
@@ -421,6 +450,13 @@ class MultiAgentOrchestrator:
                 _LOGGER.debug("Local LLM specialist generation notice: %s", llm_err)
 
         # Fallback domain-grounded synthesis
+        if not domain_insights and broker_snapshot:
+            sample_lines = [
+                ln for ln in broker_snapshot.splitlines()
+                if ln.startswith("- ")
+            ][:3]
+            if sample_lines:
+                domain_insights.append("Live state: " + "; ".join(ln[2:] for ln in sample_lines))
         telemetry_str = f" ({' '.join(domain_insights)})" if domain_insights else ""
         text_response = f"{spec['name']}: Acknowledged request regarding '{prompt}'{telemetry_str}."
 
@@ -638,11 +674,16 @@ class MultiAgentOrchestrator:
         # Update last_triggered on winner
         if winner["satellite_id"] in self._satellite_configs:
             self._satellite_configs[winner["satellite_id"]]["last_triggered"] = datetime.now(UTC).isoformat()
-            try:
-                loop = asyncio.get_running_loop()
-                loop.create_task(self.async_save())
-            except RuntimeError:
-                pass
+            save_coro = self.async_save()
+            bg_fn = getattr(self.hass, "async_create_background_task", None)
+            if callable(bg_fn) and type(bg_fn).__module__ != "unittest.mock":
+                bg_fn(save_coro, "otis_ai_orchestrator_save")
+            else:
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(save_coro)
+                except RuntimeError:
+                    save_coro.close()
 
         self.publish_telemetry()
 

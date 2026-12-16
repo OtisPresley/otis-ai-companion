@@ -47,11 +47,11 @@ class TestBehavioralHabitManager(unittest.TestCase):
         self.assertGreaterEqual(wakeup_routine["confidence"], 0.70)
         self.assertEqual(wakeup_routine["occurrences"], 4)
 
-        # Verify action payload structure
+        # Verify modern HA 2026 action payload structure
         action_payload = wakeup_routine["action_payload"]
-        self.assertEqual(action_payload["trigger"][0]["entity_id"], "binary_sensor.master_bed_occupancy")
-        self.assertEqual(action_payload["trigger"][0]["to"], "off")
-        self.assertEqual(len(action_payload["action"]), 2)
+        self.assertEqual(action_payload["triggers"][0]["entity_id"], "binary_sensor.master_bed_occupancy")
+        self.assertEqual(action_payload["triggers"][0]["to"], "off")
+        self.assertEqual(len(action_payload["actions"]), 2)
 
     def test_detect_habit_deviations_missed_bedtime(self):
         """Test deviation detection when exterior locks remain unsecured late at night."""

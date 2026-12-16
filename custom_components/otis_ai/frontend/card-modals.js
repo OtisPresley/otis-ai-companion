@@ -432,6 +432,7 @@ export const modalsMixin = {
       "climate",
       "energy",
       "room_view",
+      "appliance",
       "floorplan_studio",
       "floorplan_control",
     ].includes(mode);
@@ -676,6 +677,75 @@ export const modalsMixin = {
     `;
   },
 
+  _renderYamlInstallModal() {
+    const m = this._yamlInstallModal;
+    if (!m) return "";
+    const isScript = Boolean(m.isScript);
+    const editId = m.editExistingId ? encodeURIComponent(String(m.editExistingId)) : "";
+    const editorPath = isScript
+      ? "/config/script/edit/new"
+      : editId
+        ? `/config/automation/edit/${editId}`
+        : "/config/automation/edit/new";
+    const kindLabel = isScript ? "Script" : "Automation";
+    const modalHeading = m.surgicalOnly
+      ? `🔔 Surgical Notify Upgrade: ${this._escapeHtml(m.alias || m.title || "Automation")}`
+      : `📋 Install ${kindLabel}: ${this._escapeHtml(m.alias || m.title || "HA 2026 YAML")}`;
+    return `
+      <div class="modal-overlay" id="yaml-install-modal-overlay">
+        <div class="modal-card" style="max-width: 680px; width: 94%; max-height: 88vh; display: flex; flex-direction: column; gap: 12px;">
+          <div class="modal-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+            <div>
+              <div class="modal-title" style="font-size: 1rem; font-weight: 700; color: var(--otis-primary);">
+                ${modalHeading}
+              </div>
+              <div style="font-size: 0.74rem; color: var(--otis-text-muted); margin-top: 2px;">
+                ${m.surgicalOnly
+                  ? "1. Copy YAML → 2. Open your existing automation &amp; choose <strong>Edit in YAML</strong> → 3. Replace &amp; Save."
+                  : "1. Copy YAML → 2. Open HA Editor &amp; choose <strong>Edit in YAML</strong> → 3. Save, then click <strong>Verify &amp; Claim +Pts</strong>."}
+              </div>
+            </div>
+            <button type="button" class="btn-toolbar" id="btn-yaml-modal-close" style="padding: 4px 9px;">✕</button>
+          </div>
+          ${m.surgicalOnly
+            ? `<div style="padding: 8px 12px; border-radius: 8px; font-size: 0.75rem; background: rgba(16,185,129,0.14); border: 1px solid rgba(16,185,129,0.4); color: #34d399;">
+                ✓ Surgical update only: only ${Number(m.changesCount || 1)} notification call(s) were swapped to <code>otis_ai.notify</code>. Nothing else in your automation was changed, added, removed, or disabled.
+              </div>`
+            : ""}
+
+          <pre style="margin: 0; padding: 12px; border-radius: 10px; background: rgba(0, 0, 0, 0.38); border: 1px solid var(--otis-surface-border); color: #e2e8f0; font-size: 0.75rem; line-height: 1.45; overflow: auto; max-height: 320px; white-space: pre-wrap; word-break: break-word;"><code>${this._escapeHtml(m.yaml || "")}</code></pre>
+
+          ${m.verifyMessage
+            ? `
+              <div style="padding: 8px 12px; border-radius: 8px; font-size: 0.76rem; background: ${m.verified ? "rgba(16,185,129,0.16)" : "rgba(245,158,11,0.16)"}; border: 1px solid ${m.verified ? "rgba(16,185,129,0.45)" : "rgba(245,158,11,0.45)"}; color: ${m.verified ? "#34d399" : "#fbbf24"};">
+                ${this._escapeHtml(m.verifyMessage)}
+              </div>
+            `
+            : ""}
+
+          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-top: 4px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <button type="button" class="btn-modal-primary" id="btn-yaml-modal-copy" style="padding: 7px 14px; font-size: 0.78rem;">
+                ${m.copied ? "✓ Copied!" : "📋 Copy YAML"}
+              </button>
+              <a href="${editorPath}" target="_blank" rel="noopener noreferrer" class="btn-toolbar" id="btn-yaml-modal-open-editor" style="padding: 7px 12px; font-size: 0.78rem; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+                🔗 Open HA ${kindLabel} Editor
+              </a>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              ${m.verifyAttempted && !m.verified
+                ? `<button type="button" class="btn-toolbar" id="btn-yaml-modal-force-claim" style="padding: 6px 10px; font-size: 0.72rem; color: var(--otis-text-muted);" title="Mark installed if you renamed the alias">Mark Done</button>`
+                : ""}
+              <button type="button" class="btn-modal-primary" id="btn-yaml-modal-verify" style="padding: 7px 14px; font-size: 0.78rem; background: #10b981; border-color: #10b981; color: #fff;">
+                ✅ Verify &amp; Claim +Pts
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  },
+
   _renderRulesModal() {
     const rules = this._rulesDraft || this._userRules || {
       persona: "concierge",
@@ -903,10 +973,19 @@ export const modalsMixin = {
         <div class="rules-setting-row" style="display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--otis-surface-border); border-radius: 8px;">
           <div>
             <div class="rules-setting-label">Dismissed Recommendations</div>
-            <div class="rules-setting-desc">Currently hiding <strong>${(rules.dismissed_recommendation_ids || []).length}</strong> recommendation(s) across your home.</div>
+            <div class="rules-setting-desc">Currently hiding <strong>${(rules.dismissed_recommendation_ids || []).length}</strong> ignored recommendation(s) across your home.</div>
           </div>
           <button type="button" class="btn-subtle-toggle" id="rules-btn-reset-dismissed" ${(rules.dismissed_recommendation_ids || []).length === 0 ? "disabled" : ""}>
             ↺ Reset All Ignored
+          </button>
+        </div>
+        <div class="rules-setting-row" style="display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--otis-surface-border); border-radius: 8px;">
+          <div>
+            <div class="rules-setting-label">Hidden Recommendation Cards</div>
+            <div class="rules-setting-desc">Currently hiding <strong>${(rules.hidden_recommendation_ids || []).length}</strong> completed or closed card(s) from the Proactive Feed.</div>
+          </div>
+          <button type="button" class="btn-subtle-toggle" id="btn-restore-hidden-cards" ${(rules.hidden_recommendation_ids || []).length === 0 ? "disabled" : ""}>
+            ↺ Restore Hidden Cards
           </button>
         </div>
 
@@ -1978,6 +2057,25 @@ export const modalsMixin = {
         }
       }
 
+      // 1b. Persist the current user's own theme preference in Otis's self-service endpoint
+      // so non-admin users (e.g. tablet logins) never revert on HA restart.
+      if (isCurrentUser && curUserId) {
+        try {
+          localStorage.setItem(`otis_synced_user_theme_${curUserId}`, themeKey);
+        } catch (_) { }
+        if (this._hass.fetchWithAuth) {
+          try {
+            await this._hass.fetchWithAuth("/api/otis_ai/user_theme", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ theme: themeKey }),
+            });
+          } catch (utErr) {
+            console.warn("Could not persist per-user theme preference:", utErr);
+          }
+        }
+      }
+
       // 2. Set user theme directly in Home Assistant per-user profile storage via WebSocket
       if (this._hass.callWS) {
         try {
@@ -2074,26 +2172,43 @@ export const modalsMixin = {
     }
   },
 
-  async _fetchMediaLibrary(playerId = "", mediaType = "playlist") {
+  async _fetchMediaLibrary(playerId = "", mediaType = "playlist", contentId = "", contentType = "", pushHistory = false) {
     if (!this._hass) return;
+    if (pushHistory) {
+      this._mediaBrowseHistory = Array.isArray(this._mediaBrowseHistory) ? this._mediaBrowseHistory : [];
+      this._mediaBrowseHistory.push({
+        playerId: this._mediaBrowsePlayerId || playerId,
+        mediaType: this._mediaBrowseType || mediaType,
+        contentId: this._mediaBrowseContentId || "",
+        contentType: this._mediaBrowseContentType || "",
+        title: this._mediaBrowseTitle || "",
+      });
+    } else if (!contentId) {
+      this._mediaBrowseHistory = [];
+    }
     this._mediaBrowseLoading = true;
     this._mediaBrowseError = null;
     this._mediaBrowseItems = [];
     this._mediaBrowseType = mediaType;
     this._mediaBrowsePlayerId = playerId;
+    this._mediaBrowseContentId = contentId || "";
+    this._mediaBrowseContentType = contentType || "";
     this._mediaBrowseOpen = true;
     this._render();
 
     try {
+      const payload = {
+        action: "browse_library",
+        player_entity_id: playerId,
+        media_type: mediaType,
+        limit: 50,
+      };
+      if (contentId) payload.media_content_id = contentId;
+      if (contentType) payload.media_content_type = contentType;
       const opts = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "browse_library",
-          player_entity_id: playerId,
-          media_type: mediaType,
-          limit: 50,
-        }),
+        body: JSON.stringify(payload),
       };
       const resp =
         typeof this._hass.fetchWithAuth === "function"
@@ -2116,6 +2231,7 @@ export const modalsMixin = {
       if (!resp.ok || !data.success) {
         throw new Error(data.error || `HTTP ${resp.status}`);
       }
+      this._mediaBrowseTitle = data.title || "";
       this._mediaBrowseItems = Array.isArray(data.items) ? data.items : [];
     } catch (err) {
       console.warn("[Otis AI] Failed to browse media library:", err);
@@ -2275,7 +2391,7 @@ export const modalsMixin = {
     }
     return `
       <div class="modal-overlay" id="snapshot-lightbox-backdrop" style="z-index: 10050;">
-        <div class="modal-card" style="max-width: 780px; width: 92vw; padding: 16px;" onclick="event.stopPropagation()">
+        <div class="modal-card" style="max-width: 780px; width: 92vw; padding: 16px;">
           <div class="modal-header" style="margin-bottom: 12px;">
             <div class="modal-title" style="font-weight: 700; font-size: 0.95rem;">${this._escapeHtml(lb.title || "Detection Snapshot")}</div>
             <div style="display: flex; gap: 8px; align-items: center;">

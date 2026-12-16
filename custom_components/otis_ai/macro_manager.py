@@ -598,16 +598,16 @@ class MacroManager:
             except Exception as err:
                 _LOGGER.error("Error in preconditioning watchdog: %s", err)
 
+        coro = _watchdog_coro()
         bg_fn = getattr(self.hass, "async_create_background_task", None)
         if callable(bg_fn) and type(bg_fn).__module__ != "unittest.mock":
-            task = bg_fn(_watchdog_coro(), "otis_ai_macro_watchdog")
+            task = bg_fn(coro, "otis_ai_macro_watchdog")
             if isinstance(task, asyncio.Task):
                 self._watchdog_task = task
                 return
         try:
-            self._watchdog_task = asyncio.create_task(_watchdog_coro())
+            self._watchdog_task = asyncio.create_task(coro)
         except RuntimeError:
-            coro = _watchdog_coro()
             coro.close()
 
     def stop(self) -> None:

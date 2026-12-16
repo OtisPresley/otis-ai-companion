@@ -747,3 +747,326 @@ def resolve_local_fast_path(
         return ("\n".join(lines), f"Listed {len(items)} {plur} from local registry")
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# Phase 13B-2: Instant Deterministic Media Now-Playing & Idle Media Cleanup
+# ---------------------------------------------------------------------------
+
+_MEDIA_PLAY_EXCLUDE_PHRASES: tuple[str, ...] = (
+    "automation",
+    "automate",
+    "blueprint",
+    "yaml",
+    "create a ",
+    "create an ",
+    "write a ",
+    "write an ",
+    "turn on ",
+    "turn off ",
+    "switch on ",
+    "switch off ",
+    "shut off ",
+    "shut down ",
+    "power off ",
+    "play ",
+    "pause ",
+    "stop playing",
+    "mute ",
+    "unmute ",
+    "set volume",
+    "volume to",
+)
+
+_IDLE_MEDIA_OFF_VERBS: tuple[str, ...] = (
+    "turn off",
+    "switch off",
+    "shut off",
+    "shut down",
+    "power off",
+    "clean up",
+    "cleanup",
+)
+
+_IDLE_MEDIA_QUALIFIERS: tuple[str, ...] = (
+    "idle",
+    "unused",
+    "standby",
+    "inactive",
+    "not playing",
+)
+
+_IDLE_MEDIA_NOUNS: tuple[str, ...] = (
+    "media player",
+    "media players",
+    "media zone",
+    "media zones",
+    "audio zone",
+    "audio zones",
+    "speaker",
+    "speakers",
+    "tv",
+    "tvs",
+    "television",
+    "televisions",
+    "media",
+)
+
+_MEDIA_PLAYER_TURN_OFF_FEATURE = 256  # MediaPlayerEntityFeature.TURN_OFF
+
+
+def is_media_now_playing_query(text: str) -> bool:
+    """Return True if ``text`` asks what is currently playing on media players."""
+    q = str(text or "").strip().lower()
+    if not q:
+        return False
+    if any(p in q for p in _MEDIA_PLAY_EXCLUDE_PHRASES):
+        return False
+    if re.search(
+        r"\b(what(?:'s| is)\s+(?:currently\s+)?playing|now playing|anything playing|"
+        r"is\s+(?:any(?:thing)?|music|media|audio|a tv|the tv|anyone)\s+(?:currently\s+)?playing|"
+        r"which\s+(?:media players?|speakers?|tvs?|zones?)\s+are\s+(?:currently\s+)?(?:playing|active)|"
+        r"what\s+(?:media players?|speakers?|tvs?|zones?)\s+are\s+(?:currently\s+)?(?:playing|active)|"
+        r"active\s+media\s+players?|what(?:'s| is)\s+on\s+the\s+(?:tv|tvs|speakers?|media players?))\b",
+        q,
+    ):
+        return True
+    return False
+
+
+def is_idle_media_cleanup_query(text: str) -> bool:
+    """Return True if ``text`` asks to turn off all idle/unused/standby media players."""
+    q = str(text or "").strip().lower()
+    if not q:
+        return False
+    if any(p in q for p in ("automation", "automate", "blueprint", "yaml", "whenever ", "every night", "every day")):
+        return False
+    has_verb = any(v in q for v in _IDLE_MEDIA_OFF_VERBS)
+    has_qual = any(k in q for k in _IDLE_MEDIA_QUALIFIERS)
+    has_noun = any(re.search(rf"\b{re.escape(n)}\b", q) for n in _IDLE_MEDIA_NOUNS)
+    return has_verb and has_qual and has_noun
+
+
+def _filter_media_states_for_scope(
+    hass: HomeAssistant,
+    capability_map: dict[str, Any] | None,
+    matched_rooms: list[tuple[str, str, dict[str, Any]]] | None,
+    ha_user: Any = None,
+    permission_policy: str = "read",
+) -> list[Any]:
+    """Return live ``media_player.*`` state objects filtered by room scope and user permissions."""
+    states_api = getattr(hass, "states", None)
+    if not states_api or not hasattr(states_api, "async_all"):
+        return []
+    try:
+        all_mp = list(states_api.async_all("media_player"))
+    except TypeError:
+        all_mp = [s for s in states_api.async_all() if str(getattr(s, "entity_id", "")).startswith("media_player.")]
+
+    allowed_eids: set[str] | None = None
+    if matched_rooms:
+        entities_list_all = list((capability_map or {}).get("entities") or [])
+        allowed_eids = set()
+        for r_id, _, r_info in matched_rooms:
+            allowed_eids.update(_collect_room_entity_ids(r_id, r_info, entities_list_all))
+
+    is_admin = ha_user is None or bool(getattr(ha_user, "is_admin", False))
+    perms = getattr(ha_user, "permissions", None) if ha_user is not None else None
+
+    result: list[Any] = []
+    for st in sorted(all_mp, key=lambda s: str(getattr(s, "entity_id", ""))):
+        eid = str(getattr(st, "entity_id", ""))
+        if not eid.startswith("media_player."):
+            continue
+        if allowed_eids is not None and eid.lower() not in allowed_eids:
+            continue
+        if not is_admin and perms is not None and hasattr(perms, "check_entity"):
+            try:
+                if not perms.check_entity(eid, permission_policy):
+                    continue
+            except Exception:
+                continue
+        result.append(st)
+    return result
+
+
+def _format_media_player_line(st: Any) -> str:
+    """Format a single media_player State object with live metadata (zero hallucinations)."""
+    attrs = getattr(st, "attributes", None) or {}
+    name = str(attrs.get("friendly_name") or getattr(st, "entity_id", "media_player"))
+    title = str(attrs.get("media_title") or "").strip()
+    artist = str(attrs.get("media_artist") or attrs.get("media_series_title") or "").strip()
+    app = str(attrs.get("app_name") or "").strip()
+    source = str(attrs.get("source") or "").strip()
+    vol = attrs.get("volume_level")
+    muted = bool(attrs.get("is_volume_muted", False))
+
+    details: list[str] = []
+    if title and artist:
+        details.append(f"\"{title}\" by {artist}")
+    elif title:
+        details.append(f"\"{title}\"")
+    elif artist:
+        details.append(artist)
+    if app and app.lower() not in (title.lower(), source.lower()):
+        details.append(f"via {app}")
+    elif source and source.lower() != title.lower():
+        details.append(f"Source: {source}")
+    if muted:
+        details.append("Muted")
+    elif isinstance(vol, (int, float)):
+        details.append(f"Vol {round(float(vol) * 100)}%")
+
+    detail_str = f" — {' · '.join(details)}" if details else ""
+    return f"- **{name}** (`{st.entity_id}`){detail_str}"
+
+
+def build_media_now_playing_response(
+    hass: HomeAssistant,
+    capability_map: dict[str, Any] | None = None,
+    matched_rooms: list[tuple[str, str, dict[str, Any]]] | None = None,
+    *,
+    ha_user: Any = None,
+) -> tuple[str, str]:
+    """Deterministically summarize all currently playing, paused, and idle media players."""
+    players = _filter_media_states_for_scope(
+        hass, capability_map, matched_rooms, ha_user=ha_user, permission_policy="read"
+    )
+    scope_lbl = (
+        f" in **{', '.join(r[1] for r in matched_rooms)}**"
+        if matched_rooms
+        else ""
+    )
+
+    if not players:
+        return (
+            f"No accessible media players were found{scope_lbl}.",
+            "Checked live media_player states locally (0 found)",
+        )
+
+    def _is_active_playback(st: Any) -> bool:
+        st_val = str(getattr(st, "state", "")).lower()
+        if st_val == "playing":
+            return True
+        if st_val == "on":
+            attrs = getattr(st, "attributes", None) or {}
+            if attrs.get("media_title") or attrs.get("app_name"):
+                return True
+        return False
+
+    playing = [s for s in players if _is_active_playback(s)]
+    playing_eids = {getattr(s, "entity_id", None) for s in playing}
+    paused = [s for s in players if str(getattr(s, "state", "")).lower() in ("paused", "buffering")]
+    idle_on = [
+        s
+        for s in players
+        if getattr(s, "entity_id", None) not in playing_eids
+        and str(getattr(s, "state", "")).lower() in ("idle", "standby", "on")
+    ]
+
+    lines: list[str] = []
+    if playing:
+        lines.append(f"🎵 **Currently Playing{scope_lbl} ({len(playing)}):**")
+        for st in playing[:15]:
+            lines.append(_format_media_player_line(st))
+        if len(playing) > 15:
+            lines.append(f"- *…and {len(playing) - 15} more playing.*")
+    else:
+        lines.append(f"🔇 Nothing is currently playing across your **{len(players)}** media player(s){scope_lbl}.")
+
+    if paused:
+        lines.append("")
+        lines.append(f"⏸️ **Paused ({len(paused)}):**")
+        for st in paused[:10]:
+            lines.append(_format_media_player_line(st))
+        if len(paused) > 10:
+            lines.append(f"- *…and {len(paused) - 10} more paused.*")
+
+    if idle_on:
+        lines.append("")
+        lines.append(
+            f"💤 **{len(idle_on)}** media player(s) are currently idle/standby "
+            "(say *\"turn off all idle media players\"* to power them down)."
+        )
+
+    return (
+        "\n".join(lines),
+        f"Checked {len(players)} media_player states locally ({len(playing)} playing, {len(paused)} paused, {len(idle_on)} idle)",
+    )
+
+
+async def async_cleanup_idle_media_players(
+    hass: HomeAssistant,
+    text: str,
+    capability_map: dict[str, Any] | None = None,
+    matched_rooms: list[tuple[str, str, dict[str, Any]]] | None = None,
+    *,
+    context: Any = None,
+    ha_user: Any = None,
+) -> tuple[str, str]:
+    """Deterministically turn off idle/standby/unused media players while sparing active ones."""
+    include_paused = "paused" in str(text or "").lower()
+    target_states = {"idle", "standby", "on"} | ({"paused"} if include_paused else set())
+
+    players = _filter_media_states_for_scope(
+        hass, capability_map, matched_rooms, ha_user=ha_user, permission_policy="control"
+    )
+    scope_lbl = (
+        f" in **{', '.join(r[1] for r in matched_rooms)}**"
+        if matched_rooms
+        else ""
+    )
+
+    playing_count = sum(1 for s in players if str(getattr(s, "state", "")).lower() == "playing")
+    candidates = [s for s in players if str(getattr(s, "state", "")).lower() in target_states]
+
+    if not candidates:
+        playing_note = f" ({playing_count} actively playing zone(s) left untouched)" if playing_count else ""
+        return (
+            f"✅ No idle or standby media players needed turning off{scope_lbl}{playing_note}.",
+            f"Checked {len(players)} media players locally (0 idle to turn off)",
+        )
+
+    ctrl_kw: dict[str, Any] = {"blocking": True}
+    if context is not None and type(context).__module__ != "unittest.mock":
+        ctrl_kw["context"] = context
+
+    turned_off: list[str] = []
+    skipped: list[str] = []
+
+    for st in candidates:
+        eid = str(st.entity_id)
+        attrs = getattr(st, "attributes", None) or {}
+        name = str(attrs.get("friendly_name") or eid)
+        sf = attrs.get("supported_features")
+        if isinstance(sf, int) and sf > 0 and not (sf & _MEDIA_PLAYER_TURN_OFF_FEATURE):
+            skipped.append(name)
+            continue
+        try:
+            await hass.services.async_call(
+                "media_player",
+                "turn_off",
+                {"entity_id": eid},
+                **ctrl_kw,
+            )
+            turned_off.append(name)
+        except Exception:
+            skipped.append(name)
+
+    lines: list[str] = []
+    if turned_off:
+        shown = ", ".join(f"**{n}**" for n in turned_off[:12])
+        more = f" (+{len(turned_off) - 12} more)" if len(turned_off) > 12 else ""
+        lines.append(f"🔇 Turned off **{len(turned_off)}** idle media player(s){scope_lbl}: {shown}{more}.")
+    else:
+        lines.append(f"⚠️ None of the {len(candidates)} idle media player(s){scope_lbl} supported `turn_off`.")
+
+    if playing_count:
+        lines.append(f"🎵 Left **{playing_count}** actively playing media player(s) untouched.")
+    if skipped:
+        lines.append(f"ℹ️ Skipped **{len(skipped)}** player(s) that do not support `turn_off`.")
+
+    return (
+        "\n".join(lines),
+        f"Turned off {len(turned_off)} idle media player(s), spared {playing_count} playing",
+    )

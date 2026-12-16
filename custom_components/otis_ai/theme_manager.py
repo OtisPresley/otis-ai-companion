@@ -782,15 +782,27 @@ class ThemeManager:
             # Per-user assignment: store in Otis's own Store without mutating global frontend theme
             if user_id and user_id != "all" and not all_users:
                 user_themes = await self.async_get_user_themes()
-                user_themes[str(user_id)] = theme_key
-                # If target is a person.* entity, also map its linked HA auth user_id if present
-                if str(user_id).startswith("person."):
-                    state = self.hass.states.get(str(user_id))
+                uid_str = str(user_id).strip()
+                clear_override = str(theme_key or "").strip().lower() in ("", "default", "backend-selected")
+                linked_keys = {uid_str}
+                # Synchronize linked person.* entity <-> HA auth user_id bidirectionally
+                if uid_str.startswith("person."):
+                    state = self.hass.states.get(uid_str)
                     auth_uid = state.attributes.get("user_id") if state else None
                     if auth_uid:
-                        user_themes[str(auth_uid)] = theme_key
+                        linked_keys.add(str(auth_uid))
+                elif hasattr(self.hass, "states") and hasattr(self.hass.states, "async_all"):
+                    for p_st in self.hass.states.async_all("person"):
+                        if (p_st.attributes or {}).get("user_id") == uid_str:
+                            linked_keys.add(p_st.entity_id)
+
+                for k in linked_keys:
+                    if clear_override:
+                        user_themes.pop(k, None)
+                    else:
+                        user_themes[k] = theme_key
                 await self._user_themes_store.async_save(user_themes)
-                _LOGGER.info("Saved per-user theme %s for %s", theme_key, user_id)
+                _LOGGER.info("Updated per-user theme %s for %s", theme_key or "default", sorted(linked_keys))
                 return True
 
             service_data: dict[str, Any] = {"name": theme_key}

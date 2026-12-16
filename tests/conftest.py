@@ -142,6 +142,7 @@ sys.modules.setdefault("aiohttp.web", mock_aiohttp.web)
 from enum import StrEnum
 
 class Platform(StrEnum):
+    CONVERSATION = "conversation"
     SENSOR = "sensor"
     BINARY_SENSOR = "binary_sensor"
     SWITCH = "switch"
@@ -165,6 +166,9 @@ class DummyEntity:
         pass
     async def async_will_remove_from_hass(self):
         pass
+
+
+mock_conversation.ConversationEntity = DummyEntity
 
 mock_sensor_comp = MagicMock()
 mock_sensor_comp.SensorEntity = DummyEntity

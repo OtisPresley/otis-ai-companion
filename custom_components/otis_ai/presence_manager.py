@@ -25,7 +25,10 @@ from homeassistant.helpers import (
     entity_registry as er,
 )
 
-from .const import is_non_human_occupancy_entity, is_slow_thermostat_occupancy_entity
+from .const import (
+    classify_presence_binary_sensor,
+    is_slow_thermostat_occupancy_entity,
+)
 from .floorplan_parser import classify_area_zone
 
 _LOGGER = logging.getLogger(__name__)
@@ -611,10 +614,13 @@ class PresenceFusionManager:
         areas = list(area_reg.async_list_areas()) if area_reg and hasattr(area_reg, "async_list_areas") else []
         all_states = self.hass.states.async_all() if hasattr(self.hass.states, "async_all") else []
 
-        # Map entities to areas
+        # Map entities to areas and platforms
         entity_to_area: dict[str, str] = {}
+        entity_to_platform: dict[str, str] = {}
         if ent_reg and hasattr(ent_reg, "entities"):
             for ent_entry in ent_reg.entities.values():
+                if getattr(ent_entry, "platform", None):
+                    entity_to_platform[ent_entry.entity_id] = str(ent_entry.platform)
                 if ent_entry.area_id:
                     entity_to_area[ent_entry.entity_id] = ent_entry.area_id
                 elif ent_entry.device_id and dev_reg:
@@ -644,24 +650,24 @@ class PresenceFusionManager:
                 )
             ]
 
-            # 1. mmWave Radar (exclude Otis's own output sensors, slow thermostat & camera occupancy sensors)
+            # 1. mmWave Radar (strict positive allowlist: never vehicles, couriers, wildlife, or camera aggregate)
             mmwave_eval: dict[str, Any] = {"active": False, "confidence": 0.0, "mode": MMWAVE_STATE_CLEAR}
+            pet_present = False
+            pet_entities: list[str] = []
             for s in area_states:
-                eid_l = s.entity_id.lower()
-                if (
-                    not s.entity_id.startswith("binary_sensor.")
-                    or eid_l.startswith("binary_sensor.otis_")
-                    or is_non_human_occupancy_entity(eid_l)
-                ):
-                    continue
-                if is_slow_thermostat_occupancy_entity(eid_l) or "_person_occupancy" in eid_l:
-                    continue
                 d_class = str(s.attributes.get("device_class") or "").lower()
-                is_mm = (
-                    d_class in ("occupancy", "presence")
-                    or any(k in eid_l for k in ("mmwave", "radar", "ld2410", "fp1", "fp2", "screek"))
+                sensor_cls = classify_presence_binary_sensor(
+                    s.entity_id,
+                    device_class=d_class,
+                    platform=entity_to_platform.get(s.entity_id, ""),
+                    is_outdoor=is_outdoor,
                 )
-                if is_mm:
+                if sensor_cls == "pet":
+                    pet_entities.append(s.entity_id)
+                    if s.state == "on":
+                        pet_present = True
+                    continue
+                if sensor_cls == "mmwave":
                     ev = evaluate_mmwave_signature(s.state, s.attributes)
                     if ev["confidence"] > mmwave_eval["confidence"]:
                         mmwave_eval = ev
@@ -713,35 +719,29 @@ class PresenceFusionManager:
                         }
                         break
 
-            # 4. PIR Motion & Camera Person Detection
+            # 4. PIR Motion & Camera Person Detection (strict positive allowlist — vehicles/couriers/outdoor pixel motion excluded)
             pir_eval: dict[str, Any] = {"active": False, "confidence": 0.0, "seconds_since_motion": None}
             now_ts = time.time()
             for s in area_states:
-                eid_l = s.entity_id.lower()
-                if (
-                    not s.entity_id.startswith("binary_sensor.")
-                    or eid_l.startswith("binary_sensor.otis_")
-                    or is_non_human_occupancy_entity(eid_l)
-                ):
-                    continue
                 d_class = str(s.attributes.get("device_class") or "").lower()
-                is_slow_therm = is_slow_thermostat_occupancy_entity(eid_l)
-                is_pir = (
-                    d_class == "motion"
-                    or is_slow_therm
-                    or "_person_occupancy" in eid_l
-                    or any(k in eid_l for k in ("pir", "motion"))
+                sensor_cls = classify_presence_binary_sensor(
+                    s.entity_id,
+                    device_class=d_class,
+                    platform=entity_to_platform.get(s.entity_id, ""),
+                    is_outdoor=is_outdoor,
                 )
-                if is_pir and "mmwave" not in eid_l and "radar" not in eid_l:
-                    if s.state == "on":
-                        conf = 0.70 if is_slow_therm else 0.75
-                        self._last_pir_motion_ts[a_id] = {"ts": now_ts, "confidence": conf}
-                        pir_eval = {
-                            "active": True,
-                            "confidence": conf,
-                            "seconds_since_motion": 0,
-                        }
-                        break
+                if sensor_cls not in ("pir", "person_camera"):
+                    continue
+                is_slow_therm = is_slow_thermostat_occupancy_entity(s.entity_id.lower())
+                if s.state == "on":
+                    conf = 0.70 if is_slow_therm else 0.75
+                    self._last_pir_motion_ts[a_id] = {"ts": now_ts, "confidence": conf}
+                    pir_eval = {
+                        "active": True,
+                        "confidence": conf,
+                        "seconds_since_motion": 0,
+                    }
+                    break
             if not pir_eval["active"]:
                 prev_pir = self._last_pir_motion_ts.get(a_id)
                 if prev_pir:
@@ -814,6 +814,9 @@ class PresenceFusionManager:
             )
 
             fused["is_outdoor"] = is_outdoor
+            fused["human_occupied"] = fused["status"] in (STATUS_OCCUPIED, STATUS_MICRO_PRESENCE)
+            fused["pet_present"] = pet_present
+            fused["pet_entities"] = pet_entities
             room_results[a_id] = fused
             st = fused["status"]
             if is_outdoor:

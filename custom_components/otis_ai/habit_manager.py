@@ -209,7 +209,27 @@ def cluster_sequences_to_routines(
                     "target": {"entity_id": act_entity},
                 })
 
+        from .automation_architect import normalize_ha_2026_automation
+
         clean_trig = trigger_entity.replace(".", "_")
+        habit_auto = normalize_ha_2026_automation(
+            {
+                "alias": routine_name,
+                "description": f"Automated habit routine mined by Otis AI Companion ({len(timestamps)} occurrences)",
+                "triggers": [
+                    {
+                        "id": "habit_trigger",
+                        "trigger": "state",
+                        "entity_id": trigger_entity,
+                        "to": trigger_state,
+                    }
+                ],
+                "conditions": [],
+                "actions": action_payloads,
+                "mode": "restart",
+            },
+            default_mode="restart",
+        )
         proposals.append({
             "id": f"habit_routine_{clean_trig}_{int(avg_ts)}",
             "name": routine_name,
@@ -227,13 +247,7 @@ def cluster_sequences_to_routines(
                 f"When {trigger_entity} turns {trigger_state}, {len(actuator_actions)} device action(s) consistently follow."
             ),
             "action_type": "create_automation",
-            "action_payload": {
-                "alias": routine_name,
-                "description": f"Automated habit routine mined by Otis AI Companion ({len(timestamps)} occurrences)",
-                "trigger": [{"platform": "state", "entity_id": trigger_entity, "to": trigger_state}],
-                "action": action_payloads,
-                "mode": "single",
-            },
+            "action_payload": habit_auto,
         })
 
     return proposals
@@ -676,6 +690,49 @@ class BehavioralHabitManager:
                 cap_parts.append("follow-me audio")
             cap_text = " & ".join(cap_parts) if cap_parts else "room transition"
 
+            from .automation_architect import upgrade_proactive_automation_payload
+
+            migration_payload = upgrade_proactive_automation_payload(
+                self.hass,
+                {
+                    "alias": f"Spatial Migration: {from_title} to {to_title}",
+                    "description": f"Automated spatial migration routine mined by Otis AI Companion ({len(timestamps)} occurrences)",
+                    "triggers": [
+                        {
+                            "id": "spatial_migration",
+                            "trigger": "state",
+                            "entity_id": "sensor.otis_spatial_migration",
+                            "to": macro_intent,
+                        }
+                    ],
+                    "conditions": [
+                        {
+                            "condition": "state",
+                            "entity_id": "sensor.otis_spatial_migration",
+                            "attribute": "from_area",
+                            "state": from_area,
+                        },
+                        {
+                            "condition": "state",
+                            "entity_id": "sensor.otis_spatial_migration",
+                            "attribute": "to_area",
+                            "state": to_area,
+                        },
+                    ],
+                    "actions": [
+                        {
+                            "action": "otis_ai.execute_macro",
+                            "data": {
+                                "target_area": to_area,
+                                "intent": macro_intent,
+                            },
+                        }
+                    ],
+                    "mode": "queued",
+                    "max": 10,
+                },
+                default_mode="queued",
+            )
             proposals.append({
                 "id": f"spatial_habit_{from_area}_{to_area}",
                 "category": "habits",
@@ -692,27 +749,7 @@ class BehavioralHabitManager:
                 "from_area": from_area,
                 "to_area": to_area,
                 "macro_intent": macro_intent,
-                "action_payload": {
-                    "alias": f"Spatial Migration: {from_title} to {to_title}",
-                    "description": f"Automated spatial migration routine mined by Otis AI Companion ({len(timestamps)} occurrences)",
-                    "triggers": [
-                        {
-                            "trigger": "state",
-                            "entity_id": "sensor.otis_spatial_migration",
-                            "to": macro_intent,
-                        }
-                    ],
-                    "actions": [
-                        {
-                            "action": "otis_ai.execute_macro",
-                            "data": {
-                                "target_area": to_area,
-                                "intent": macro_intent,
-                            },
-                        }
-                    ],
-                    "mode": "single",
-                },
+                "action_payload": migration_payload,
             })
 
         return proposals

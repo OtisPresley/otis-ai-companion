@@ -766,11 +766,13 @@ class FloorplanParser:
                 self._parse_svg_room_bounds_sync, full_path
             )
             if hasattr(res, "__await__"):
-                self._cached_svg_room_bounds = await res
+                parsed = await res
             else:
-                self._cached_svg_room_bounds = res
+                parsed = res
+            self._cached_svg_room_bounds = parsed if isinstance(parsed, dict) else {}
         else:
-            self._cached_svg_room_bounds = self._parse_svg_room_bounds_sync(full_path)
+            parsed = self._parse_svg_room_bounds_sync(full_path)
+            self._cached_svg_room_bounds = parsed if isinstance(parsed, dict) else {}
 
     async def async_load(self) -> dict[str, Any]:
         """Load stored floorplan metadata."""
@@ -867,7 +869,7 @@ class FloorplanParser:
             _LOGGER.error("Walkthrough video file not found: %s", video_path)
             return False
 
-        ffmpeg_bin = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+        ffmpeg_bin = await self._async_run_in_executor(shutil.which, "ffmpeg") or "/usr/bin/ffmpeg"
         if not await self._async_run_in_executor(os.path.exists, ffmpeg_bin):
             _LOGGER.warning("ffmpeg binary not found in container path. Skipping audio extraction.")
             return False
@@ -958,7 +960,7 @@ class FloorplanParser:
                 _LOGGER.warning("Could not copy single audio track to %s: %s", output_path, err)
                 return False
 
-        ffmpeg_bin = shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+        ffmpeg_bin = await self._async_run_in_executor(shutil.which, "ffmpeg") or "/usr/bin/ffmpeg"
         if not await self._async_run_in_executor(os.path.exists, ffmpeg_bin):
             _LOGGER.warning("ffmpeg binary not found. Skipping audio clip concatenation.")
             return False
@@ -2425,9 +2427,11 @@ class FloorplanParser:
 
         # Build live room bounds from SVG cache + custom_layout rooms, falling back to orthogonal layout
         rooms_by_id: dict[str, dict[str, Any]] = {}
-        for aid_svg, b_val in getattr(self, "_cached_svg_room_bounds", {}).items():
-            if isinstance(b_val, dict):
-                rooms_by_id[str(aid_svg)] = dict(b_val)
+        cached_svg_bounds = getattr(self, "_cached_svg_room_bounds", None)
+        if isinstance(cached_svg_bounds, dict):
+            for aid_svg, b_val in cached_svg_bounds.items():
+                if isinstance(b_val, dict):
+                    rooms_by_id[str(aid_svg)] = dict(b_val)
 
         if isinstance(c_layout.get("rooms"), list):
             for cr in c_layout["rooms"]:
@@ -2802,6 +2806,97 @@ class FloorplanParser:
                     r1_doors.append((shared_side, door_pos, 36, f"To {r2.get('name', r2.get('id'))}", "inward-left", style))
                     r1["doors"] = r1_doors
 
+        # Bind unmatched walkthrough callouts (e.g., "kitchen", "pool") as sub-zones on parent rooms
+        raw_spoken = [
+            normalize_area_key(str(s))
+            for s in (meta.get("spoken_order") or [])
+            if str(s).strip()
+        ]
+        contained_raw = (
+            (wf.get("contained_areas") if isinstance(wf, dict) else None)
+            or meta.get("contained_areas")
+            or {}
+        )
+        # Normalize contained_areas into child_slug -> parent_slug
+        child_to_parent: dict[str, str] = {}
+        if isinstance(contained_raw, dict):
+            for k, v in contained_raw.items():
+                kn = normalize_area_key(str(k))
+                if isinstance(v, str) and v.strip():
+                    vn = normalize_area_key(v)
+                    if kn in room_by_id and vn not in room_by_id:
+                        child_to_parent[vn] = kn
+                    else:
+                        child_to_parent[kn] = vn
+                elif isinstance(v, list):
+                    for item in v:
+                        inorm = normalize_area_key(str(item))
+                        if inorm:
+                            child_to_parent[inorm] = kn
+
+        placed_name_keys = {
+            normalize_area_key(str(r.get("name", ""))): r for r in all_rooms if r.get("name")
+        }
+        room_zone_by_id: dict[str, str] = {}
+        for z_key, r_list in layout.items():
+            for r in r_list:
+                room_zone_by_id[str(r.get("id", "")).lower()] = z_key
+
+        def _attach_sub_zone(parent: dict[str, Any], callout_slug: str) -> None:
+            if parent.get("_custom_sub_zones"):
+                return
+            label = callout_slug.replace("_", " ").strip().title()
+            if not label:
+                return
+            existing = list(parent.get("sub_zones") or [])
+            if not any(str(sz).strip().lower() == label.lower() for sz in existing):
+                existing.append(label)
+                parent["sub_zones"] = existing
+            if callout_slug == "pool" and "pool" not in placed_outdoor_ids:
+                parent["has_pool"] = True
+
+        # Combine ordered spoken callouts + any explicit contained children
+        candidate_callouts: list[str] = list(raw_spoken)
+        for ch_slug in child_to_parent:
+            if ch_slug not in candidate_callouts:
+                candidate_callouts.append(ch_slug)
+
+        for idx, callout in enumerate(candidate_callouts):
+            if not callout or callout in room_by_id or callout in placed_name_keys:
+                continue
+            target_parent: dict[str, Any] | None = None
+
+            # 1. Explicit containment mapping
+            explicit_parent = child_to_parent.get(callout)
+            if explicit_parent:
+                target_parent = room_by_id.get(explicit_parent) or placed_name_keys.get(explicit_parent)
+
+            # 2. Nearest same-zone placed neighbor in spoken_order
+            callout_zone = classify_area_zone(callout, callout.replace("_", " "))
+            if target_parent is None and idx < len(raw_spoken):
+                for offset in range(1, len(raw_spoken)):
+                    for nbr_idx in (idx - offset, idx + offset):
+                        if 0 <= nbr_idx < len(raw_spoken):
+                            nbr = raw_spoken[nbr_idx]
+                            cand = room_by_id.get(nbr) or placed_name_keys.get(nbr)
+                            if cand and room_zone_by_id.get(str(cand.get("id", "")).lower()) == callout_zone:
+                                target_parent = cand
+                                break
+                    if target_parent is not None:
+                        break
+
+            # 3. Fallback: largest room in the same floor zone (e.g., Great Room for kitchen, Backyard/Patio for pool)
+            if target_parent is None:
+                same_zone_rooms = layout.get(callout_zone) or []
+                if same_zone_rooms:
+                    target_parent = max(
+                        same_zone_rooms,
+                        key=lambda r: float(r.get("width", 0)) * float(r.get("height", 0)),
+                    )
+
+            if target_parent is not None:
+                _attach_sub_zone(target_parent, callout)
+
     def _calculate_orthogonal_layout(
         self, zones: dict[str, list[dict[str, Any]]]
     ) -> dict[str, list[dict[str, Any]]]:
@@ -2855,14 +2950,18 @@ class FloorplanParser:
                         custom_rooms_map[cr["id"]] = dict(cr)
 
         # Apply room bounds from in-memory SVG cache (asynchronously parsed, non-blocking)
-        for aid_svg, b_val in getattr(self, "_cached_svg_room_bounds", {}).items():
-            if aid_svg not in custom_rooms_map:
-                custom_rooms_map[aid_svg] = dict(b_val)
-            else:
-                custom_rooms_map[aid_svg]["x"] = b_val["x"]
-                custom_rooms_map[aid_svg]["y"] = b_val["y"]
-                custom_rooms_map[aid_svg]["width"] = b_val["width"]
-                custom_rooms_map[aid_svg]["height"] = b_val["height"]
+        cached_svg_bounds = getattr(self, "_cached_svg_room_bounds", None)
+        if isinstance(cached_svg_bounds, dict):
+            for aid_svg, b_val in cached_svg_bounds.items():
+                if not isinstance(b_val, dict):
+                    continue
+                if aid_svg not in custom_rooms_map:
+                    custom_rooms_map[aid_svg] = dict(b_val)
+                else:
+                    custom_rooms_map[aid_svg]["x"] = b_val["x"]
+                    custom_rooms_map[aid_svg]["y"] = b_val["y"]
+                    custom_rooms_map[aid_svg]["width"] = b_val["width"]
+                    custom_rooms_map[aid_svg]["height"] = b_val["height"]
 
         for room_list in layout.values():
             for r in room_list:

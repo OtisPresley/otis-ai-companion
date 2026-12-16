@@ -7,6 +7,26 @@ All notable changes to the Otis AI Companion integration are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-15
+
+### ✨ Added
+- **🧠 Local System Broker (`local_system_broker.py`)**: One permission-scoped, secret-scrubbed grounding and tool layer shared by local Ollama, cloud HA conversation agents, and the multi-agent orchestrator. Supplies query-scoped live fact packets and `<broker_call>` tools with pre/post state verification.
+- **🧺 Device-Centric Appliance Cards (`appliance_cards.py`)**: Discovery-driven grouping by `device_id` rendering multi-entity appliances (washers, dryers, dishwashers, ovens, EV chargers, UPS, beds, diffusers, etc.) as complete composite cards across Room Views and Studios (Climate & Pool, Energy, Security).
+- **🤖 HA 2026 Automation Architect (`automation_architect.py`), Blueprint Auditor (`home_blueprint_auditor.py`) & Auto-Categorizer (`automation_categorizer.py`)**: Structured automation design, blueprint auditing, automatic categorization, and Proactive Feed Guided YAML Modal.
+- **🔔 Notification Broker (`notification_broker.py`)**: Unified `otis_ai.notify` service with canonical `async_sign_path` support for Persistent Notification images and Floor Plan SVGs.
+- **🎨 Dashboard Restyler (`dashboard_restyler.py`) & Unified `type: panel` Canvases (`room_canvas.py`)**: Restyles existing dashboards while preserving Otis/custom cards, Otis nav shortcuts, and infra/device consolidation, plus unified `type: panel` canvases for Room Views, Home Overview, and Studios.
+- **⚡ `<50ms` Assist Co-Pilot Fast Paths (`local_fast_path.py`)**: Instant local fast paths for Blueprint Audit, Media Now-Playing (with active TV detection), Idle Media Cleanup, discovery-driven live `device_registry` Appliance Status, Direct Area Control, and PIN/secret guardrails.
+- **🔋 Sensors & Telemetry catch-all** & **🖼️ Chat image attachments**: Room views surface battery, power, energy, and voltage sensors; chat image attachments are forwarded to local vision-capable LLMs.
+
+### ⚡ Improved
+- **👥 People/Pets & 3-Gate Outdoor Presence (`presence_manager.py`)**: Positive `person`/household-`pet` allowlist for presence and perimeter routing for vehicles/deliveries.
+- **🎵 Media Studio Overhaul & Floor Plan 3D/Overlays**: Dynamic media studio discovery, 3D floor plan overlays, and live `Dashboard & Layout` syncing (`dashboard_layout`, `navigation_style`, `calendar_view` with Full Month Grid, `primary_content_focus`, `presence_room_cards`) across Command Center, Studios, Room Views, and Restyled Dashboards.
+- **☁️ Cloud agent grounding & 🎯 Local LLM accuracy**: Ephemeral `conversation_id`s, Broker re-grounding on refusals, compact RAG prompts, and live state validation for prose entity IDs.
+- **🖥️ Card rendering**: `set hass()` only re-renders on relevant entity changes (debounced).
+
+### 🐛 Fixed
+- HACS compliance & async safety: `@callback` on state-change and `homeassistant_started` listeners, non-blocking executor I/O, `hass.async_create_background_task`, delegated event listeners (no inline `onclick`/`onerror`), honest YAML presentation, `call_ha_service` entity existence checks, and `device_model` resolution from the device registry.
+
 ## [0.4.5] - 2026-11-30
 
 ### 🔒 Security & HACS Compliance

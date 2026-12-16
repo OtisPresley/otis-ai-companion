@@ -16,7 +16,7 @@ import re
 import time
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
 try:
@@ -33,8 +33,7 @@ from .const import (
     CAMERA_STRATEGY_HIGH_DEFINITION,
     DEFAULT_CAMERA_STREAM_STRATEGY,
     CAMERA_STRATEGY_ALIASES,
-    is_non_human_occupancy_entity,
-    is_slow_thermostat_occupancy_entity,
+    classify_presence_binary_sensor,
 )
 from .floorplan_parser import classify_area_zone
 from .presence_manager import resolve_media_player_playback
@@ -184,6 +183,77 @@ def stream_priority(
         return 3
 
 
+_OUTDOOR_LIVING_TOKENS: tuple[str, ...] = (
+    "backyard", "back_yard", "patio", "deck", "porch", "pool",
+    "lanai", "gazebo", "courtyard", "balcony", "terrace",
+)
+_PROPERTY_ZONE_TOKENS: tuple[str, ...] = (
+    "_zone_", "porch_zone", "patio_zone", "deck_zone",
+    "yard_zone", "driveway_zone", "walkway_zone", "entry_zone",
+)
+
+
+def classify_outdoor_area_type(area_id: str, area_name: str = "") -> str:
+    """Classify an outdoor area as 'outdoor_living' (patio/deck/backyard) or 'outdoor_perimeter' (frontyard/driveway)."""
+    combined = f"{area_id} {area_name}".lower()
+    if any(tok in combined for tok in _OUTDOOR_LIVING_TOKENS):
+        return "outdoor_living"
+    return "outdoor_perimeter"
+
+
+def is_property_zone_sensor(entity_id: str) -> bool:
+    """Return True if a camera binary_sensor is scoped to an interior property zone (e.g. Frigate porch_zone)."""
+    eid_l = str(entity_id or "").lower()
+    return any(tok in eid_l for tok in _PROPERTY_ZONE_TOKENS)
+
+
+def evaluate_outdoor_person_gate(
+    *,
+    outdoor_type: str,
+    person_active: bool,
+    property_zone_active: bool,
+    has_property_zone_sensors: bool,
+    dwell_seconds: float,
+    egress_corroborated: bool,
+    ble_active: bool,
+) -> tuple[bool, str]:
+    """3-Gate Outdoor Person Filter: separate genuine outdoor occupancy from transient street passersby.
+
+    Returns ``(allow_presence, classification)`` where classification is one of:
+    ``"clear"``, ``"outdoor_occupied"``, ``"street_passerby"``.
+    """
+    if not person_active and not property_zone_active and not ble_active:
+        return (False, "clear")
+    if ble_active or egress_corroborated or property_zone_active:
+        return (True, "outdoor_occupied")
+    dwell_threshold = 25.0 if outdoor_type == "outdoor_living" else 35.0
+    if not has_property_zone_sensors and dwell_seconds >= dwell_threshold:
+        return (True, "outdoor_occupied")
+    if has_property_zone_sensors and dwell_seconds >= (dwell_threshold + 15.0):
+        return (True, "outdoor_occupied")
+    return (False, "street_passerby")
+
+
+def evaluate_outdoor_pet_corroboration(
+    *,
+    outdoor_type: str,
+    raw_pet_detected: bool,
+    property_zone_pet_active: bool,
+    household_pet_home: bool,
+    recent_door_open: bool,
+) -> tuple[bool, str]:
+    """Separate household pets let into the yard from unknown wildlife/strays.
+
+    Returns ``(is_household_pet, classification)`` where classification is one of:
+    ``"none"``, ``"household_pet"``, ``"outdoor_wildlife"``.
+    """
+    if not raw_pet_detected:
+        return (False, "none")
+    if household_pet_home and (recent_door_open or property_zone_pet_active or outdoor_type == "outdoor_living"):
+        return (True, "household_pet")
+    return (False, "outdoor_wildlife")
+
+
 class VisionPresenceManager:
     """Manages multi-sensor room occupancy fusion, camera vision analysis, and contextual perimeter alerts."""
 
@@ -229,6 +299,7 @@ class VisionPresenceManager:
         self._tracking_unsub: Any = None
         self._debounce_task: Any = None
         self._expiry_task: Any = None
+        self._outdoor_person_first_seen: dict[str, float] = {}
         if self.macro_manager is not None:
             self.macro_manager._direct_vision_dispatch = True
         if self.audio_manager is not None:
@@ -517,12 +588,28 @@ class VisionPresenceManager:
 
             mmwave_active = False
             pir_active = False
+            pet_present = False
+            pet_entities: list[str] = []
+            outdoor_zone_person_entities: list[str] = []
+            outdoor_zone_person_active = False
+            outdoor_zone_pet_active = False
+            outdoor_person_last_changed: float = 0.0
             media_active = False
             ble_active = False
             lights_active = False
             most_recent_motion_ts: float = 0.0
             most_recent_light_ts: float = 0.0
             most_recent_media_ts: float = 0.0
+
+            ent_platform_map: dict[str, str] = {}
+            try:
+                _er = er.async_get(self.hass)
+                if _er and hasattr(_er, "entities"):
+                    for _e in _er.entities.values():
+                        if getattr(_e, "platform", None):
+                            ent_platform_map[_e.entity_id] = str(_e.platform)
+            except Exception:
+                pass
 
             for s in all_states:
                 eid = s.entity_id
@@ -543,46 +630,53 @@ class VisionPresenceManager:
                 d_class = str(s.attributes.get("device_class") or "").lower()
                 eid_lower = eid.lower()
 
-                # 1. mmWave Radar / Micro-movement presence (exclude Otis's own output sensors, Ecobee slow-cooldown & camera occupancy sensors)
-                if eid_lower.startswith("binary_sensor.otis_") or is_non_human_occupancy_entity(eid_lower):
-                    continue
-                is_slow_thermostat_occ = is_slow_thermostat_occupancy_entity(eid_lower)
-                is_camera_person_occ = "_person_occupancy" in eid_lower
-                is_mmwave = not is_slow_thermostat_occ and not is_camera_person_occ and (
-                    d_class in ("occupancy", "presence")
-                    or any(k in eid_lower for k in ("mmwave", "radar", "ld2410", "fp1", "fp2", "screek", "presence"))
-                )
-                if is_mmwave and eid.startswith("binary_sensor."):
-                    mmwave_entities.append(eid)
-                    if s.state == "on":
-                        mmwave_active = True
-                        most_recent_motion_ts = now_ts
-
-                # 2. PIR Motion & Camera Person/Motion Detection
-                is_pir = (
-                    d_class == "motion"
-                    or is_slow_thermostat_occ
-                    or is_camera_person_occ
-                    or any(k in eid_lower for k in ("motion", "pir", "_person"))
-                )
-                if is_pir and eid.startswith("binary_sensor.") and not is_mmwave:
-                    pir_entities.append(eid)
-                    if s.state == "on":
-                        pir_active = True
-                        most_recent_motion_ts = now_ts
-                    else:
-                        # Check last_changed
-                        last_changed = getattr(s, "last_changed", None)
-                        if last_changed:
-                            try:
-                                if hasattr(last_changed, "timestamp"):
-                                    l_ts = last_changed.timestamp()
-                                else:
-                                    l_ts = float(last_changed)
-                                if l_ts > most_recent_motion_ts:
-                                    most_recent_motion_ts = l_ts
-                            except Exception:
-                                pass
+                # Strict positive People & Pets classifier (vehicles, couriers, wildlife, aggregate & outdoor camera pixel motion excluded)
+                if eid.startswith("binary_sensor."):
+                    sensor_cls = classify_presence_binary_sensor(
+                        eid,
+                        device_class=d_class,
+                        platform=ent_platform_map.get(eid, ""),
+                        is_outdoor=is_outdoor,
+                    )
+                    if sensor_cls == "excluded":
+                        continue
+                    if sensor_cls == "pet":
+                        pet_entities.append(eid)
+                        if s.state == "on":
+                            pet_present = True
+                            if is_property_zone_sensor(eid):
+                                outdoor_zone_pet_active = True
+                        continue
+                    if sensor_cls == "mmwave":
+                        mmwave_entities.append(eid)
+                        if s.state == "on":
+                            mmwave_active = True
+                            most_recent_motion_ts = now_ts
+                    elif sensor_cls in ("pir", "person_camera"):
+                        pir_entities.append(eid)
+                        is_prop_zone = is_property_zone_sensor(eid)
+                        if is_prop_zone:
+                            outdoor_zone_person_entities.append(eid)
+                        if s.state == "on":
+                            pir_active = True
+                            if is_prop_zone:
+                                outdoor_zone_person_active = True
+                            most_recent_motion_ts = now_ts
+                            lc_ts = _extract_ts(getattr(s, "last_changed", None))
+                            if lc_ts > 0 and (outdoor_person_last_changed == 0.0 or lc_ts < outdoor_person_last_changed):
+                                outdoor_person_last_changed = lc_ts
+                        else:
+                            last_changed = getattr(s, "last_changed", None)
+                            if last_changed:
+                                try:
+                                    if hasattr(last_changed, "timestamp"):
+                                        l_ts = last_changed.timestamp()
+                                    else:
+                                        l_ts = float(last_changed)
+                                    if l_ts > most_recent_motion_ts:
+                                        most_recent_motion_ts = l_ts
+                                except Exception:
+                                    pass
 
                 # 3. Media Player Playback (Output-zone aware: resolves selected input source player)
                 if eid.startswith("media_player."):
@@ -658,12 +752,74 @@ class VisionPresenceManager:
             # Freshly switched-on lights carry higher weight than lights left on indefinitely
             p_lights = 0.25 if light_changed_recently else (0.08 if lights_active else 0.0)
 
+            outdoor_type = classify_outdoor_area_type(a_id, a_name) if is_outdoor else "indoor"
+            outdoor_person_status = "clear"
+            outdoor_animal_status = "none"
+
             if is_outdoor:
-                # Outdoor zones: suppress light/media signals and heavily discount raw motion noise
+                # 3-Gate Outdoor Space Filter:
+                # Gate 1: Property zone scoping; Gate 2: Street passerby dwell & egress gate;
+                # Gate 3: Household pet vs unknown yard wildlife corroboration.
                 p_lights = 0.0
                 p_media = 0.0
-                if not mmwave_active and not ble_active:
-                    p_pir *= 0.25
+
+                # Detect recent exterior door activity (<= 60s for person egress, <= 600s for pets)
+                recent_door_60s = False
+                recent_door_600s = False
+                household_pet_home = False
+                for st_any in all_states:
+                    st_eid_l = st_any.entity_id.lower()
+                    st_dc = str((getattr(st_any, "attributes", None) or {}).get("device_class") or "").lower()
+                    if st_eid_l.startswith("binary_sensor.") and st_dc in ("door", "garage_door", "opening"):
+                        d_ts = _extract_ts(getattr(st_any, "last_changed", None))
+                        if d_ts > 0:
+                            age = now_ts - d_ts
+                            if 0 <= age <= 60.0:
+                                recent_door_60s = True
+                            if 0 <= age <= 600.0:
+                                recent_door_600s = True
+                    elif (
+                        (st_eid_l.startswith("device_tracker.") and any(k in st_eid_l for k in ("tractive", "dog", "cat", "pet")))
+                        and str(st_any.state).lower() == "home"
+                    ) or (
+                        st_eid_l.startswith("binary_sensor.")
+                        and any(k in st_eid_l for k in ("dogs_home", "pets_home", "pet_home"))
+                        and str(st_any.state).lower() == "on"
+                    ):
+                        household_pet_home = True
+
+                # Track continuous dwell time for outdoor person detections
+                if pir_active or outdoor_zone_person_active:
+                    first_seen = self._outdoor_person_first_seen.get(a_id)
+                    if first_seen is None:
+                        first_seen = outdoor_person_last_changed if outdoor_person_last_changed > 0 else now_ts
+                        self._outdoor_person_first_seen[a_id] = first_seen
+                    dwell_sec = max(0.0, now_ts - first_seen)
+                else:
+                    self._outdoor_person_first_seen.pop(a_id, None)
+                    dwell_sec = 0.0
+
+                allow_outdoor_person, outdoor_person_status = evaluate_outdoor_person_gate(
+                    outdoor_type=outdoor_type,
+                    person_active=pir_active,
+                    property_zone_active=outdoor_zone_person_active,
+                    has_property_zone_sensors=bool(outdoor_zone_person_entities),
+                    dwell_seconds=dwell_sec,
+                    egress_corroborated=recent_door_60s,
+                    ble_active=ble_active,
+                )
+                if not allow_outdoor_person:
+                    p_pir = 0.0
+                else:
+                    p_pir = max(p_pir, 0.70 if outdoor_zone_person_active or recent_door_60s else 0.55)
+
+                pet_present, outdoor_animal_status = evaluate_outdoor_pet_corroboration(
+                    outdoor_type=outdoor_type,
+                    raw_pet_detected=pet_present,
+                    property_zone_pet_active=outdoor_zone_pet_active,
+                    household_pet_home=household_pet_home,
+                    recent_door_open=recent_door_600s,
+                )
 
             # Independent Bayesian combination: P = 1 - product(1 - p_i)
             combined_prob = 1.0 - (
@@ -675,8 +831,18 @@ class VisionPresenceManager:
             )
             prob_rounded = round(max(0.0, min(1.0, combined_prob)), 2)
 
-            # Classify status
+            # Classify status (People Only by default; per-room opt-in via rules_manager.presence_include_pets_areas)
+            include_pets_areas: set[str] = set()
+            if getattr(self, "rules_manager", None) and hasattr(self.rules_manager, "get_rules"):
+                raw_pet_areas = self.rules_manager.get_rules().get("presence_include_pets_areas") or []
+                include_pets_areas = {str(x).strip().lower() for x in raw_pet_areas if x}
+            room_allows_pets = (a_id.lower() in include_pets_areas) or (a_lower in include_pets_areas)
+
+            human_occupied = prob_rounded >= 0.65
             if prob_rounded >= 0.65:
+                status = "occupied"
+            elif pet_present and room_allows_pets:
+                prob_rounded = max(prob_rounded, 0.70)
                 status = "occupied"
             elif prob_rounded >= 0.30:
                 status = "likely_occupied"
@@ -689,9 +855,16 @@ class VisionPresenceManager:
                 "area_id": a_id,
                 "area_name": a_name,
                 "is_outdoor": is_outdoor,
+                "outdoor_type": outdoor_type,
+                "outdoor_person_status": outdoor_person_status,
+                "outdoor_animal_status": outdoor_animal_status,
                 "is_sensorless": is_sensorless,
                 "probability": prob_rounded,
                 "status": status,
+                "human_occupied": human_occupied,
+                "pet_present": pet_present,
+                "pet_entities": pet_entities,
+                "presence_mode": "people_and_pets" if room_allows_pets else "people_only",
                 "confidence_percent": int(prob_rounded * 100),
                 "spatial_entry_inferred": False,
                 "inferred_from": None,
@@ -2311,6 +2484,9 @@ class VisionPresenceManager:
                 "probability": prob,
                 "confidence_percent": r_info.get("confidence_percent", 0),
                 "status": status,
+                "human_occupied": bool(r_info.get("human_occupied", False)),
+                "pet_present": bool(r_info.get("pet_present", False)),
+                "presence_mode": r_info.get("presence_mode", "people_only"),
                 "area_id": a_id,
                 "area_name": r_info.get("area_name", a_id),
                 "sensors": r_info.get("sensors", {}),
@@ -2715,6 +2891,7 @@ class VisionPresenceManager:
                 "otis_ai_presence_debounced_publish",
             )
 
+        @callback
         def _on_state_changed(event):
             if not getattr(self.hass, "is_running", True):
                 return

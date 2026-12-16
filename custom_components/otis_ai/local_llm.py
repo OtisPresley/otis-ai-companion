@@ -1343,7 +1343,7 @@ class LocalLLMManager:
         system_prompt: str | None = None,
         messages: list[dict[str, Any]] | None = None,
         model: str | None = None,
-        temperature: float = 0.3,
+        temperature: float = 0.1,
         max_tokens: int | None = None,
         timeout: float | None = None,
         tools: list[dict[str, Any]] | None = None,
@@ -1389,7 +1389,7 @@ class LocalLLMManager:
                 "temperature": temperature,
                 "num_predict": effective_max_tokens,
                 "num_ctx": 8192,
-                "repeat_penalty": 1.15,
+                "repeat_penalty": 1.02,
                 "repeat_last_n": 128,
                 "stop": ["<|im_end|>", "<|endoftext|>", "Observation:", "User:"],
             },
@@ -1631,6 +1631,17 @@ class LocalLLMManager:
                             "duration_s": 0.0,
                         })
                         continue
+                    target_eid = sdata.get("entity_id") if isinstance(sdata, dict) else None
+                    if isinstance(target_eid, str) and target_eid.strip() and hasattr(self.hass, "states") and hasattr(self.hass.states, "get"):
+                        if self.hass.states.get(target_eid.strip()) is None:
+                            execution_results.append({
+                                "tool": name,
+                                "parameters": sdata,
+                                "success": False,
+                                "error": f"Entity '{target_eid.strip()}' does not exist in Home Assistant",
+                                "duration_s": 0.0,
+                            })
+                            continue
                     await self.hass.services.async_call(
                         domain, service, sdata, blocking=True, context=context
                     )
@@ -1674,12 +1685,13 @@ class LocalLLMManager:
         system_prompt: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         model: str | None = None,
-        temperature: float = 0.2,
+        temperature: float = 0.1,
         max_tokens: int | None = None,
         max_iterations: int = 3,
         auto_execute: bool = True,
         timeout: float | None = None,
         context: Any = None,
+        images: list[str] | None = None,
     ) -> dict[str, Any]:
         """Autonomous multi-turn tool-calling loop using local LLMs."""
         chosen_tools = tools if tools is not None else select_relevant_tools(prompt)
@@ -1689,8 +1701,8 @@ class LocalLLMManager:
             "You have direct access to smart home tools to inspect cameras, heal network nodes, "
             "pin or unpin devices on the floorplan, run sentinel audits, inspect backups, and control devices. "
             "When a user asks to find or restore an overwritten, missing, or broken automation or script from a backup, "
-            "NEVER tell the user to manually extract or edit files. Always use the inspect_backup_configuration tool "
-            "to retrieve the complete historical YAML and present it directly for co-pilot deployment. "
+            "use the inspect_backup_configuration tool to retrieve the historical YAML and present it cleanly "
+            "so the user can paste it in Settings → Automations & Scenes → Edit in YAML. "
             "When a user request requires action, call the appropriate tool. "
             "When answering, be concise, direct, and actionable."
         )
@@ -1713,6 +1725,7 @@ class LocalLLMManager:
                 max_tokens=effective_max_tokens,
                 timeout=timeout,
                 tools=chosen_tools,
+                images=images if iteration == 1 else None,
             )
             if not gen_res.get("success"):
                 return {

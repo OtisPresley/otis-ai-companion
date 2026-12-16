@@ -25,6 +25,7 @@ from .const import (
     COMMAND_CENTER_DASHBOARD_URL_PATH,
     resolve_otis_entity_id,
 )
+from .room_canvas import build_unified_room_view
 from .floorplan_parser import (
     compute_room_center_pin_positions,
     select_intelligent_room_controls,
@@ -37,6 +38,33 @@ OTIS_DASHBOARD_ID = "otis_ai"
 OTIS_DASHBOARD_URL_PATH = "otis-ai"
 OTIS_DASHBOARD_TITLE = "Otis AI"
 OTIS_DASHBOARD_ICON = "mdi:robot-outline"
+
+# Interactive entity domains whose live state is legitimately "unknown" when idle
+# (e.g. SleepIQ foundation presets at custom bed angles, unpressed buttons, scenes/scripts).
+_UNKNOWN_STATE_OK_DOMAINS: frozenset[str] = frozenset({
+    "select",
+    "input_select",
+    "button",
+    "input_button",
+    "scene",
+    "script",
+})
+
+
+def _is_valid_dashboard_entity(ent: dict[str, Any], *, allow_recovered: bool = False) -> bool:
+    """Return True if an entity dict is visible and online enough for dashboard placement."""
+    eid = str(ent.get("entity_id") or "")
+    if not eid or ent.get("disabled_by") or ent.get("hidden_by"):
+        return False
+    if allow_recovered and ent.get("recovered_orphaned_hide"):
+        return True
+    state = ent.get("state")
+    if state in ("unavailable", None, ""):
+        return False
+    if state == "unknown":
+        dom = str(ent.get("domain") or eid.split(".", 1)[0]).lower()
+        return dom in _UNKNOWN_STATE_OK_DOMAINS
+    return True
 
 
 class DashboardManager:
@@ -85,6 +113,30 @@ class DashboardManager:
                         except Exception:
                             pass
         return {}
+
+    def _resolve_device_meta(self, device_ids: set[str]) -> dict[str, dict[str, str]]:
+        """Resolve device name/model/manufacturer for the given device IDs from the device registry."""
+        meta: dict[str, dict[str, str]] = {}
+        if not device_ids or not getattr(self, "hass", None):
+            return meta
+        try:
+            dev_reg = dr.async_get(self.hass)
+        except Exception:
+            return meta
+        for dev_id in device_ids:
+            try:
+                dev = dev_reg.async_get(dev_id)
+            except Exception:
+                continue
+            if dev is None:
+                continue
+            fields = (
+                ("name", getattr(dev, "name_by_user", None) or getattr(dev, "name", None)),
+                ("model", getattr(dev, "model", None)),
+                ("manufacturer", getattr(dev, "manufacturer", None)),
+            )
+            meta[dev_id] = {key: val for key, val in fields if isinstance(val, str) and val}
+        return meta
 
     def _get_active_switch_as_x_targets(self, entity_iter: Any) -> set[str]:
         """Return set of switch entity_ids and registry UUIDs that have an active switch_as_x wrapper."""
@@ -671,10 +723,7 @@ class DashboardManager:
 
         entities = [
             e for e in capability_map.get("entities", [])
-            if e.get("entity_id")
-            and not e.get("disabled_by")
-            and not e.get("hidden_by")
-            and e.get("state") not in ("unknown", "unavailable", None, "")
+            if _is_valid_dashboard_entity(e)
         ]
         media_topo = capability_map.get("media_topology", {})
         sec_topo = capability_map.get("security_topology", {})
@@ -880,8 +929,8 @@ class DashboardManager:
                     "type": "grid",
                     "cards": [card],
                 }
-                if c_type == "custom:otis-companion-card" and card.get("mode") in ("media_studio", "floorplan_studio", "floorplan_control"):
-                    sec_obj["column_span"] = 2
+                if c_type == "custom:otis-companion-card" and card.get("mode") in ("media_studio", "floorplan_studio", "floorplan_control", "appliance"):
+                    sec_obj["column_span"] = 2 if card.get("mode") != "appliance" else 1
                 elif c_type == "grid" and card.get("title") in ("Studio Navigation", "Room Navigation") and int(card.get("columns", 2) or 2) >= 3:
                     sec_obj["column_span"] = 2
                 sections.append(sec_obj)
@@ -903,7 +952,7 @@ class DashboardManager:
             "path": path,
             "icon": icon,
             "subview": True,
-            "theme": self._get_user_rules().get("theme") or "otis_generate_midnight_slate",
+            **({"theme": self._get_user_rules()["theme"]} if self._get_user_rules().get("theme") else {}),
             "badges": [],
             "cards": cards,
         }
@@ -965,10 +1014,7 @@ class DashboardManager:
         valid_eids = {
             e["entity_id"]
             for e in entities_list
-            if e.get("entity_id")
-            and not e.get("disabled_by")
-            and not e.get("hidden_by")
-            and (e.get("state") not in ("unknown", "unavailable", None, "") or e.get("recovered_orphaned_hide"))
+            if _is_valid_dashboard_entity(e, allow_recovered=True)
         }
         entities_by_id = {e["entity_id"]: e for e in entities_list}
         entities_by_area: dict[str, list[dict[str, Any]]] = {}
@@ -1004,25 +1050,12 @@ class DashboardManager:
         # Main Home View for Users
         user_rules = self._get_user_rules()
         layout_style = user_rules.get("dashboard_layout", "modern_sections")
-        cal_view = user_rules.get("calendar_view", "listDay")
         content_focus = user_rules.get("primary_content_focus", "balanced")
         nav_style = user_rules.get("navigation_style", "sleek_buttons")
-        button_cols, button_square, icon_height = self._resolve_nav_grid_params(nav_style)
-        initial_cal = "dayGridMonth" if cal_view == "month" else ("listDay" if cal_view == "listDay" else cal_view)
 
         active_studios = self._get_active_studios(capability_map)
-        studio_buttons = [
-            {
-                "type": "button",
-                "name": st["name"],
-                "icon": st["icon"],
-                **({"icon_height": icon_height} if icon_height else {}),
-                "tap_action": {"action": "navigate", "navigation_path": f"/{COMMAND_CENTER_DASHBOARD_URL_PATH}/{st['path']}"},
-            }
-            for st in active_studios
-        ]
 
-        # Weather & Calendar Glance cards
+        # Weather & Calendar entities
         weather_eid = next(
             (e["entity_id"] for e in entities_list if str(e.get("entity_id", "")).startswith("weather.")),
             None,
@@ -1038,230 +1071,124 @@ class DashboardManager:
         if not calendar_eids and hasattr(self, "hass") and self.hass and hasattr(self.hass, "states"):
             calendar_eids = [s.entity_id for s in self.hass.states.async_all("calendar")][:3]
 
-        glance_cards = []
-        if weather_eid:
-            glance_cards.append({
-                "type": "weather-forecast",
-                "entity": weather_eid,
-                "show_current": True,
-                "show_forecast": True,
-                "forecast_type": "daily",
-            })
-        if calendar_eids:
-            glance_cards.append({
-                "type": "calendar",
-                "entities": calendar_eids,
-                "initial_view": initial_cal,
-            })
-
-        room_buttons = [
-            {
-                "type": "button",
-                "name": area["name"],
-                "icon": self._get_room_icon(area["name"], area["id"]),
-                **({"icon_height": icon_height} if icon_height else {}),
-                "tap_action": {"action": "navigate", "navigation_path": f"/command-center/area_{area['slug']}"},
-            }
-            for area in active_areas
-        ]
-
-        # Individual Sections
-        studios_sec: dict[str, Any] = {
-            "type": "grid",
-            **({"column_span": 2} if button_cols >= 3 else {}),
-            "cards": [
-                {
-                    "type": "heading",
-                    "heading": "Studios",
-                    "icon": "mdi:view-dashboard-outline",
-                    "heading_style": "title",
-                },
-                {
-                    "type": "grid",
-                    "columns": button_cols,
-                    "square": button_square,
-                    "cards": studio_buttons,
-                },
-            ],
-        }
-
-        glance_sec = {
-            "type": "grid",
-            "cards": [
-                {
-                    "type": "heading",
-                    "heading": "Schedule & Glance",
-                    "icon": "mdi:calendar-clock",
-                    "heading_style": "title",
-                },
-                *glance_cards,
-            ],
-        }
-
-        rooms_sec: dict[str, Any] = {
-            "type": "grid",
-            **({"column_span": 2} if button_cols >= 3 else {}),
-            "cards": [
-                {
-                    "type": "heading",
-                    "heading": "Rooms",
-                    "icon": "mdi:home-outline",
-                    "heading_style": "title",
-                },
-                {
-                    "type": "grid",
-                    "columns": button_cols,
-                    "square": button_square,
-                    "cards": room_buttons,
-                },
-            ],
-        }
-
-        # Order sections strictly according to primary_content_focus
-        # Contextual Presence-Based Room Cards (Active Rooms)
-        presence_enabled = user_rules.get("presence_room_cards", True)
-        active_room_cards = (
-            self._build_contextual_presence_room_cards(
-                active_areas, entities_by_area, valid_eids, dashboard_url_path=COMMAND_CENTER_DASHBOARD_URL_PATH
-            )
-            if presence_enabled
-            else []
-        )
-        active_rooms_sec = None
-        if active_room_cards:
-            active_rooms_sec = {
-                "type": "grid",
-                "cards": [
-                    {
-                        "type": "conditional",
-                        "conditions": [
-                            {
-                                "condition": "state",
-                                "entity": "binary_sensor.otis_active_occupancy",
-                                "state": "on",
-                            }
-                        ],
-                        "card": {
-                            "type": "heading",
-                            "heading": "Active Rooms",
-                            "icon": "mdi:motion-sensor",
-                            "heading_style": "title",
-                        },
-                    },
-                    *active_room_cards,
-                ],
-            }
-
-        people_sec, people_trad_card = self._build_people_and_pets_section(
+        # People & Pets entity IDs (works for both glance 'entities' and sections grid 'cards')
+        _people_sec, people_trad_card = self._build_people_and_pets_section(
             user_rules, entities_list, layout_style
         )
+        people_eids: list[str] = []
+        if isinstance(people_trad_card, dict):
+            if isinstance(people_trad_card.get("entities"), list):
+                people_eids = [str(e) for e in people_trad_card["entities"] if isinstance(e, str)]
+            elif isinstance(people_trad_card.get("cards"), list):
+                people_eids = [
+                    str(c["entity"])
+                    for c in people_trad_card["cards"]
+                    if isinstance(c, dict) and c.get("entity")
+                ]
 
-        # Order sections strictly respecting primary_content_focus
-        if content_focus == "glance_first":
-            # Schedule & Weather First -> People & Pets -> Active Rooms (if occupied) -> Studios -> Rooms
-            sections = [glance_sec]
-            if people_sec:
-                sections.append(people_sec)
-            if active_rooms_sec:
-                sections.append(active_rooms_sec)
-            sections.extend([studios_sec, rooms_sec])
-        elif content_focus == "studios_first":
-            # Studios First -> People & Pets -> Active Rooms -> Rooms -> Schedule & Weather
-            sections = [studios_sec]
-            if people_sec:
-                sections.append(people_sec)
-            if active_rooms_sec:
-                sections.append(active_rooms_sec)
-            sections.extend([rooms_sec, glance_sec])
-        else:  # "balanced"
-            # Studios Launchpad -> People & Pets -> Schedule & Weather -> Active Rooms -> Rooms
-            sections = [studios_sec]
-            if people_sec:
-                sections.append(people_sec)
-            sections.append(glance_sec)
-            if active_rooms_sec:
-                sections.append(active_rooms_sec)
-            sections.append(rooms_sec)
+        # House mode / guest mode helpers if present
+        all_entity_ids = {str(e.get("entity_id") or "") for e in entities_list}
+        if hasattr(self, "hass") and self.hass and hasattr(self.hass, "states"):
+            try:
+                for check_eid in ("input_select.house_mode", "input_boolean.guest_mode"):
+                    if self.hass.states.get(check_eid) is not None:
+                        all_entity_ids.add(check_eid)
+            except Exception:
+                pass
+        house_mode_eid = "input_select.house_mode" if "input_select.house_mode" in all_entity_ids else None
+        guest_mode_eid = "input_boolean.guest_mode" if "input_boolean.guest_mode" in all_entity_ids else None
 
-        # Traditional cards list (clean fallback and for tools expecting view.cards)
-        active_rooms_card = (
-            {
-                "type": "grid",
-                "title": "Active Rooms",
-                "columns": 1,
-                "square": False,
-                "cards": active_room_cards,
-            }
-            if active_room_cards
-            else None
-        )
+        # Structured room summaries for the unified Home Overview grid
+        presence_enabled = bool(user_rules.get("presence_room_cards", True))
+        room_summaries: list[dict[str, Any]] = []
+        for area in active_areas:
+            area_ents = [
+                e for e in area.get("entities", [])
+                if not e.get("disabled_by") and not e.get("hidden_by")
+                and (valid_eids is None or e.get("entity_id") in valid_eids)
+            ]
+            room_lights = [
+                e["entity_id"]
+                for e in area_ents
+                if e.get("domain") == "light"
+                and e.get("entity_category") not in ("config", "diagnostic")
+                and not any(k in e.get("entity_id", "").lower() for k in ("_led", "_ap_", "status_led", "indicator"))
+            ]
+            room_media = [e["entity_id"] for e in area_ents if e.get("domain") == "media_player"]
+            room_climates = [e["entity_id"] for e in area_ents if e.get("domain") == "climate"]
+            room_locks = [e["entity_id"] for e in area_ents if e.get("domain") == "lock"]
+            presence_eid = next(
+                (
+                    e["entity_id"]
+                    for e in area_ents
+                    if str(e.get("entity_id", "")).startswith("binary_sensor.otis_presence_")
+                ),
+                None,
+            ) or next(
+                (
+                    e["entity_id"]
+                    for e in area_ents
+                    if e.get("domain") == "binary_sensor"
+                    and str(e.get("device_class") or (e.get("attributes") or {}).get("device_class") or "").lower()
+                    in ("occupancy", "presence", "motion")
+                    and not any(tok in e.get("entity_id", "").lower() for tok in ("_vehicle", "_car_", "_package_", "_usps_", "_all_occupancy"))
+                ),
+                None,
+            )
+            temp_eid = next(
+                (
+                    e["entity_id"]
+                    for e in area_ents
+                    if e.get("domain") == "sensor"
+                    and str(e.get("device_class") or (e.get("attributes") or {}).get("device_class") or "").lower() == "temperature"
+                ),
+                None,
+            )
+            room_summaries.append({
+                "id": area["id"],
+                "name": area["name"],
+                "slug": area["slug"],
+                "icon": self._get_room_icon(area["name"], area["id"]),
+                "path": f"/{COMMAND_CENTER_DASHBOARD_URL_PATH}/area_{area['slug']}",
+                "presence_entity": presence_eid,
+                "temp_entity": temp_eid,
+                "lights": room_lights[:12],
+                "media_players": room_media[:4],
+                "climates": room_climates[:2],
+                "locks": room_locks[:4],
+            })
 
-        markdown_card = {
-            "type": "markdown",
-            "content": "# 🏠 Home Command Center\nSelect a studio or room below for full interactive control.",
+        home_card: dict[str, Any] = {
+            "type": "custom:otis-companion-card",
+            "mode": "home_overview",
+            "title": "🏠 Command Center",
+            "dashboard_url_path": COMMAND_CENTER_DASHBOARD_URL_PATH,
+            "content_focus": content_focus,
+            "nav_style": nav_style,
+            "home_data": {
+                "studios": [
+                    {"key": st["key"], "name": st["name"], "path": st["path"], "icon": st["icon"]}
+                    for st in active_studios
+                ],
+                "weather_entity": weather_eid,
+                "calendar_entities": calendar_eids,
+                "people": people_eids,
+                "house_mode_entity": house_mode_eid,
+                "guest_mode_entity": guest_mode_eid,
+                "presence_enabled": presence_enabled,
+                "rooms": room_summaries,
+            },
         }
-        studios_card = {
-            "type": "grid",
-            "title": "Studios",
-            "columns": button_cols,
-            "square": button_square,
-            "cards": studio_buttons,
-        }
-        glance_card = {
-            "type": "grid",
-            "title": "Glance & Schedule",
-            "columns": len(glance_cards),
-            "square": False,
-            "cards": glance_cards,
-        } if glance_cards else None
-        rooms_card = {
-            "type": "grid",
-            "title": "Rooms",
-            "columns": button_cols,
-            "square": button_square,
-            "cards": room_buttons,
-        } if room_buttons else None
-
-        home_cards = [markdown_card]
-        if content_focus == "glance_first":
-            if glance_card:
-                home_cards.append(glance_card)
-            if people_trad_card:
-                home_cards.append(people_trad_card)
-            if active_rooms_card:
-                home_cards.append(active_rooms_card)
-            home_cards.append(studios_card)
-            if rooms_card:
-                home_cards.append(rooms_card)
-        elif content_focus == "studios_first":
-            home_cards.append(studios_card)
-            if people_trad_card:
-                home_cards.append(people_trad_card)
-            if active_rooms_card:
-                home_cards.append(active_rooms_card)
-            if rooms_card:
-                home_cards.append(rooms_card)
-            if glance_card:
-                home_cards.append(glance_card)
-        else:  # "balanced"
-            home_cards.append(studios_card)
-            if people_trad_card:
-                home_cards.append(people_trad_card)
-            if glance_card:
-                home_cards.append(glance_card)
-            if active_rooms_card:
-                home_cards.append(active_rooms_card)
-            if rooms_card:
-                home_cards.append(rooms_card)
 
         home_view: dict[str, Any] = {
             "title": "Home",
             "path": "home",
             "icon": "mdi:home-variant-outline",
-            "theme": user_rules.get("theme") or "otis_generate_midnight_slate",
+            "type": "panel",
+            **({"theme": user_rules["theme"]} if user_rules.get("theme") else {}),
             "badges": [],
+            "cards": [home_card],
         }
-        self._apply_view_layout(home_view, home_cards, layout_style, sections=sections)
 
         views: list[dict[str, Any]] = [home_view]
         for st in active_studios:
@@ -1281,7 +1208,7 @@ class DashboardManager:
                 s_cards = self._build_energy_view_cards(
                     capability_map, dashboard_url_path=COMMAND_CENTER_DASHBOARD_URL_PATH, nav_style=nav_style
                 )
-                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style))
+                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style, is_panel=True))
             elif s_key == "media":
                 s_cards = self._build_media_view_cards(
                     capability_map,
@@ -1289,17 +1216,17 @@ class DashboardManager:
                     nav_style=nav_style,
                     installed_cards=installed_cards,
                 )
-                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style))
+                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style, is_panel=True))
             elif s_key == "security":
                 s_cards = self._build_security_view_cards(
                     capability_map, dashboard_url_path=COMMAND_CENTER_DASHBOARD_URL_PATH, nav_style=nav_style
                 )
-                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style))
+                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style, is_panel=True))
             elif s_key == "climate":
                 s_cards = self._build_climate_view_cards(
                     capability_map, dashboard_url_path=COMMAND_CENTER_DASHBOARD_URL_PATH, nav_style=nav_style, layout_style=layout_style
                 )
-                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style))
+                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style, is_panel=True))
 
         for area in active_areas:
             rview = self._build_room_subview(
@@ -1317,7 +1244,7 @@ class DashboardManager:
 
         return {
             "title": "Command Center",
-            "theme": user_rules.get("theme") or "otis_generate_midnight_slate",
+            **({"theme": user_rules["theme"]} if user_rules.get("theme") else {}),
             "views": views,
         }
 
@@ -1339,7 +1266,7 @@ class DashboardManager:
                 "icon": "mdi:robot-outline",
                 "type": "panel",
                 "panel": True,
-                "theme": user_rules.get("theme") or "otis_generate_midnight_slate",
+                **({"theme": user_rules["theme"]} if user_rules.get("theme") else {}),
                 "badges": [],
                 "cards": [
                     {
@@ -1372,7 +1299,7 @@ class DashboardManager:
                 s_cards = self._build_energy_view_cards(
                     capability_map, dashboard_url_path=OTIS_DASHBOARD_URL_PATH, nav_style=nav_style
                 )
-                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style))
+                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style, is_panel=True))
             elif s_key == "media":
                 s_cards = self._build_media_view_cards(
                     capability_map,
@@ -1380,17 +1307,17 @@ class DashboardManager:
                     nav_style=nav_style,
                     installed_cards=installed_cards,
                 )
-                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style))
+                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style, is_panel=True))
             elif s_key == "security":
                 s_cards = self._build_security_view_cards(
                     capability_map, dashboard_url_path=OTIS_DASHBOARD_URL_PATH, nav_style=nav_style
                 )
-                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style))
+                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style, is_panel=True))
             elif s_key == "climate":
                 s_cards = self._build_climate_view_cards(
                     capability_map, dashboard_url_path=OTIS_DASHBOARD_URL_PATH, nav_style=nav_style, layout_style=layout_style
                 )
-                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style))
+                views.append(self._build_studio_view(st["name"], st["path"], st["icon"], s_cards, layout_style=layout_style, is_panel=True))
 
         # 6. Dynamic Area / Room Subviews (/otis-ai/area_<slug>)
         areas_map = capability_map.get("areas", {}) if capability_map else {}
@@ -1437,10 +1364,7 @@ class DashboardManager:
             valid_eids = {
                 e["entity_id"]
                 for e in entities_list
-                if e.get("entity_id")
-                and not e.get("disabled_by")
-                and not e.get("hidden_by")
-                and (e.get("state") not in ("unknown", "unavailable", None, "") or e.get("recovered_orphaned_hide"))
+                if _is_valid_dashboard_entity(e, allow_recovered=True)
             }
             entities_by_id = {e["entity_id"]: e for e in entities_list}
             entities_by_area: dict[str, list[dict[str, Any]]] = {}
@@ -1476,7 +1400,7 @@ class DashboardManager:
 
         return {
             "title": OTIS_DASHBOARD_TITLE,
-            "theme": user_rules.get("theme") or "otis_generate_midnight_slate",
+            **({"theme": user_rules["theme"]} if user_rules.get("theme") else {}),
             "views": views,
         }
 
@@ -1581,37 +1505,86 @@ class DashboardManager:
 
             if existing_home_view and new_views:
                 if dash_id == COMMAND_CENTER_DASHBOARD_ID:
-                    # For Command Center home view:
-                    # Keep user's custom cards while always syncing the updated Studios, Glance & Schedule, and Rooms grids
-                    fresh_cards = new_views[0].get("cards", [])
-                    fresh_titles = {c.get("title") for c in fresh_cards}
-                    merged_home_cards = list(fresh_cards)
+                    fresh_home = new_views[0]
+                    fresh_cards = list(fresh_home.get("cards", []))
 
-                    # Preserve existing core sections if new_config is missing them (e.g. during offline startup)
-                    for ex_card in existing_home_view.get("cards", []):
-                        if not isinstance(ex_card, dict):
-                            continue
-                        c_title = ex_card.get("title")
-                        if c_title in ("Glance & Schedule", "Rooms") and c_title not in fresh_titles and not force_regenerate:
-                            merged_home_cards.append(ex_card)
-                        elif c_title not in ("Studios", "Glance & Schedule", "Rooms", "Active Rooms"):
-                            if not (ex_card.get("type") == "markdown" and "Home Command Center" in str(ex_card.get("content", ""))):
-                                if not (ex_card.get("type") == "grid" and any(b.get("name") == "Floor Plan" for b in ex_card.get("cards", []))):
-                                    merged_home_cards.append(ex_card)
+                    if fresh_home.get("type") == "panel":
+                        # Unified panel Home Overview: never let legacy sections/cards duplicate or strip type: panel
+                        managed_titles = {
+                            "Studios", "Glance & Schedule", "Schedule & Glance",
+                            "Rooms", "Active Rooms", "People & Pets", "🏠 Command Center",
+                        }
+                        preserved_custom: list[dict[str, Any]] = []
+                        seen_custom: set[str] = set()
 
-                    merged_home = dict(existing_home_view)
-                    if "theme" in new_views[0] and ("theme" not in merged_home or force_regenerate):
-                        merged_home["theme"] = new_views[0]["theme"]
-                    if new_views[0].get("type") == "sections" and "sections" in new_views[0]:
-                        merged_home["type"] = "sections"
-                        merged_home["max_columns"] = new_views[0].get("max_columns", 3)
-                        merged_home["sections"] = list(new_views[0]["sections"])
-                    else:
-                        merged_home.pop("type", None)
+                        def _collect_user_cards(card_list: list[Any]) -> None:
+                            for ex_card in card_list:
+                                if not isinstance(ex_card, dict):
+                                    continue
+                                ct = str(ex_card.get("type") or "")
+                                if ct == "vertical-stack" and isinstance(ex_card.get("cards"), list):
+                                    _collect_user_cards(ex_card["cards"])
+                                    continue
+                                if ct == "custom:otis-companion-card" and ex_card.get("mode") == "home_overview":
+                                    continue
+                                if ex_card.get("title") in managed_titles:
+                                    continue
+                                if ct == "markdown" and "Home Command Center" in str(ex_card.get("content", "")):
+                                    continue
+                                if ct == "grid" and any(
+                                    isinstance(b, dict) and b.get("name") == "Floor Plan"
+                                    for b in (ex_card.get("cards") or [])
+                                ):
+                                    continue
+                                sig = f"{ct}::{ex_card.get('title') or ''}::{ex_card.get('entity') or ''}"
+                                if sig not in seen_custom:
+                                    seen_custom.add(sig)
+                                    preserved_custom.append(ex_card)
+
+                        if not force_regenerate:
+                            _collect_user_cards(existing_home_view.get("cards", []))
+
+                        merged_home = copy.deepcopy(fresh_home)
+                        if "theme" not in merged_home and "theme" in existing_home_view and not force_regenerate:
+                            merged_home["theme"] = existing_home_view["theme"]
+                        merged_home["type"] = "panel"
+                        merged_home["panel"] = True
                         merged_home.pop("sections", None)
                         merged_home.pop("max_columns", None)
-                    merged_home["cards"] = merged_home_cards
-                    new_views[0] = merged_home
+                        if preserved_custom:
+                            merged_home["cards"] = [{"type": "vertical-stack", "cards": [*fresh_cards, *preserved_custom]}]
+                        else:
+                            merged_home["cards"] = fresh_cards
+                        new_views[0] = merged_home
+                    else:
+                        fresh_titles = {c.get("title") for c in fresh_cards}
+                        merged_home_cards = list(fresh_cards)
+
+                        # Preserve existing core sections if new_config is missing them (e.g. during offline startup)
+                        for ex_card in existing_home_view.get("cards", []):
+                            if not isinstance(ex_card, dict):
+                                continue
+                            c_title = ex_card.get("title")
+                            if c_title in ("Glance & Schedule", "Rooms") and c_title not in fresh_titles and not force_regenerate:
+                                merged_home_cards.append(ex_card)
+                            elif c_title not in ("Studios", "Glance & Schedule", "Rooms", "Active Rooms", "People & Pets"):
+                                if not (ex_card.get("type") == "markdown" and "Home Command Center" in str(ex_card.get("content", ""))):
+                                    if not (ex_card.get("type") == "grid" and any(b.get("name") == "Floor Plan" for b in ex_card.get("cards", []))):
+                                        merged_home_cards.append(ex_card)
+
+                        merged_home = dict(existing_home_view)
+                        if "theme" in fresh_home and ("theme" not in merged_home or force_regenerate):
+                            merged_home["theme"] = fresh_home["theme"]
+                        if fresh_home.get("type") == "sections" and "sections" in fresh_home:
+                            merged_home["type"] = "sections"
+                            merged_home["max_columns"] = fresh_home.get("max_columns", 3)
+                            merged_home["sections"] = list(fresh_home["sections"])
+                        else:
+                            merged_home.pop("type", None)
+                            merged_home.pop("sections", None)
+                            merged_home.pop("max_columns", None)
+                        merged_home["cards"] = merged_home_cards
+                        new_views[0] = merged_home
                 else:
                     # For Admin dashboard: preserve user's customized Otis AI Companion card settings in view 0
                     new_views[0] = existing_home_view
@@ -1645,7 +1618,10 @@ class DashboardManager:
                                 continue
                             if ct in ("grid", "vertical-stack", "horizontal-stack") and isinstance(c.get("cards"), list):
                                 _collect_existing(c["cards"])
-                            if ct.startswith("custom:") or ct in ("media-control", "thermostat", "alarm-panel"):
+                            if (
+                                (ct.startswith("custom:") and ct != "custom:otis-companion-card")
+                                or ct in ("media-control", "thermostat", "alarm-panel")
+                            ):
                                 ent = str(c.get("entity", ""))
                                 key = f"{ct}::{ent}"
                                 prev = ex_custom_by_type_ent.get(key)
@@ -1668,7 +1644,9 @@ class DashboardManager:
                                 continue
                             ct = str(c.get("type", ""))
                             ent = str(c.get("entity", ""))
-                            if f"{ct}::{ent}" in ex_custom_by_type_ent:
+                            if ct == "custom:otis-companion-card":
+                                out.append(c)
+                            elif f"{ct}::{ent}" in ex_custom_by_type_ent:
                                 out.append(copy.deepcopy(ex_custom_by_type_ent[f"{ct}::{ent}"]))
                             elif ct.startswith("custom:") and not ent and ct in ex_custom_by_type:
                                 out.append(copy.deepcopy(ex_custom_by_type[ct]))
@@ -1700,6 +1678,13 @@ class DashboardManager:
                         return False
                     return c.get("type") == "markdown" and "Room controls and live telemetry" in str(c.get("content", ""))
 
+                fresh_cards = [c for c in fresh_v.get("cards", []) if not _is_obsolete(c)]
+                fresh_otis_by_key: dict[str, dict[str, Any]] = {
+                    _c_key(fc): fc
+                    for fc in fresh_cards
+                    if isinstance(fc, dict) and fc.get("type") == "custom:otis-companion-card"
+                }
+
                 ex_cards: list[Any] = []
                 seen_otis_cards: set[str] = set()
                 for c in ex_v.get("cards", []):
@@ -1710,8 +1695,15 @@ class DashboardManager:
                         if ok in seen_otis_cards:
                             continue
                         seen_otis_cards.add(ok)
+                        fresh_match = fresh_otis_by_key.get(ok)
+                        if fresh_match is not None:
+                            updated_c = dict(c)
+                            for payload_key in ("room_data", "studio_data", "home_data", "badges"):
+                                if payload_key in fresh_match:
+                                    updated_c[payload_key] = copy.deepcopy(fresh_match[payload_key])
+                            ex_cards.append(updated_c)
+                            continue
                     ex_cards.append(c)
-                fresh_cards = [c for c in fresh_v.get("cards", []) if not _is_obsolete(c)]
                 if not ex_cards:
                     merged_v["cards"] = fresh_cards
                     if merged_v.get("type") == "sections":
@@ -2312,10 +2304,7 @@ class DashboardManager:
         valid_eids = {
             e["entity_id"]
             for e in entities_list
-            if e.get("entity_id")
-            and not e.get("disabled_by")
-            and not e.get("hidden_by")
-            and (e.get("state") not in ("unknown", "unavailable", None, "") or e.get("recovered_orphaned_hide"))
+            if _is_valid_dashboard_entity(e, allow_recovered=True)
         }
         entities_by_area: dict[str, list[dict[str, Any]]] = {}
         for e in entities_list:
@@ -2590,7 +2579,7 @@ class DashboardManager:
         dashboard_url_path: str = COMMAND_CENTER_DASHBOARD_URL_PATH,
         capability_map: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        """Build a categorized Room Subview for an area containing active entities."""
+        """Build a full-width ``type: panel`` unified Room Subview for an area."""
         active_entities = [
             e
             for e in room_entities
@@ -2604,502 +2593,39 @@ class DashboardManager:
         area_name = area_info.get("name") or area_id.replace("_", " ").title()
         slug = self._slugify(area_id)
 
-        user_rules = self._get_user_rules() if (layout_style is None or nav_style is None) else {}
-        if layout_style is None:
-            layout_style = user_rules.get("dashboard_layout", "modern_sections")
+        user_rules = self._get_user_rules()
         if nav_style is None:
             nav_style = user_rules.get("navigation_style", "sleek_buttons")
 
-        nav_grid_card = self._build_studio_navigation_card(
-            dashboard_url_path=dashboard_url_path,
-            nav_style=nav_style,
-            capability_map=capability_map,
+        device_meta = self._resolve_device_meta(
+            {str(e["device_id"]) for e in active_entities if e.get("device_id")}
         )
-
-        room_cards: list[dict[str, Any]] = [
-            nav_grid_card,
-            {
-                "type": "custom:otis-companion-card",
-                "mode": "room_view",
-                "area_id": area_id,
-                "title": f"📍 {area_name}",
-            },
-        ]
-
-        # 1. Lighting & Semantic Switch Classification
-        CAMERA_CONFIG_KEYWORDS = (
-            "detect", "recordings", "snapshots", "audio_detection", "infrared",
-            "siren", "email_on_event", "ftp_upload", "push_notification", "review_alert",
-            "auto_track", "night_vision", "record_audio", "ptz", "hdr", "doorbell_ring",
-            "pir_", "smart_detection", "recording", "snapshot",
-        )
-        AMBIGUOUS_CAM_KEYWORDS = ("motion", "record", "push", "email", "ftp", "review")
-        NETWORK_INFRA_KEYWORDS = (
-            "snmp", "switch-", "switch_", "port_", "poe_", "nat_", "filter_rule",
-            "service_", "firewall", "router", "gateway", "vlan", "poe", "ethernet",
-            "managed_switch", "interface_", "nat_outbound", "filter_rules", "_igc",
-            "_lo0", "_tun_", "_gi1_", "_vl", "amazon_kids", "customized_cleaning",
-            "auto_dust_collecting", "cleaning_sequence", "super_sleep_pause_mode",
-            "no_command_mode", "fan_sleep_mode", "auto_off_enabled", "auto_update_enabled",
-        )
-        POOL_HVAC_KEYWORDS = (
-            "pool", "_spa", "spa_", " spa", "spa ", "pump", "heater", "thermostat",
-            "chlorinator", "bubbler", "waterfall", "blower", "cleaner", "filter_cycle",
-            "heat_mode", "standby_mode", "hold_mode", "spa_temp", "pool_temp",
-            "temperature_range", "spaclient",
-        )
-        LED_KEYWORDS = ("_led", "_ap_", "indicator", "keypad_light", "status_led")
-        FAN_SWITCH_KEYWORDS = ("_fan", "fan_", " fan", "fan ", "exhaust", "vent", "ventilat", "blower_fan")
-        LIGHT_SWITCH_KEYWORDS = (
-            "_light", "light_", " light", "light ", "lamp", "flood", "sconce",
-            "chandelier", "lantern", "vanity", "pendant", "recessed", "can_light",
-            "porch", "deck_kitchen", "crawl_space", "pathway", "exterior_light",
-        )
-        WALL_SWITCH_MODELS = ("KS200", "KS205", "HS200", "HS210", "HS220", "KS220", "KS230")
-        OUTLET_APPLIANCE_KEYWORDS = (
-            "outlet", "plug", "receptacle", "socket", "power_strip", "coffee",
-            "melter", "tree", "fireplace", "processor_power", "amp_power", "cubed_ice",
-            "fridge", "appliance", "charger",
-        )
-
-        lights: list[str] = []
-        for e in active_entities:
-            if e.get("domain") != "light":
-                continue
-            if e.get("entity_category") in ("config", "diagnostic"):
-                continue
-            eid = e.get("entity_id", "").lower()
-            name = str(e.get("name") or "").lower()
-            if (
-                any(k in eid for k in ("_led", "_ap_", "status_led", "indicator", "keypad_light", "button_light"))
-                or eid.startswith("light.ap_")
-                or any(k in name for k in ("led", "indicator"))
-            ):
-                if (
-                    eid.startswith("light.ap_")
-                    or any(x in eid for x in ("_ap_", "poolio", "indicator", "status_led", "keypad"))
-                    or any(x in name for x in ("ap ", "poolio", "indicator"))
-                ):
-                    continue
-            if "fan speed" in name or (name == "fan" and "light" not in name):
-                continue
-            lights.append(e["entity_id"])
-
-        switches: list[str] = []
-        pool_switches: list[str] = []
-        fan_switches: list[str] = []
-        for e in active_entities:
-            if e.get("domain") != "switch":
-                continue
-            if e.get("entity_category") in ("config", "diagnostic"):
-                continue
-            eid = e.get("entity_id", "").lower()
-            name = str(e.get("name") or "").lower()
-            dev_model = str(e.get("device_model") or "").upper()
-            combined = f"{eid} {name}"
-
-            # Check for pool/spa switches (exclude 'space' so crawl_space/workspace never match '_spa')
-            combined_pool_check = combined.replace("crawl_space", "").replace("workspace", "").replace("space", "")
-            if any(k in combined_pool_check for k in POOL_HVAC_KEYWORDS) and not any(k in combined for k in NETWORK_INFRA_KEYWORDS):
-                pool_switches.append(e["entity_id"])
-                continue
-
-            cam_platforms = ("reolink", "frigate", "unifiprotect", "amcrest", "hikvision", "dahua", "ring", "blink", "arlo", "eufy_security", "wyze", "onvif")
-            is_camera_dev = str(e.get("platform") or "").lower() in cam_platforms or any(
-                c in combined for c in ("camera", "doorbell", "nvr", "ptz", "rtsp")
-            )
-            if any(k in combined for k in CAMERA_CONFIG_KEYWORDS) or (
-                is_camera_dev and any(k in combined for k in AMBIGUOUS_CAM_KEYWORDS)
-            ):
-                continue
-            if any(k in combined for k in NETWORK_INFRA_KEYWORDS):
-                continue
-            if eid.startswith("switch.ap_") or any(k in combined for k in LED_KEYWORDS):
-                continue
-
-            # Semantically classify fan/exhaust/ventilation switches
-            if any(k in combined for k in FAN_SWITCH_KEYWORDS):
-                fan_switches.append(e["entity_id"])
-                continue
-
-            # Semantically classify lighting switches (_light, lamp, flood, sconce, or wall switch model not marked as outlet)
-            is_light_switch = any(k in combined for k in LIGHT_SWITCH_KEYWORDS) or (
-                any(dev_model.startswith(m) for m in WALL_SWITCH_MODELS)
-                and not any(k in combined for k in OUTLET_APPLIANCE_KEYWORDS)
-            )
-            if is_light_switch and not any(k in combined for k in ("outlet", "plug", "receptacle")):
-                if e["entity_id"] not in lights:
-                    lights.append(e["entity_id"])
-                continue
-
-            switches.append(e["entity_id"])
-
-        if lights:
-            light_cards: list[dict[str, Any]] = []
-            for eid in lights:
-                if eid.startswith("light."):
-                    light_cards.append({
-                        "type": "tile",
-                        "entity": eid,
-                        "features": [{"type": "light-brightness"}],
-                    })
-                else:
-                    light_cards.append({
-                        "type": "tile",
-                        "entity": eid,
-                    })
-            room_cards.append({
-                "type": "grid",
-                "title": "Lighting",
-                "columns": min(2, len(light_cards)),
-                "square": False,
-                "cards": light_cards,
-            })
-
-        # 2. Power & Outlets
-        if switches:
-            room_cards.append({
-                "type": "grid",
-                "title": "Power & Outlets",
-                "columns": min(2, len(switches[:24])),
-                "square": False,
-                "cards": [{"type": "tile", "entity": eid} for eid in switches[:24]],
-            })
-
-        if pool_switches:
-            room_cards.append({
-                "type": "grid",
-                "title": "Pool & Spa Controls",
-                "columns": min(2, len(pool_switches[:16])),
-                "square": False,
-                "cards": [{"type": "tile", "entity": eid} for eid in pool_switches[:16]],
-            })
-
-        # 3. Media & Audio (Prominent primary media-control card + compact secondary audio zones)
-        media_players = [e["entity_id"] for e in active_entities if e.get("domain") == "media_player"]
-        if media_players:
-            primary_player = None
-            for eid in media_players:
-                ent = next((x for x in active_entities if x["entity_id"] == eid), None)
-                if ent and ent.get("state") in ("playing", "paused"):
-                    primary_player = eid
-                    break
-            if not primary_player:
-                for eid in media_players:
-                    if any(k in eid.lower() for k in ("tv", "display", "projector", "receiver", "avr", "amplifier", "soundbar", "theater", "cinema")):
-                        primary_player = eid
-                        break
-            if not primary_player and media_players:
-                primary_player = media_players[0]
-
-            secondary_players = [m for m in media_players if m != primary_player][:8]
-
-            # Primary prominent player card
-            room_cards.append({
-                "type": "media-control",
-                "entity": primary_player,
-                "title": "Media & Audio",
-            })
-
-            # Secondary audio zones
-            if secondary_players:
-                room_cards.append({
-                    "type": "grid",
-                    "title": "Other Audio Zones",
-                    "columns": min(2, len(secondary_players)),
-                    "square": False,
-                    "cards": [
-                        {
-                            "type": "tile",
-                            "entity": eid,
-                        }
-                        for eid in secondary_players
-                    ],
-                })
-
-        # 4. Climate & Comfort
-        climates = [e["entity_id"] for e in active_entities if e.get("domain") == "climate"]
-        fans = [e["entity_id"] for e in active_entities if e.get("domain") in ("fan", "humidifier")]
-        for f_sw in fan_switches:
-            if f_sw not in fans:
-                fans.append(f_sw)
-        climate_sensors = [
-            e["entity_id"]
-            for e in active_entities
-            if e.get("domain") in ("sensor", "binary_sensor")
-            and (
-                str((e.get("attributes") or {}).get("device_class", "")).lower()
-                in ("temperature", "humidity", "carbon_monoxide", "carbon_dioxide", "pm25", "aqi", "moisture")
-                or any(
-                    k in e.get("entity_id", "").lower()
-                    for k in ("temp", "humidity", "climate", "air_quality", "co2", "aqi")
-                )
-            )
-        ]
-        if climates:
-            c_cards: list[dict[str, Any]] = []
-            is_sections = self._is_sections_layout(layout_style)
-            for c_eid in climates:
-                if is_sections:
-                    c_cards.append({
-                        "type": "tile",
-                        "entity": c_eid,
-                        "features": [
-                            {"type": "target-temperature"},
-                            {"type": "climate-hvac-modes"},
-                        ],
-                    })
-                else:
-                    c_cards.append({
-                        "type": "thermostat",
-                        "entity": c_eid,
-                        "features": [{"type": "climate-hvac-modes"}],
-                    })
-            if is_sections:
-                room_cards.append({
-                    "type": "grid",
-                    "title": "Climate & Thermostats",
-                    "columns": min(2, len(c_cards)),
-                    "square": False,
-                    "cards": c_cards,
-                })
-            else:
-                room_cards.extend(c_cards)
-        if fans:
-            room_cards.append({
-                "type": "grid",
-                "title": "Fans & Air Comfort",
-                "columns": min(2, len(fans)),
-                "square": False,
-                "cards": [{"type": "tile", "entity": eid} for eid in fans],
-            })
-        if climate_sensors:
-            room_cards.append({
-                "type": "entities",
-                "title": "Environmental Telemetry",
-                "state_color": True,
-                "entities": climate_sensors[:12],
-            })
-
-        # 5. Access & Covers
-        locks = [e["entity_id"] for e in active_entities if e.get("domain") == "lock"]
-        covers = [e["entity_id"] for e in active_entities if e.get("domain") == "cover"]
-        if locks or covers:
-            access_tiles: list[dict[str, Any]] = []
-            for l_eid in locks:
-                access_tiles.append({
-                    "type": "tile",
-                    "entity": l_eid,
-                    "features": [{"type": "lock-commands"}],
-                })
-            for cov_eid in covers:
-                access_tiles.append({
-                    "type": "tile",
-                    "entity": cov_eid,
-                    "features": [{"type": "cover-open-close"}],
-                })
-            room_cards.append({
-                "type": "grid",
-                "title": "Access & Covers",
-                "columns": min(2, len(access_tiles)),
-                "square": False,
-                "cards": access_tiles,
-            })
-
-        # 5b. Appliances, Valves, Remotes & Room Controls
-        appliance_domains = ("vacuum", "lawn_mower", "water_heater", "valve", "siren", "remote")
-        appliances = [
-            e["entity_id"]
-            for e in active_entities
-            if e.get("domain") in appliance_domains
-            and e.get("entity_category") not in ("config", "diagnostic")
-        ]
-        if appliances:
-            app_tiles: list[dict[str, Any]] = []
-            for a_eid in appliances[:16]:
-                tile: dict[str, Any] = {"type": "tile", "entity": a_eid}
-                if a_eid.startswith("vacuum."):
-                    tile["features"] = [{"type": "vacuum-commands", "commands": ["start_pause", "return_home"]}]
-                elif a_eid.startswith("lawn_mower."):
-                    tile["features"] = [{"type": "lawn-mower-commands", "commands": ["start_pause", "dock"]}]
-                elif a_eid.startswith("valve."):
-                    tile["features"] = [{"type": "valve-open-close"}]
-                app_tiles.append(tile)
-            room_cards.append({
-                "type": "grid",
-                "title": "Appliances & Controls",
-                "columns": min(2, len(app_tiles)),
-                "square": False,
-                "cards": app_tiles,
-            })
-
-        preset_controls = [
-            e["entity_id"]
-            for e in active_entities
-            if e.get("domain") in ("scene", "script", "input_boolean")
-            and e.get("entity_category") not in ("config", "diagnostic")
-            and not any(k in e.get("entity_id", "").lower() for k in NETWORK_INFRA_KEYWORDS)
-        ]
-        if preset_controls:
-            room_cards.append({
-                "type": "grid",
-                "title": "Scenes & Room Presets",
-                "columns": min(2, len(preset_controls[:12])),
-                "square": False,
-                "cards": [{"type": "tile", "entity": eid} for eid in preset_controls[:12]],
-            })
-
-        # 5c. Dynamic Catch-All for any other HA controllable domains (via hass.services.async_services)
-        handled_domains = {
-            "light", "switch", "media_player", "climate", "fan", "humidifier",
-            "lock", "cover", "camera", "sensor", "binary_sensor",
-            *appliance_domains, "scene", "script", "input_boolean",
-        }
-        dynamic_domains = self._get_controllable_domains() - handled_domains
-        extra_controls = [
-            e["entity_id"]
-            for e in active_entities
-            if e.get("domain") in dynamic_domains
-            and e.get("entity_category") not in ("config", "diagnostic")
-            and not any(k in e.get("entity_id", "").lower() for k in NETWORK_INFRA_KEYWORDS)
-            and not any(k in e.get("entity_id", "").lower() for k in LED_KEYWORDS)
-        ]
-        if extra_controls:
-            room_cards.append({
-                "type": "grid",
-                "title": "Additional Controls",
-                "columns": min(2, len(extra_controls[:12])),
-                "square": False,
-                "cards": [{"type": "tile", "entity": eid} for eid in extra_controls[:12]],
-            })
-
-        # 6. Cameras (Filter out vacuum cleaning maps and deduplicate multi-stream RTSP cameras)
-        VACUUM_MAP_KEYWORDS = ("map", "saved_map", "current_map", "cleaning_map", "vacuum", "floorplan")
-        raw_cameras = [e for e in active_entities if e.get("domain") == "camera"]
-        camera_groups: dict[str, list[dict[str, Any]]] = {}
-
-        for c in raw_cameras:
-            eid = c.get("entity_id", "").lower()
-            name = str(c.get("name") or "").lower()
-            combined = f"{eid} {name}"
-            # Skip vacuum navigation map cameras generically
-            if any(k in combined for k in VACUUM_MAP_KEYWORDS):
-                continue
-            if c.get("device_class") == "map":
-                continue
-
-            # Group streams belonging to the same physical camera
-            group_key = get_canonical_camera_key(eid)
-            camera_groups.setdefault(group_key, []).append(c)
-
-        # Expand camera groups across all system cameras sharing the same canonical key
-        # so that if only a secondary/still camera (e.g. Frigate) was assigned to this area,
-        # the preferred live stream (e.g. Reolink fluent substream) is selected.
-        if camera_groups and hasattr(self, "hass") and self.hass and hasattr(self.hass, "states"):
+        all_camera_states: list[Any] | None = None
+        if hasattr(self, "hass") and self.hass and hasattr(self.hass, "states"):
             try:
-                all_cam_states = self.hass.states.async_all("camera")
-                for st in all_cam_states:
-                    cam_eid = st.entity_id
-                    cam_eid_lower = cam_eid.lower()
-                    if any(k in cam_eid_lower for k in VACUUM_MAP_KEYWORDS):
-                        continue
-                    ckey = get_canonical_camera_key(cam_eid_lower)
-                    if ckey in camera_groups:
-                        if not any(c.get("entity_id", "").lower() == cam_eid_lower for c in camera_groups[ckey]):
-                            camera_groups[ckey].append({
-                                "entity_id": cam_eid,
-                                "name": st.attributes.get("friendly_name", "") if st.attributes else "",
-                                "domain": "camera",
-                            })
+                all_camera_states = list(self.hass.states.async_all("camera"))
             except Exception:
-                pass
-
-        deduped_cameras: list[str] = []
-        strategy = self.get_camera_stream_strategy()
-        for _gkey, cams in camera_groups.items():
-            cams.sort(key=lambda x: stream_priority(
-                x.get("entity_id", ""),
-                str(x.get("name") or ""),
-                strategy=strategy,
-                platform=x.get("platform"),
-            ))
-            deduped_cameras.append(cams[0]["entity_id"])
-
-        if deduped_cameras:
-            room_cards.append({
-                "type": "grid",
-                "title": "Cameras",
-                "columns": min(2, len(deduped_cameras[:6])),
-                "square": False,
-                "cards": [
-                    {
-                        "type": "picture-entity",
-                        "entity": c_eid,
-                        "camera_view": "auto",
-                        "layout_options": {
-                            "grid_columns": 2,
-                            "grid_rows": "auto",
-                        },
-                    }
-                    for c_eid in deduped_cameras[:6]
-                ],
-            })
-
-        # 7. Occupancy & Sensors (Filter out AI object counts, AP connectivity drops, and UPS timer noise)
-        EXCLUDE_SENSOR_KEYWORDS = (
-            "_count", "person_count", "dog_count", "all_count", "vehicle_count",
-            "active_count", "object_count", "sound_level", "noise_level",
-            "disconnected", "connection_status", "ping", "latency", "packet",
-            "uptime", "shutdown_delay", "reboot_timer", "battery_runtime",
-            "ap-", "load_reboot", "ups_shutdown",
-        )
-        sec_sensors: list[str] = []
-        for e in active_entities:
-            if e["entity_id"] in climate_sensors:
-                continue
-            if e.get("entity_category") in ("config", "diagnostic"):
-                continue
-            if e.get("domain") not in ("binary_sensor", "sensor"):
-                continue
-            eid = e.get("entity_id", "").lower()
-            name = str(e.get("name") or "").lower()
-            combined = f"{eid} {name}"
-
-            if any(k in combined for k in EXCLUDE_SENSOR_KEYWORDS):
-                continue
-
-            dev_cls = str(e.get("device_class") or (e.get("attributes") or {}).get("device_class") or "").lower()
-            is_occupancy_or_perimeter = (
-                e.get("domain") == "binary_sensor"
-                and (
-                    dev_cls in ("motion", "occupancy", "presence", "door", "window", "opening", "garage_door", "lock", "vibration", "tamper", "smoke", "gas", "moisture")
-                    or any(k in combined for k in ("motion", "occupancy", "presence", "door", "window", "opening", "contact", "vibration", "front_door"))
-                )
-            )
-            if is_occupancy_or_perimeter:
-                sec_sensors.append(e["entity_id"])
-            elif e.get("domain") == "binary_sensor" and not dev_cls:
-                if not any(k in combined for k in ("status", "update", "state")):
-                    sec_sensors.append(e["entity_id"])
-
-        if sec_sensors:
-            room_cards.append({
-                "type": "entities",
-                "title": "Occupancy & Sensors",
-                "state_color": True,
-                "entities": sec_sensors[:12],
-            })
+                all_camera_states = None
 
         room_icon = self._get_room_icon(area_name, area_id)
-        room_view: dict[str, Any] = {
-            "title": area_name,
-            "path": f"area_{slug}",
-            "icon": room_icon,
-            "subview": True,
-            "theme": user_rules.get("theme") or "otis_generate_midnight_slate",
-            "badges": [],
-        }
-        return self._apply_view_layout(room_view, room_cards, layout_style)
+        explicit_theme = str(user_rules.get("theme") or "").strip()
+
+        return build_unified_room_view(
+            area_id=area_id,
+            area_name=area_name,
+            slug=slug,
+            icon=room_icon,
+            active_entities=active_entities,
+            device_meta=device_meta,
+            path=f"area_{slug}",
+            subview=True,
+            dashboard_url_path=dashboard_url_path,
+            nav_style=str(nav_style or "sleek_buttons"),
+            explicit_theme=explicit_theme,
+            controllable_domains=self._get_controllable_domains(),
+            camera_strategy=self.get_camera_stream_strategy(),
+            all_camera_states=all_camera_states,
+        )
 
     def _build_media_view_cards(
         self,
@@ -3108,157 +2634,49 @@ class DashboardManager:
         nav_style: str | None = None,
         installed_cards: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Build cards for Media Studio subview or standalone dashboard."""
+        """Build full-width unified Media Studio custom canvas card."""
+        _ = (capability_map, installed_cards)
         if nav_style is None:
             nav_style = self._get_user_rules().get("navigation_style", "sleek_buttons")
-        nav_card = self._build_studio_navigation_card(
-            dashboard_url_path=dashboard_url_path, nav_style=nav_style, capability_map=capability_map
-        )
         follow_switch_eid = resolve_otis_entity_id(getattr(self, "hass", None), "switch", "audio_follow")
         spatial_sensor_eid = resolve_otis_entity_id(getattr(self, "hass", None), "sensor", "spatial_migration")
-
-        if not capability_map:
-            return [
-                nav_card,
-                {
-                    "type": "markdown",
-                    "content": (
-                        "## 🎵 Whole-Home Media & Matrix Audio\n"
-                        "Control upstream streaming bridges, route audio across Matrix Amp room zones, and manage Theater displays."
-                    ),
-                },
-                {
-                    "type": "entities",
-                    "title": "Autonomous Spatial Audio Follow-Me",
-                    "show_header_toggle": False,
-                    "entities": [
-                        {
-                            "entity": follow_switch_eid,
-                            "name": "Room-to-Room Audio Follow-Me",
-                            "icon": "mdi:cast-connected",
-                        },
-                        {
-                            "entity": spatial_sensor_eid,
-                            "name": "Current Audio Follow State",
-                            "icon": "mdi:transit-connection-variant",
-                        },
-                    ],
-                },
-            ]
-
-        entities = capability_map.get("entities", [])
-        media_topo = capability_map.get("media_topology", {})
-        valid_eids = {
-            e["entity_id"]
-            for e in entities
-            if e.get("entity_id")
-            and not e.get("disabled_by")
-            and not e.get("hidden_by")
-            and e.get("state") not in ("unknown", "unavailable", None, "")
-        }
-
-        def _filter_valid(eid_list: list[str]) -> list[str]:
-            if not valid_eids:
-                return eid_list
-            return [eid for eid in eid_list if eid in valid_eids]
-
-        matrix_zones = _filter_valid([z["entity_id"] if isinstance(z, dict) else str(z) for z in media_topo.get("matrix_zones", [])])
-        streamers = _filter_valid([s["entity_id"] if isinstance(s, dict) else str(s) for s in media_topo.get("input_streamers", [])])
-        tvs = _filter_valid([
-            t["entity_id"] if isinstance(t, dict) else str(t)
-            for t in media_topo.get("tv_cinema_zones", [])
-            if not any(z in (t.get("entity_id", "") if isinstance(t, dict) else str(t)).lower() for z in ("_zone_3", "_zone_4", "_zone3", "_zone4"))
-        ])
-        helpers = _filter_valid([
-            e["entity_id"]
-            for e in entities
-            if e.get("entity_id", "").startswith("input_select.media_")
-            or e.get("entity_id", "").endswith("_speakers")
-        ])
-
-        # Fallback: if no matrix amp or streamers detected, include all discovered media players
-        all_mps = _filter_valid([e["entity_id"] for e in entities if e.get("domain") == "media_player"])
-        if not matrix_zones and all_mps:
-            matrix_zones = [m for m in all_mps if m not in tvs and m not in streamers]
-
-        # Auto-detect available custom Lovelace cards
-        detected_cards = installed_cards if installed_cards is not None else self._cached_installed_cards
-        has_mmp = "custom:mini-media-player" in detected_cards
-        has_remote = "custom:universal-remote-card" in detected_cards
-
-        cards: list[dict[str, Any]] = [
-            nav_card,
+        return [
             {
-                "type": "markdown",
-                "content": (
-                    "## 🎵 Whole-Home Media & Matrix Audio\n"
-                    "Control upstream input bridges, route audio across room speaker zones, and manage Theater displays."
-                ),
-            },
-            {
-                "type": "entities",
-                "title": "Autonomous Spatial Audio Follow-Me",
-                "show_header_toggle": False,
-                "entities": [
-                    {
-                        "entity": follow_switch_eid,
-                        "name": "Room-to-Room Audio Follow-Me",
-                        "icon": "mdi:cast-connected",
-                    },
-                    {
-                        "entity": spatial_sensor_eid,
-                        "name": "Current Audio Follow State",
-                        "icon": "mdi:transit-connection-variant",
-                    },
-                ],
-            },
+                "type": "custom:otis-companion-card",
+                "mode": "media_studio",
+                "title": "🎵 Media Studio & Source-to-Zone Router",
+                "show_back": True,
+                "show_studio_nav": True,
+                "dashboard_url_path": dashboard_url_path,
+                "nav_style": nav_style,
+                "studio_data": {
+                    "audio_follow_switch": follow_switch_eid,
+                    "spatial_migration_sensor": spatial_sensor_eid,
+                },
+            }
         ]
 
-        # 1. Otis Media Studio & Source-to-Zone Matrix Controller (Primary all-in-one matrix, streaming player & zone routing interface)
-        cards.append({
-            "type": "custom:otis-companion-card",
-            "mode": "media_studio",
-            "title": "Media Studio & Source-to-Zone Router",
-        })
+    def _build_studio_appliances(
+        self,
+        candidate_entities: list[dict[str, Any]],
+        *,
+        allow_infra: bool = False,
+    ) -> tuple[list[dict[str, Any]], set[str]]:
+        """Group multi-entity studio devices into unified composite appliance cards."""
+        if not candidate_entities:
+            return [], set()
+        from .appliance_cards import build_composite_appliance_cards
 
-        # 2. Cinema & Room Displays
-        if tvs:
-            tv_cards = []
-            for idx, tv in enumerate(tvs[:6]):
-                if idx == 0 and has_remote:
-                    tv_cards.append({
-                        "type": "custom:universal-remote-card",
-                        "entity": tv,
-                    })
-                elif has_mmp:
-                    tv_cards.append({
-                        "type": "custom:mini-media-player",
-                        "entity": tv,
-                        "artwork": "cover",
-                        "source": "full",
-                    })
-                else:
-                    tv_cards.append({"type": "tile", "entity": tv})
-
-            cards.append({
-                "type": "grid",
-                "title": "Cinema & Room Displays",
-                "columns": min(2, len(tv_cards)),
-                "square": False,
-                "cards": tv_cards,
-            })
-
-        if not streamers and not matrix_zones and not tvs and not helpers:
-            cards.append({
-                "type": "markdown",
-                "content": (
-                    "No media player entities or speakers currently discovered.\n\n"
-                    "Once media players, streamers, or displays are added to Home Assistant, "
-                    "Otis will automatically configure your soundstage here."
-                ),
-            })
-
-        return cards
+        dev_ids = {str(e["device_id"]) for e in candidate_entities if e.get("device_id")}
+        dev_meta = self._resolve_device_meta(dev_ids) if dev_ids else {}
+        return build_composite_appliance_cards(
+            candidate_entities,
+            dev_meta,
+            is_sections=False,
+            area_words=set(),
+            use_custom_card=True,
+            allow_infra=allow_infra,
+        )
 
     def _build_energy_view_cards(
         self,
@@ -3266,28 +2684,15 @@ class DashboardManager:
         dashboard_url_path: str = COMMAND_CENTER_DASHBOARD_URL_PATH,
         nav_style: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Build cards for Energy Studio subview."""
+        """Build unified Energy Studio custom canvas card."""
         if nav_style is None:
             nav_style = self._get_user_rules().get("navigation_style", "sleek_buttons")
-        nav_card = self._build_studio_navigation_card(
-            dashboard_url_path=dashboard_url_path, nav_style=nav_style, capability_map=capability_map
-        )
 
-        if not capability_map:
-            return [
-                nav_card,
-                {
-                    "type": "markdown",
-                    "content": "⚡ **Energy Studio**: Live telemetry and power sensors will populate when Home Assistant finishes discovery.",
-                }
-            ]
-
-        energy_topo = capability_map.get("energy_topology", {})
+        energy_topo = (capability_map or {}).get("energy_topology", {})
         tariff = energy_topo.get("tariff", {})
         solar = energy_topo.get("solar", {})
         total_w = energy_topo.get("total_power_w", 0)
-
-        entities_list = capability_map.get("entities", [])
+        entities_list = (capability_map or {}).get("entities", [])
 
         power_eids = [
             e["entity_id"] for e in entities_list
@@ -3299,10 +2704,18 @@ class DashboardManager:
             if (e.get("domain") == "sensor" and e["entity_id"].endswith("_energy"))
             or e.get("attributes", {}).get("unit_of_measurement") in ("kWh", "Wh")
         ]
-        battery_eids = [
-            e["entity_id"] for e in entities_list
-            if "battery" in e["entity_id"] or "ups" in e["entity_id"]
-        ]
+        # Token-boundary matching so "ups" never false-matches "upstairs_*"
+        battery_eids: list[str] = []
+        for e in entities_list:
+            eid = str(e.get("entity_id", ""))
+            dom = e.get("domain") or eid.split(".", 1)[0]
+            if dom not in ("sensor", "binary_sensor"):
+                continue
+            tokens = set(re.split(r"[^a-z0-9]+", eid.lower()))
+            dc = str(e.get("device_class") or (e.get("attributes") or {}).get("device_class") or "").lower()
+            if dc == "battery" or "battery" in tokens or "ups" in tokens or "nut" in tokens:
+                battery_eids.append(eid)
+
         exclude_power_words = {
             "led", "auto_update", "auto_off", "pre_release", "do_not_disturb",
             "shuffle", "repeat", "amazon_kids", "filter_rule", "carpet_boost",
@@ -3335,92 +2748,45 @@ class DashboardManager:
             elif any(k in eid_lower for k in ("amp_power", "amplifier_power", "processor_power")):
                 controllable_power_eids.append(eid)
 
-        has_solar = solar.get("has_solar_system", False) or solar.get("production_w", 0) > 0
-        solar_line = (
-            f"• **Solar & Inverter Status**: Production `{solar.get('production_w', 0)} W` | Sun Elevation `{solar.get('solar_elevation_deg', 0)}°`"
-            if has_solar
-            else f"• **Sun & Solar Position**: Sun Elevation `{solar.get('solar_elevation_deg', 0)}°`"
-        )
+        has_solar = bool(solar.get("has_solar_system", False) or solar.get("production_w", 0) > 0)
 
-        cards: list[dict[str, Any]] = [
-            nav_card,
-            {
-                "type": "markdown",
-                "content": (
-                    f"## ⚡ Otis Energy & Predictive Load Orchestrator\n"
-                    f"• **Live Power Consumption**: `{total_w} W` monitored across active sub-circuits.\n"
-                    f"• **Grid Tariff Period**: `{tariff.get('period', 'standard').upper()}` ({tariff.get('peak_window_description', 'Time-Of-Use')}) — "
-                    f"`{tariff.get('hours_until_change', 0)}h` until next rate window change.\n"
-                    f"{solar_line}"
-                ),
-            },
+        # Consolidate multi-entity energy/UPS/solar/EV/meter devices into composite cards
+        energy_seed_eids = set(power_eids) | set(energy_eids) | set(battery_eids) | set(controllable_power_eids)
+        energy_candidates = [
+            e
+            for e in entities_list
+            if e.get("entity_id") in energy_seed_eids
+            and _is_valid_dashboard_entity(e)
+            and e.get("domain") not in ("climate", "water_heater")
+        ]
+        energy_appliances, energy_claimed = self._build_studio_appliances(
+            energy_candidates, allow_infra=True
+        )
+        rem_power = [eid for eid in power_eids if eid not in energy_claimed]
+        rem_loads = [eid for eid in controllable_power_eids if eid not in energy_claimed]
+        rem_batteries = [eid for eid in battery_eids if eid not in energy_claimed]
+        rem_meters = [eid for eid in energy_eids if eid not in energy_claimed]
+
+        return [
             {
                 "type": "custom:otis-companion-card",
                 "mode": "energy",
                 "title": "⚡ Energy, Solar & Grid Studio",
-            },
-            {
-                "type": "grid",
-                "title": "⚡ Dynamic Load Shedding & Rate Controls",
-                "columns": 2,
-                "square": False,
-                "cards": [
-                    {
-                        "type": "button",
-                        "name": "Shed Non-Essential Loads",
-                        "icon": "mdi:transmission-tower-export",
-                        "tap_action": {
-                            "action": "call-service",
-                            "service": "otis_ai.load_shed",
-                            "data": {"tier": 1},
-                        },
-                    },
-                    {
-                        "type": "button",
-                        "name": "Restore Shedded Loads",
-                        "icon": "mdi:restore",
-                        "tap_action": {
-                            "action": "call-service",
-                            "service": "otis_ai.restore_shed_loads",
-                        },
-                    },
-                ],
-            },
+                "dashboard_url_path": dashboard_url_path,
+                "nav_style": nav_style,
+                "studio_data": {
+                    "total_power_w": total_w,
+                    "tariff": tariff,
+                    "solar": solar,
+                    "has_solar": has_solar,
+                    "energy_appliances": energy_appliances,
+                    "power_sensors": rem_power[:32],
+                    "controllable_loads": rem_loads[:24],
+                    "batteries_ups": rem_batteries[:24],
+                    "energy_meters": rem_meters[:24],
+                },
+            }
         ]
-
-        if power_eids:
-            cards.append({
-                "type": "entities",
-                "title": "🔌 Live Power Monitoring Circuits",
-                "state_color": True,
-                "entities": power_eids[:12],
-            })
-
-        if controllable_power_eids:
-            cards.append({
-                "type": "entities",
-                "title": "🎛️ High-Draw Controllable Circuits & Appliances",
-                "state_color": True,
-                "entities": controllable_power_eids[:8],
-            })
-
-        if battery_eids:
-            cards.append({
-                "type": "entities",
-                "title": "🔋 Battery Storage & UPS Status",
-                "state_color": True,
-                "entities": battery_eids[:8],
-            })
-
-        if energy_eids:
-            cards.append({
-                "type": "entities",
-                "title": "📊 Cumulative Energy Meters (kWh)",
-                "state_color": True,
-                "entities": energy_eids[:8],
-            })
-
-        return cards
 
     def _build_security_view_cards(
         self,
@@ -3428,53 +2794,18 @@ class DashboardManager:
         dashboard_url_path: str = COMMAND_CENTER_DASHBOARD_URL_PATH,
         nav_style: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Build cards for Security Center subview or standalone dashboard."""
+        """Build unified Security Center custom canvas card."""
         if nav_style is None:
             nav_style = self._get_user_rules().get("navigation_style", "sleek_buttons")
-        nav_card = self._build_studio_navigation_card(
-            dashboard_url_path=dashboard_url_path, nav_style=nav_style, capability_map=capability_map
-        )
         voice_switch_eid = resolve_otis_entity_id(getattr(self, "hass", None), "switch", "voice_announcements")
         sentinel_sensor_eid = resolve_otis_entity_id(getattr(self, "hass", None), "sensor", "perimeter_sentinel")
 
-        if not capability_map:
-            return [
-                nav_card,
-                {
-                    "type": "markdown",
-                    "content": (
-                        "## 🛡️ Security, Locks & Perimeter Center\n"
-                        "Live status and controls for alarm panels, smart locks, garage doors, occupancy sensors, and perimeter cameras."
-                    ),
-                },
-                {
-                    "type": "entities",
-                    "title": "Proactive Security Voice Announcements",
-                    "show_header_toggle": False,
-                    "entities": [
-                        {
-                            "entity": voice_switch_eid,
-                            "name": "Spoken Security Announcements",
-                            "icon": "mdi:volume-high",
-                        },
-                        {
-                            "entity": sentinel_sensor_eid,
-                            "name": "Perimeter Sentinel Status",
-                            "icon": "mdi:shield-search",
-                        },
-                    ],
-                },
-            ]
-
-        entities = capability_map.get("entities", [])
-        sec_topo = capability_map.get("security_topology", {})
+        entities = (capability_map or {}).get("entities", [])
+        sec_topo = (capability_map or {}).get("security_topology", {})
         valid_eids = {
             e["entity_id"]
             for e in entities
-            if e.get("entity_id")
-            and not e.get("disabled_by")
-            and not e.get("hidden_by")
-            and e.get("state") not in ("unknown", "unavailable", None, "")
+            if _is_valid_dashboard_entity(e)
         }
 
         def _filter_valid(eid_list: list[str]) -> list[str]:
@@ -3490,145 +2821,71 @@ class DashboardManager:
         persons = _filter_valid(sec_topo.get("persons", []))
         contacts = _filter_valid(sec_topo.get("perimeter_contact_sensors", []))
 
-        # Fallback to direct entities if sec_topo lists were empty
         if not locks:
             locks = _filter_valid([e["entity_id"] for e in entities if e.get("domain") == "lock"])
         if not cameras:
             cameras = _filter_valid([e["entity_id"] for e in entities if e.get("domain") == "camera"])
 
-        # Deduplicate cameras to ensure only one optimal stream per physical camera
         cam_groups: dict[str, list[str]] = {}
         for c_eid in cameras:
             ckey = get_canonical_camera_key(c_eid)
             cam_groups.setdefault(ckey, []).append(c_eid)
-        deduped_sec_cameras = []
+        deduped_sec_cameras: list[str] = []
         strategy = self.get_camera_stream_strategy()
         for c_list in cam_groups.values():
             c_list.sort(key=lambda x: stream_priority(x, x, strategy=strategy))
             deduped_sec_cameras.append(c_list[0])
         cameras = deduped_sec_cameras
 
-        cards: list[dict[str, Any]] = [
-            nav_card,
-            {
-                "type": "markdown",
-                "content": (
-                    "## 🛡️ Security, Locks & Perimeter Command Center\n"
-                    "Live control of alarm panels, smart locks, garage doors, occupancy sensors, and perimeter cameras."
-                ),
-            },
-            {
-                "type": "entities",
-                "title": "Proactive Security Voice Announcements",
-                "show_header_toggle": False,
-                "entities": [
-                    {
-                        "entity": voice_switch_eid,
-                        "name": "Spoken Security Announcements",
-                        "icon": "mdi:volume-high",
-                    },
-                    {
-                        "entity": sentinel_sensor_eid,
-                        "name": "Perimeter Sentinel Status",
-                        "icon": "mdi:shield-search",
-                    },
-                ],
-            },
+        vision_topo = (capability_map or {}).get("vision_topology", {})
+        pres_summary = vision_topo.get("presence", {})
+
+        # Consolidate multi-entity safety/security devices (Smoke & CO, Leak, Gas detectors)
+        safety_dc = {"smoke", "carbon_monoxide", "moisture", "gas", "safety", "tamper", "vibration"}
+        safety_dev_ids = {
+            str(e["device_id"])
+            for e in entities
+            if e.get("device_id")
+            and _is_valid_dashboard_entity(e)
+            and (
+                str(e.get("device_class") or (e.get("attributes") or {}).get("device_class") or "").lower() in safety_dc
+                or any(tok in str(e.get("entity_id") or "").lower() for tok in ("smoke", "co_alarm", "carbon_monoxide", "leak", "flood", "xsense"))
+            )
+        }
+        sec_primary_eids = set(alarms) | set(locks) | set(garages) | set(cameras)
+        safety_candidates = [
+            e
+            for e in entities
+            if e.get("device_id")
+            and str(e["device_id"]) in safety_dev_ids
+            and e.get("entity_id") not in sec_primary_eids
+            and _is_valid_dashboard_entity(e)
+        ]
+        security_appliances, sec_claimed = self._build_studio_appliances(safety_candidates)
+        rem_contacts = [eid for eid in contacts if eid not in sec_claimed]
+
+        return [
             {
                 "type": "custom:otis-companion-card",
                 "mode": "security",
                 "title": "🛡️ Security, Locks & Perimeter Center",
-            },
+                "dashboard_url_path": dashboard_url_path,
+                "nav_style": nav_style,
+                "studio_data": {
+                    "voice_switch": voice_switch_eid,
+                    "sentinel_sensor": sentinel_sensor_eid,
+                    "presence_summary": pres_summary,
+                    "alarms": alarms[:8],
+                    "locks": locks[:24],
+                    "garages": garages[:16],
+                    "persons": persons[:16],
+                    "beds": beds[:12],
+                    "contacts": rem_contacts[:48],
+                    "cameras": cameras[:24],
+                    "security_appliances": security_appliances,
+                },
+            }
         ]
-
-        vision_topo = capability_map.get("vision_topology", {})
-        pres_summary = vision_topo.get("presence", {})
-        if pres_summary and pres_summary.get("rooms"):
-            occ_rooms = pres_summary.get("occupied_areas", [])
-            likely_rooms = pres_summary.get("likely_areas", [])
-            vacant_count = pres_summary.get("vacant_count", 0)
-            status_text = (
-                f"**Occupied ({len(occ_rooms)}):** {', '.join(occ_rooms) if occ_rooms else 'None'}  \n"
-                f"**Likely Occupied ({len(likely_rooms)}):** {', '.join(likely_rooms) if likely_rooms else 'None'}  \n"
-                f"**Vacant Rooms:** {vacant_count} &nbsp;|&nbsp; **Household Present:** {'Yes' if pres_summary.get('household_present') else 'No'}"
-            )
-            cards.append({
-                "type": "markdown",
-                "title": "👁️ Multi-Sensor Room Presence Intelligence",
-                "content": status_text,
-            })
-
-        if alarms:
-            cards.extend([{"type": "alarm-panel", "entity": a} for a in alarms[:2]])
-
-        if locks or garages:
-            sec_tiles: list[dict[str, Any]] = []
-            for l_eid in locks[:6]:
-                sec_tiles.append({
-                    "type": "tile",
-                    "entity": l_eid,
-                    "features": [{"type": "lock-commands"}],
-                })
-            for g_eid in garages[:4]:
-                sec_tiles.append({
-                    "type": "tile",
-                    "entity": g_eid,
-                    "features": [{"type": "cover-open-close"}],
-                })
-            cards.append({
-                "type": "grid",
-                "title": "Smart Locks & Garage Doors",
-                "columns": min(2, len(sec_tiles)),
-                "square": False,
-                "cards": sec_tiles,
-            })
-
-        if persons or beds:
-            cards.append({
-                "type": "entities",
-                "title": "Resident Presence & Bed Occupancy",
-                "state_color": True,
-                "entities": (persons + beds)[:8],
-            })
-
-        if contacts:
-            cards.append({
-                "type": "entities",
-                "title": "Perimeter Doors & Entry Sensors",
-                "state_color": True,
-                "entities": contacts[:8],
-            })
-
-        if cameras:
-            cards.append({
-                "type": "grid",
-                "title": "Live Perimeter Cameras",
-                "columns": min(2, len(cameras)),
-                "square": False,
-                "cards": [
-                    {
-                        "type": "picture-entity",
-                        "entity": cam,
-                        "camera_view": "auto",
-                        "layout_options": {
-                            "grid_columns": 2,
-                            "grid_rows": "auto",
-                        },
-                    }
-                    for cam in cameras[:6]
-                ],
-            })
-
-        if not alarms and not locks and not garages and not cameras and not persons and not beds and not contacts:
-            cards.append({
-                "type": "markdown",
-                "content": (
-                    "No security devices, locks, or cameras currently discovered.\n\n"
-                    "Once security integrations are added, Otis will automatically configure controls here."
-                ),
-            })
-
-        return cards
 
     def _build_climate_view_cards(
         self,
@@ -3637,35 +2894,16 @@ class DashboardManager:
         nav_style: str | None = None,
         layout_style: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Build cards for Climate & Pool subview or standalone dashboard."""
+        """Build unified Climate & Pool Studio custom canvas card."""
+        _ = layout_style
         if nav_style is None:
             nav_style = self._get_user_rules().get("navigation_style", "sleek_buttons")
-        if layout_style is None:
-            layout_style = self._get_user_rules().get("dashboard_layout", "modern_sections")
-        nav_card = self._build_studio_navigation_card(
-            dashboard_url_path=dashboard_url_path, nav_style=nav_style, capability_map=capability_map
-        )
 
-        if not capability_map:
-            return [
-                nav_card,
-                {
-                    "type": "markdown",
-                    "content": (
-                        "## 🌡️ Climate & Comfort Operations\n"
-                        "Unified environmental controls for HVAC thermostats, ceiling fans, and home comfort."
-                    ),
-                }
-            ]
-
-        entities = capability_map.get("entities", [])
+        entities = (capability_map or {}).get("entities", [])
         valid_eids = {
             e["entity_id"]
             for e in entities
-            if e.get("entity_id")
-            and not e.get("disabled_by")
-            and not e.get("hidden_by")
-            and e.get("state") not in ("unknown", "unavailable", None, "")
+            if _is_valid_dashboard_entity(e)
         }
 
         def _filter_valid(eid_list: list[str]) -> list[str]:
@@ -3677,50 +2915,46 @@ class DashboardManager:
         fans = _filter_valid([e["entity_id"] for e in entities if e.get("domain") == "fan"])
         valid_pool_eids = set(_filter_valid([e["entity_id"] for e in entities if e.get("entity_id")]))
         pool_grouped = self._classify_pool_and_spa_entities(entities, valid_pool_eids)
+
         sleep_platforms = {"sleepiq", "eight_sleep"}
         sleep_device_ids = {
             e.get("device_id")
             for e in entities
             if e.get("device_id") and str(e.get("platform", "")).lower() in sleep_platforms
         }
-        sleep_controls = list(dict.fromkeys(_filter_valid([
-            e["entity_id"]
+        sleep_all_entities = [
+            e
             for e in entities
             if (
                 str(e.get("platform", "")).lower() in sleep_platforms
                 or (e.get("device_id") and e.get("device_id") in sleep_device_ids)
                 or (not e.get("platform") and "sleepnumber" in e.get("entity_id", "").lower())
             )
-            and e.get("domain") in ("select", "number", "switch", "light", "button")
+            and _is_valid_dashboard_entity(e)
+        ]
+        sleep_controls = list(dict.fromkeys(_filter_valid([
+            e["entity_id"]
+            for e in sleep_all_entities
+            if e.get("domain") in ("select", "number", "switch", "light", "button")
             and str(e.get("entity_category") or "").lower() != "diagnostic"
         ])))
-        sleep_ents = sleep_controls
+
+        def _sleep_sort_key(eid: str) -> tuple[int, str]:
+            el = eid.lower()
+            if any(k in el for k in ("firmness", "core_climate", "foot_warming", "foundation", "preset")):
+                return (0, el)
+            if any(k in el for k in ("head_position", "foot_position", "responsive_air", "light", "pause_mode")):
+                return (1, el)
+            if el.startswith("button."):
+                return (3, el)
+            return (2, el)
+
+        sleep_controls = sorted(sleep_controls, key=_sleep_sort_key)
+
+        sleep_appliances, _ = self._build_studio_appliances(sleep_all_entities)
 
         has_pool = any(pool_grouped.values())
-        has_sleep = bool(sleep_ents)
         climate_title = "Climate & Pool" if has_pool else "Climate"
-        desc_parts = ["HVAC thermostats", "ceiling fans"]
-        if has_pool:
-            desc_parts.append("pool chemistry, chlorinator, equipment & spa")
-        if has_sleep:
-            desc_parts.append("SleepNumber comfort")
-        desc_text = ", ".join(desc_parts[:-1]) + f", and {desc_parts[-1]}"
-
-        cards: list[dict[str, Any]] = [
-            nav_card,
-            {
-                "type": "markdown",
-                "content": (
-                    f"## 🌡️ {climate_title} & Comfort Operations\n"
-                    f"Unified environmental controls for {desc_text}."
-                ),
-            },
-            {
-                "type": "custom:otis-companion-card",
-                "mode": "climate",
-                "title": f"🌡️ {climate_title} Studio",
-            },
-        ]
 
         spa_climate_set = set(pool_grouped["spa_climates"])
         pool_climate_set = set(pool_grouped["pool_climates"])
@@ -3735,168 +2969,59 @@ class DashboardManager:
         ]
         spa_climates = pool_grouped["spa_climates"]
 
-        is_sections = self._is_sections_layout(layout_style)
-        if hvac_climates:
-            if is_sections:
-                cards.append({
-                    "type": "grid",
-                    "title": "HVAC Thermostats & Dual-Setpoints",
-                    "columns": min(2, len(hvac_climates)),
-                    "square": False,
-                    "cards": [
-                        {
-                            "type": "tile",
-                            "entity": c,
-                            "features": [
-                                {"type": "target-temperature"},
-                                {"type": "climate-hvac-modes"},
-                            ],
-                        }
-                        for c in hvac_climates[:6]
-                    ],
-                })
-            else:
-                cards.append({
-                    "type": "grid",
-                    "title": "HVAC Thermostats",
-                    "columns": min(2, len(hvac_climates)),
-                    "square": False,
-                    "cards": [
-                        {
-                            "type": "thermostat",
-                            "entity": c,
-                            "features": [{"type": "climate-hvac-modes"}],
-                        }
-                        for c in hvac_climates[:4]
-                    ],
-                })
+        controllable_domains = ("switch", "light", "select", "vacuum", "button")
+        pool_controls = list(dict.fromkeys(
+            eid for eid in pool_grouped["pool_equipment"]
+            if eid.split(".", 1)[0] in controllable_domains
+        ))
+        pool_telemetry = list(dict.fromkeys(
+            eid for eid in pool_grouped["pool_equipment"]
+            if eid.split(".", 1)[0] not in controllable_domains
+        ))
+        pool_chem_list = list(dict.fromkeys(
+            pool_grouped["chemistry"] + pool_grouped["chemistry_alerts"] + pool_grouped["chlorinator"]
+        ))
+        spa_ctrl_list = list(dict.fromkeys(pool_grouped["spa_controls"]))
 
-        if fans:
-            cards.append({
-                "type": "grid",
-                "title": "Ceiling & Ventilation Fans",
-                "columns": min(2, len(fans)),
-                "square": False,
-                "cards": [{"type": "tile", "entity": f} for f in fans[:6]],
-            })
+        # Consolidate multi-entity pool/spa controllers & chemistry monitors (Pentair, WaterGuru, etc.)
+        pool_flat_eids = set(pool_controls) | set(pool_telemetry) | set(pool_chem_list) | set(spa_ctrl_list)
+        pool_candidates = [
+            e
+            for e in entities
+            if e.get("entity_id") in pool_flat_eids
+            and _is_valid_dashboard_entity(e)
+            and e.get("domain") != "climate"
+        ]
+        pool_appliances, pool_claimed = self._build_studio_appliances(pool_candidates)
+        rem_pool_controls = [eid for eid in pool_controls if eid not in pool_claimed]
+        rem_pool_telemetry = [eid for eid in pool_telemetry if eid not in pool_claimed]
+        rem_pool_chem = [eid for eid in pool_chem_list if eid not in pool_claimed]
+        rem_spa_controls = [eid for eid in spa_ctrl_list if eid not in pool_claimed]
 
-        if pool_climates:
-            cards.append({
-                "type": "grid",
-                "title": "Pool Heater & Water Temperature",
-                "columns": min(2, len(pool_climates)),
-                "square": False,
-                "cards": [
-                    {
-                        "type": "tile" if is_sections else "thermostat",
-                        "entity": c,
-                        "features": [
-                            {"type": "target-temperature"},
-                            {"type": "climate-hvac-modes"},
-                        ] if is_sections else [{"type": "climate-hvac-modes"}],
-                    }
-                    for c in pool_climates[:4]
-                ],
-            })
-
-        if pool_grouped["chemistry"]:
-            cards.append({
-                "type": "grid",
-                "title": "Pool Water Chemistry",
-                "columns": min(3, len(pool_grouped["chemistry"])),
-                "square": False,
-                "cards": [
-                    {"type": "tile", "entity": eid}
-                    for eid in pool_grouped["chemistry"][:12]
-                ],
-            })
-
-        if pool_grouped["chemistry_alerts"]:
-            cards.append({
-                "type": "entities",
-                "title": "Water Chemistry Alerts & Sensor Maintenance",
-                "state_color": True,
-                "entities": pool_grouped["chemistry_alerts"][:12],
-            })
-
-        if pool_grouped["chlorinator"]:
-            cards.append({
-                "type": "entities",
-                "title": "Chlorinator & Sanitization",
-                "state_color": True,
-                "entities": pool_grouped["chlorinator"][:10],
-            })
-
-        if pool_grouped["pool_equipment"]:
-            controllable_domains = ("switch", "light", "select", "vacuum", "button")
-            pool_controls = list(dict.fromkeys(
-                eid for eid in pool_grouped["pool_equipment"]
-                if eid.split(".", 1)[0] in controllable_domains
-            ))
-            pool_telemetry = list(dict.fromkeys(
-                eid for eid in pool_grouped["pool_equipment"]
-                if eid.split(".", 1)[0] not in controllable_domains
-            ))
-            if pool_controls:
-                cards.append({
-                    "type": "entities",
-                    "title": "Pool Pump, Lights & Features",
-                    "state_color": True,
-                    "entities": pool_controls,
-                })
-            if pool_telemetry:
-                cards.append({
-                    "type": "entities",
-                    "title": "Pool Pump & Cleaner Telemetry",
-                    "state_color": True,
-                    "entities": pool_telemetry[:14],
-                })
-
-        if spa_climates or pool_grouped["spa_controls"]:
-            if spa_climates:
-                cards.append({
-                    "type": "grid",
-                    "title": "Spa & Hot Tub Temperature",
-                    "columns": min(2, len(spa_climates)),
-                    "square": False,
-                    "cards": [
-                        {
-                            "type": "tile" if layout_style == "modern_sections" else "thermostat",
-                            "entity": c,
-                            "features": [
-                                {"type": "target-temperature"},
-                                {"type": "climate-hvac-modes"},
-                            ] if layout_style == "modern_sections" else [{"type": "climate-hvac-modes"}],
-                        }
-                        for c in spa_climates[:2]
-                    ],
-                })
-            if pool_grouped["spa_controls"]:
-                cards.append({
-                    "type": "entities",
-                    "title": "Spa Pumps, Modes & Filter Cycles",
-                    "state_color": True,
-                    "entities": pool_grouped["spa_controls"][:16],
-                })
-
-        if sleep_controls:
-            cards.append({
-                "type": "entities",
-                "title": "SleepNumber Bed Controls",
-                "state_color": True,
-                "entities": sleep_controls,
-            })
-
-        if not climates and not fans and not has_pool and not sleep_ents:
-            cards.append({
-                "type": "markdown",
-                "content": (
-                    "No climate thermostats, fans, or pool devices currently discovered.\n\n"
-                    "Once environmental controls are connected, Otis will automatically configure them here."
-                ),
-            })
-
-        return cards
+        return [
+            {
+                "type": "custom:otis-companion-card",
+                "mode": "climate",
+                "title": f"🌡️ {climate_title} Studio",
+                "dashboard_url_path": dashboard_url_path,
+                "nav_style": nav_style,
+                "studio_data": {
+                    "has_pool": has_pool,
+                    "has_sleep": bool(sleep_controls or sleep_appliances),
+                    "hvac_climates": hvac_climates[:16],
+                    "fans": fans[:24],
+                    "pool_climates": pool_climates[:8],
+                    "spa_climates": spa_climates[:8],
+                    "pool_appliances": pool_appliances,
+                    "pool_controls": rem_pool_controls[:32],
+                    "pool_telemetry": rem_pool_telemetry[:24],
+                    "pool_chemistry": rem_pool_chem[:32],
+                    "spa_controls": rem_spa_controls[:32],
+                    "sleep_controls": sleep_controls[:48],
+                    "sleep_appliances": sleep_appliances,
+                },
+            }
+        ]
 
     def _generate_template_config(
         self,
@@ -3921,10 +3046,7 @@ class DashboardManager:
             valid_eids = {
                 e["entity_id"]
                 for e in entities_list
-                if e.get("entity_id")
-                and not e.get("disabled_by")
-                and not e.get("hidden_by")
-                and (e.get("state") not in ("unknown", "unavailable", None, "") or e.get("recovered_orphaned_hide"))
+                if _is_valid_dashboard_entity(e, allow_recovered=True)
             }
             entities_by_id = {e["entity_id"]: e for e in entities_list}
             entities_by_area: dict[str, list[dict[str, Any]]] = {}
@@ -4011,10 +3133,7 @@ class DashboardManager:
             valid_eids = {
                 e["entity_id"]
                 for e in entities
-                if e.get("entity_id")
-                and not e.get("disabled_by")
-                and not e.get("hidden_by")
-                and (e.get("state") not in ("unknown", "unavailable", None, "") or e.get("recovered_orphaned_hide"))
+                if _is_valid_dashboard_entity(e, allow_recovered=True)
             }
 
             def _filter_valid(eid_list: list[str]) -> list[str]:
@@ -4317,10 +3436,7 @@ class DashboardManager:
             valid_eids = {
                 e["entity_id"]
                 for e in entities
-                if e.get("entity_id")
-                and not e.get("disabled_by")
-                and not e.get("hidden_by")
-                and (e.get("state") not in ("unknown", "unavailable", None, "") or e.get("recovered_orphaned_hide"))
+                if _is_valid_dashboard_entity(e, allow_recovered=True)
             }
 
             def _filter_valid(eid_list: list[str]) -> list[str]:
@@ -4531,10 +3647,7 @@ class DashboardManager:
         valid_eids = {
             e["entity_id"]
             for e in entities
-            if e.get("entity_id")
-            and not e.get("disabled_by")
-            and not e.get("hidden_by")
-            and e.get("state") not in ("unknown", "unavailable", None, "")
+            if _is_valid_dashboard_entity(e)
         }
 
         def _filter_valid(eid_list: list[str]) -> list[str]:

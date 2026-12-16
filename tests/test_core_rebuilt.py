@@ -130,6 +130,7 @@ class DummyStore:
                 pass
 mock_storage.Store = DummyStore
 sys.modules['homeassistant.helpers.storage'] = mock_storage
+mock_conversation.ConversationEntity = type("ConversationEntity", (), {})
 sys.modules['homeassistant.components.conversation'] = mock_conversation
 mock_http = MagicMock()
 class DummyHomeAssistantView:
@@ -2550,22 +2551,23 @@ class TestFloorplanParser(unittest.TestCase):
         self.assertIn("area_master_bedroom", paths)
         self.assertIn("area_study", paths)
 
-        # Verify room subviews have subview: True and categorized cards
+        # Verify room subviews have subview: True and unified panel room_data payload
         room_subviews = {v["path"]: v for v in admin_dash_cfg["views"] if v.get("path", "").startswith("area_")}
         lr_subview = room_subviews["area_living_room"]
         self.assertTrue(lr_subview.get("subview"))
-        lr_card_titles = [c.get("title") for c in lr_subview["cards"] if isinstance(c, dict)]
-        self.assertIn("Lighting", lr_card_titles)
-        self.assertIn("Media & Audio", lr_card_titles)
+        self.assertEqual(lr_subview.get("type"), "panel")
+        lr_card = lr_subview["cards"][0]
+        self.assertEqual(lr_card["type"], "custom:otis-companion-card")
+        self.assertEqual(lr_card["mode"], "room_view")
+        self.assertIn("light.living_room_ceiling", lr_card["room_data"]["lights"])
+        self.assertEqual(lr_card["room_data"]["media"]["primary"], "media_player.living_room_tv")
 
         mb_subview = room_subviews["area_master_bedroom"]
         self.assertTrue(mb_subview.get("subview"))
-        mb_card_titles = [c.get("title") for c in mb_subview["cards"] if isinstance(c, dict)]
-        self.assertTrue(
-            "Climate & Thermostats" in mb_card_titles
-            or any(c.get("type") == "thermostat" for c in mb_subview["cards"] if isinstance(c, dict))
-        )
-        self.assertIn("Access & Covers", mb_card_titles)
+        self.assertEqual(mb_subview.get("type"), "panel")
+        mb_card = mb_subview["cards"][0]
+        self.assertIn("climate.bedroom_ac", mb_card["room_data"]["climate"]["thermostats"])
+        self.assertIn("lock.balcony_door", mb_card["room_data"]["security"]["locks"])
 
         # 2. Test Dashboard Gap Analysis proposing Whole Home (before creation)
         gaps = asyncio.run(d_mgr.async_analyze_dashboard_gaps(capability_map))
@@ -3086,18 +3088,21 @@ class TestSentinelManager(unittest.TestCase):
 
         subview = dm._build_room_subview("foyer", {"name": "Foyer"}, room_entities)
         self.assertIsNotNone(subview)
-        cards_by_title = {c.get("title"): c for c in subview["cards"] if isinstance(c, dict)}
+        self.assertEqual(subview["type"], "panel")
+        self.assertEqual(len(subview["cards"]), 1)
+        room_card = subview["cards"][0]
+        self.assertEqual(room_card["type"], "custom:otis-companion-card")
+        self.assertEqual(room_card["mode"], "room_view")
+        room_data = room_card["room_data"]
 
         # Lighting check: Only genuine chandelier, LEDs excluded
-        lighting_card = cards_by_title["Lighting"]
-        lighting_eids = [tile["entity"] for tile in lighting_card["cards"]]
+        lighting_eids = room_data["lights"]
         self.assertIn("light.foyer_chandelier", lighting_eids)
         self.assertNotIn("light.ap_entry_led", lighting_eids)
         self.assertNotIn("light.foyer_led_indicator", lighting_eids)
 
         # Power & Outlets check: Only real outlets, camera config & SNMP excluded
-        power_card = cards_by_title["Power & Outlets"]
-        power_eids = [tile["entity"] for tile in power_card["cards"]]
+        power_eids = room_data["controls"]["switches"]
         self.assertIn("switch.foyer_outlet_top", power_eids)
         self.assertIn("switch.foyer_outlet_bottom", power_eids)
         self.assertNotIn("switch.foyer_detect", power_eids)
@@ -3107,15 +3112,13 @@ class TestSentinelManager(unittest.TestCase):
         self.assertNotIn("switch.switch_foyer_port_1", power_eids)
 
         # Cameras check: Vacuum maps excluded, deduplicated to 1 stream (Fluent/Sub preferred for efficiency)
-        cameras_card = cards_by_title["Cameras"]
-        camera_eids = [card["entity"] for card in cameras_card["cards"]]
+        camera_eids = room_data["cameras"]
         self.assertNotIn("camera.larry_poppins_saved_map", camera_eids)
         self.assertEqual(len(camera_eids), 1)
         self.assertEqual(camera_eids[0], "camera.foyer_fluent")
 
         # Occupancy & Sensors check: Person/dog counters excluded, real motion/door included
-        sensors_card = cards_by_title["Occupancy & Sensors"]
-        sensor_eids = sensors_card["entities"]
+        sensor_eids = room_data["security"]["sensors"]
         self.assertIn("binary_sensor.foyer_motion", sensor_eids)
         self.assertIn("binary_sensor.front_door", sensor_eids)
         self.assertNotIn("sensor.foyer_person_count", sensor_eids)
@@ -4385,39 +4388,17 @@ class TestModernSectionsDashboardGeneration(unittest.TestCase):
         user_cfg = dm._build_user_command_center_dashboard_config(cap_map)
         home_view = user_cfg["views"][0]
 
-        self.assertEqual(home_view["type"], "sections")
-        self.assertEqual(home_view["max_columns"], 3)
-        self.assertIn("sections", home_view)
-        sections = home_view["sections"]
-        self.assertEqual(len(sections), 3)
-
-        # Section 1: Studios
-        studios_sec = sections[0]
-        self.assertEqual(studios_sec["cards"][0]["type"], "heading")
-        self.assertEqual(studios_sec["cards"][0]["heading"], "Studios")
-        self.assertEqual(studios_sec["cards"][1]["type"], "grid")
-        self.assertEqual(studios_sec["cards"][1]["columns"], 2)
-
-        # Section 2: Schedule & Glance
-        glance_sec = sections[1]
-        self.assertEqual(glance_sec["cards"][0]["type"], "heading")
-        self.assertEqual(glance_sec["cards"][0]["heading"], "Schedule & Glance")
-        weather_card = glance_sec["cards"][1]
-        self.assertEqual(weather_card["type"], "weather-forecast")
-        calendar_card = glance_sec["cards"][2]
-        self.assertEqual(calendar_card["type"], "calendar")
-        self.assertEqual(calendar_card["initial_view"], "listDay")
-
-        # Section 3: Rooms
-        rooms_sec = sections[2]
-        self.assertEqual(rooms_sec["cards"][0]["type"], "heading")
-        self.assertEqual(rooms_sec["cards"][0]["heading"], "Rooms")
-        self.assertEqual(rooms_sec["cards"][1]["type"], "grid")
-        self.assertEqual(rooms_sec["cards"][1]["columns"], 2)
-
-        # Backwards compatible cards
-        self.assertIn("cards", home_view)
-        self.assertGreaterEqual(len(home_view["cards"]), 3)
+        self.assertEqual(home_view["type"], "panel")
+        self.assertNotIn("sections", home_view)
+        self.assertEqual(len(home_view["cards"]), 1)
+        home_card = home_view["cards"][0]
+        self.assertEqual(home_card["type"], "custom:otis-companion-card")
+        self.assertEqual(home_card["mode"], "home_overview")
+        hd = home_card["home_data"]
+        self.assertEqual(hd["weather_entity"], "weather.home")
+        self.assertEqual(hd["calendar_entities"], ["calendar.family"])
+        self.assertGreaterEqual(len(hd["studios"]), 1)
+        self.assertEqual({r["id"] for r in hd["rooms"]}, {"living_room", "kitchen"})
 
     def test_compact_classic_and_compact_pills_wiring(self):
         """Verify compact/classic dashboard_layout and compact_pills navigation_style across views."""
@@ -4445,23 +4426,17 @@ class TestModernSectionsDashboardGeneration(unittest.TestCase):
 
         cfg_compact = dm._build_user_command_center_dashboard_config(cap_map)
         home_compact = cfg_compact["views"][0]
-        self.assertEqual(home_compact["type"], "sections")
-        self.assertEqual(home_compact["max_columns"], 4)
-        self.assertTrue(home_compact.get("dense_section_placement"))
-
-        studios_grid = home_compact["sections"][0]["cards"][1]
-        self.assertEqual(studios_grid["columns"], 4)
-        self.assertFalse(studios_grid["square"])
-        self.assertEqual(studios_grid["cards"][0]["icon_height"], "20px")
+        self.assertEqual(home_compact["type"], "panel")
+        self.assertEqual(home_compact["cards"][0]["mode"], "home_overview")
+        self.assertEqual(home_compact["cards"][0]["nav_style"], "compact_pills")
 
         climate_compact = next(v for v in cfg_compact["views"] if v.get("path") == "climate")
-        self.assertEqual(climate_compact["type"], "sections")
-        self.assertEqual(climate_compact["max_columns"], 4)
-        self.assertTrue(climate_compact.get("dense_section_placement"))
+        self.assertEqual(climate_compact["type"], "panel")
+        self.assertEqual(climate_compact["cards"][0]["mode"], "climate")
 
         room_compact = next(v for v in cfg_compact["views"] if v.get("path") == "area_living_room")
-        self.assertEqual(room_compact["type"], "sections")
-        self.assertEqual(room_compact["max_columns"], 4)
+        self.assertEqual(room_compact["type"], "panel")
+        self.assertEqual(room_compact["cards"][0]["mode"], "room_view")
 
         # 2. Classic layout + standard_grid navigation
         updated_classic = asyncio.run(rm.async_save({
@@ -4474,17 +4449,16 @@ class TestModernSectionsDashboardGeneration(unittest.TestCase):
         cfg_classic = dm._build_user_command_center_dashboard_config(cap_map)
         home_classic = cfg_classic["views"][0]
         self.assertNotIn("sections", home_classic)
-        self.assertNotIn("type", home_classic)
-        studios_classic = next(c for c in home_classic["cards"] if c.get("title") == "Studios")
-        self.assertEqual(studios_classic["columns"], 3)
-        self.assertTrue(studios_classic["square"])
+        self.assertEqual(home_classic["type"], "panel")
+        self.assertEqual(home_classic["cards"][0]["nav_style"], "standard_grid")
 
         climate_classic = next(v for v in cfg_classic["views"] if v.get("path") == "climate")
         self.assertNotIn("sections", climate_classic)
 
         room_classic = next(v for v in cfg_classic["views"] if v.get("path") == "area_living_room")
         self.assertNotIn("sections", room_classic)
-        self.assertTrue(any(c.get("type") == "thermostat" for c in room_classic["cards"]))
+        self.assertEqual(room_classic["type"], "panel")
+        self.assertIn("climate.living_room", room_classic["cards"][0]["room_data"]["climate"]["thermostats"])
 
     def test_content_focus_glance_first_and_studios_first(self):
         """Verify dynamic section and card reordering when user switches primary content focus."""
@@ -4509,22 +4483,15 @@ class TestModernSectionsDashboardGeneration(unittest.TestCase):
         asyncio.run(rm.async_save({"primary_content_focus": "glance_first"}))
         cfg_glance = dm._build_user_command_center_dashboard_config(cap_map)
         view_glance = cfg_glance["views"][0]
-        self.assertEqual(view_glance["sections"][0]["cards"][0]["heading"], "Schedule & Glance")
-        self.assertEqual(view_glance["sections"][1]["cards"][0]["heading"], "Studios")
-        self.assertEqual(view_glance["sections"][2]["cards"][0]["heading"], "Rooms")
-        glance_card_titles = [c.get("title") for c in view_glance["cards"]]
-        self.assertLess(glance_card_titles.index("Glance & Schedule"), glance_card_titles.index("Studios"))
+        self.assertEqual(view_glance["type"], "panel")
+        self.assertEqual(view_glance["cards"][0]["content_focus"], "glance_first")
 
         # Case 2: Studios First (Studios, Rooms, then Glance & Schedule)
         asyncio.run(rm.async_save({"primary_content_focus": "studios_first"}))
         cfg_studios = dm._build_user_command_center_dashboard_config(cap_map)
         view_studios = cfg_studios["views"][0]
-        self.assertEqual(view_studios["sections"][0]["cards"][0]["heading"], "Studios")
-        self.assertEqual(view_studios["sections"][1]["cards"][0]["heading"], "Rooms")
-        self.assertEqual(view_studios["sections"][2]["cards"][0]["heading"], "Schedule & Glance")
-        studios_card_titles = [c.get("title") for c in view_studios["cards"]]
-        self.assertLess(studios_card_titles.index("Studios"), studios_card_titles.index("Rooms"))
-        self.assertLess(studios_card_titles.index("Rooms"), studios_card_titles.index("Glance & Schedule"))
+        self.assertEqual(view_studios["type"], "panel")
+        self.assertEqual(view_studios["cards"][0]["content_focus"], "studios_first")
 
     def test_contextual_presence_room_cards_elevation(self):
         """Verify dynamic Lovelace conditional room cards elevating occupied rooms to top of Command Center."""
@@ -4555,58 +4522,18 @@ class TestModernSectionsDashboardGeneration(unittest.TestCase):
         # 1. Active Presence Room Cards Enabled (Default)
         user_cfg = dm._build_user_command_center_dashboard_config(cap_map)
         home_view = user_cfg["views"][0]
-        sections = home_view["sections"]
-
-        # Should have 4 sections: Studios, Glance & Schedule, Active Rooms, Rooms (balanced default)
-        self.assertEqual(len(sections), 4)
-
-        # Active Rooms section is dynamically placed according to primary_content_focus
-        active_sec = [s for s in sections if s.get("cards") and any(c.get("card", {}).get("heading") == "Active Rooms" for c in s.get("cards", []))][0]
-        self.assertEqual(active_sec["type"], "grid")
-
-        # Verify glance_first places Schedule & Weather before Active Rooms
-        rm._rules["primary_content_focus"] = "glance_first"
-        glance_cfg = dm._build_user_command_center_dashboard_config(cap_map)
-        glance_sections = glance_cfg["views"][0]["sections"]
-        self.assertEqual(glance_sections[0]["cards"][0]["heading"], "Schedule & Glance")
-        self.assertEqual(glance_sections[1]["cards"][0]["card"]["heading"], "Active Rooms")
-
-        # Heading is conditionally shown based on otis_active_occupancy
-        sec_heading_cond = active_sec["cards"][0]
-        self.assertEqual(sec_heading_cond["type"], "conditional")
-        self.assertEqual(sec_heading_cond["conditions"][0]["entity"], "binary_sensor.otis_active_occupancy")
-        self.assertEqual(sec_heading_cond["card"]["heading"], "Active Rooms")
-
-        # Two active room conditional cards: Living Room and Office (Kitchen omitted as it has no motion/presence sensor)
-        active_room_cards = active_sec["cards"][1:]
-        self.assertEqual(len(active_room_cards), 2)
-
-        # Living Room conditional card
-        lr_cond = active_room_cards[0]
-        self.assertEqual(lr_cond["type"], "conditional")
-        self.assertEqual(lr_cond["conditions"][0]["entity"], "binary_sensor.living_room_motion")
-        self.assertEqual(lr_cond["conditions"][0]["state"], "on")
-        lr_stack = lr_cond["card"]["cards"]
-        self.assertEqual(lr_stack[0]["heading"], "Living Room")
-        self.assertEqual(lr_stack[1]["cards"][0]["entity"], "light.living_room_light")
-        self.assertIn("/command-center/area_living_room", lr_stack[2]["tap_action"]["navigation_path"])
-
-        # Office conditional card (light + climate tiles)
-        off_cond = active_room_cards[1]
-        self.assertEqual(off_cond["type"], "conditional")
-        self.assertEqual(off_cond["conditions"][0]["entity"], "binary_sensor.office_presence")
-        off_stack = off_cond["card"]["cards"]
-        self.assertEqual(off_stack[0]["heading"], "Office")
-        off_tile_eids = [c["entity"] for c in off_stack[1]["cards"]]
-        self.assertIn("light.office_desk", off_tile_eids)
-        self.assertIn("climate.office_ac", off_tile_eids)
+        self.assertEqual(home_view["type"], "panel")
+        hd = home_view["cards"][0]["home_data"]
+        self.assertTrue(hd["presence_enabled"])
+        rooms_by_id = {r["id"]: r for r in hd["rooms"]}
+        self.assertEqual(rooms_by_id["living_room"]["lights"], ["light.living_room_light"])
+        self.assertEqual(rooms_by_id["office"]["climates"], ["climate.office_ac"])
+        self.assertEqual(rooms_by_id["living_room"]["path"], "/command-center/area_living_room")
 
         # 2. Test disabling presence room cards in user rules
         asyncio.run(rm.async_save({"presence_room_cards": False}))
         cfg_disabled = dm._build_user_command_center_dashboard_config(cap_map)
-        sections_disabled = cfg_disabled["views"][0]["sections"]
-        self.assertEqual(len(sections_disabled), 3)
-        self.assertEqual(sections_disabled[0]["cards"][0]["heading"], "Studios")
+        self.assertFalse(cfg_disabled["views"][0]["cards"][0]["home_data"]["presence_enabled"])
 
     def test_dismiss_and_restore_recommendations(self):
         """Verify dismissing, restoring, and resetting proactive recommendations in rules manager."""
@@ -5061,19 +4988,20 @@ action:
         cfg_sections = dm._build_user_command_center_dashboard_config(cap_map)
         views_sec = {v.get("path"): v for v in cfg_sections["views"]}
 
-        # Check Home view
-        self.assertEqual(views_sec["home"]["type"], "sections")
-        self.assertIn("sections", views_sec["home"])
+        # Check Home view (unified type: panel custom canvas)
+        self.assertEqual(views_sec["home"]["type"], "panel")
+        self.assertNotIn("sections", views_sec["home"])
+        self.assertEqual(views_sec["home"]["cards"][0]["mode"], "home_overview")
 
-        # Check Studios (Energy, Media, Security, Climate)
-        for s_path in ("energy", "media", "security", "climate"):
-            self.assertEqual(views_sec[s_path].get("type"), "sections", f"Studio {s_path} should have type: sections")
-            self.assertIn("sections", views_sec[s_path], f"Studio {s_path} should have sections property")
-            self.assertGreater(len(views_sec[s_path]["sections"]), 0)
+        # Check Studios (Energy, Media, Security, Climate are all unified type: panel canvases)
+        for s_path, expected_mode in (("energy", "energy"), ("media", "media_studio"), ("security", "security"), ("climate", "climate")):
+            self.assertEqual(views_sec[s_path].get("type"), "panel", f"Studio {s_path} should have type: panel")
+            self.assertEqual(views_sec[s_path]["cards"][0]["mode"], expected_mode)
 
-        # Check Room subview
-        self.assertEqual(views_sec["area_living_room"].get("type"), "sections")
-        self.assertIn("sections", views_sec["area_living_room"])
+        # Check Room subview (always unified type: panel custom canvas)
+        self.assertEqual(views_sec["area_living_room"].get("type"), "panel")
+        self.assertNotIn("sections", views_sec["area_living_room"])
+        self.assertEqual(views_sec["area_living_room"]["cards"][0]["mode"], "room_view")
 
         # 2. Test Classic Card Grid
         asyncio.run(rm.async_save({"dashboard_layout": "classic_grid"}))
@@ -5115,36 +5043,26 @@ action:
             ],
         }
 
-        # 1. Standard Grid (3 columns, square: True) + Full Month Grid (dayGridMonth)
+        # 1. Standard Grid + Full Month Grid
         asyncio.run(rm.async_save({
             "navigation_style": "standard_grid",
             "calendar_view": "month",
         }))
         cfg_grid = dm._build_user_command_center_dashboard_config(cap_map)
         home_grid = cfg_grid["views"][0]
-        studios_card = next(c for c in home_grid["cards"] if c.get("title") == "Studios")
-        self.assertEqual(studios_card["columns"], 3)
-        self.assertTrue(studios_card["square"])
+        self.assertEqual(home_grid["type"], "panel")
+        self.assertEqual(home_grid["cards"][0]["nav_style"], "standard_grid")
+        self.assertEqual(home_grid["cards"][0]["home_data"]["calendar_entities"], ["calendar.family"])
 
-        # Calendar card should have initial_view: "dayGridMonth"
-        glance_card = next(c for c in home_grid["cards"] if c.get("title") == "Glance & Schedule")
-        cal_card = next(c for c in glance_card["cards"] if c.get("type") == "calendar")
-        self.assertEqual(cal_card["initial_view"], "dayGridMonth")
-
-        # 2. Sleek Touch Buttons (2 columns, square: False) + Agenda List (listDay)
+        # 2. Sleek Touch Buttons + Agenda List
         asyncio.run(rm.async_save({
             "navigation_style": "sleek_buttons",
             "calendar_view": "listDay",
         }))
         cfg_sleek = dm._build_user_command_center_dashboard_config(cap_map)
         home_sleek = cfg_sleek["views"][0]
-        studios_card_sleek = next(c for c in home_sleek["cards"] if c.get("title") == "Studios")
-        self.assertEqual(studios_card_sleek["columns"], 2)
-        self.assertFalse(studios_card_sleek["square"])
-
-        glance_card_sleek = next(c for c in home_sleek["cards"] if c.get("title") == "Glance & Schedule")
-        cal_card_sleek = next(c for c in glance_card_sleek["cards"] if c.get("type") == "calendar")
-        self.assertEqual(cal_card_sleek["initial_view"], "listDay")
+        self.assertEqual(home_sleek["type"], "panel")
+        self.assertEqual(home_sleek["cards"][0]["nav_style"], "sleek_buttons")
 
     def test_force_regenerate_dashboard_merging(self):
         """Verify force_regenerate cleanly purges stale sections when switching to classic grid."""
@@ -5260,48 +5178,26 @@ action:
         cfg = dm._build_user_command_center_dashboard_config(cap_map)
         views = {v["path"]: v for v in cfg["views"]}
 
-        # 1. Climate Studio: Dual Setpoints & Separate Pool Heat
+        # 1. Climate Studio: Unified type: panel canvas separates HVAC and Pool Heat
         clim_view = views["climate"]
-        self.assertEqual(clim_view["type"], "sections")
-        clim_sections = clim_view["sections"]
-        # Find HVAC section and Pool section
-        hvac_cards = []
-        pool_cards = []
-        for s in clim_sections:
-            for c in s.get("cards", []):
-                if c.get("heading") == "HVAC Thermostats & Dual-Setpoints":
-                    hvac_cards = s["cards"]
-                elif c.get("heading") == "Pool Heater & Water Temperature":
-                    pool_cards = s["cards"]
+        self.assertEqual(clim_view["type"], "panel")
+        clim_sd = clim_view["cards"][0]["studio_data"]
+        self.assertIn("climate.living_room_ac", clim_sd["hvac_climates"])
+        self.assertIn("climate.pool_heat", clim_sd["pool_climates"])
 
-        self.assertTrue(len(hvac_cards) > 0, "Expected HVAC Thermostats & Dual-Setpoints section")
-        # Verify dual-setpoint target-temperature and climate-hvac-modes features on tile
-        hvac_tile = next(c for c in hvac_cards if c.get("type") == "tile" and c.get("entity") == "climate.living_room_ac")
-        feature_types = [f["type"] for f in hvac_tile.get("features", [])]
-        self.assertIn("target-temperature", feature_types)
-        self.assertIn("climate-hvac-modes", feature_types)
-
-        self.assertTrue(len(pool_cards) > 0, "Expected Pool Heater & Water Temperature section")
-        pool_tile = next(c for c in pool_cards if c.get("type") == "tile" and c.get("entity") == "climate.pool_heat")
-        self.assertEqual(pool_tile["entity"], "climate.pool_heat")
-
-        # 2. Security Center: 2-column camera layout options & section column_span
+        # 2. Security Center: Unified type: panel canvas carries live cameras
         sec_view = views["security"]
-        cam_section = next(
-            s for s in sec_view["sections"]
-            if any(c.get("heading") == "Live Perimeter Cameras" for c in s.get("cards", []))
-        )
-        self.assertEqual(cam_section.get("column_span"), 2, "Camera section should have column_span: 2 for wide video wall")
-        cam_card = next(c for c in cam_section["cards"] if c.get("type") == "picture-entity")
-        self.assertEqual(cam_card.get("layout_options", {}).get("grid_columns"), 2)
+        self.assertEqual(sec_view["type"], "panel")
+        self.assertIn("camera.living_room_cam", sec_view["cards"][0]["studio_data"]["cameras"])
 
-        # 3. Room Subview: Climate uses compact dual-setpoint tile in modern sections
+        # 3. Room Subview: Unified type: panel custom canvas carries climate entity in room_data
         room_view = views["area_living_room"]
-        room_tile = next(
-            c for s in room_view["sections"] for c in s.get("cards", [])
-            if c.get("type") == "tile" and c.get("entity") == "climate.living_room_ac"
-        )
-        self.assertIn("target-temperature", [f["type"] for f in room_tile.get("features", [])])
+        self.assertEqual(room_view["type"], "panel")
+        self.assertNotIn("sections", room_view)
+        room_card = room_view["cards"][0]
+        self.assertEqual(room_card["type"], "custom:otis-companion-card")
+        self.assertEqual(room_card["mode"], "room_view")
+        self.assertIn("climate.living_room_ac", room_card["room_data"]["climate"]["thermostats"])
 
     def test_interactive_floorplan_pinning_and_conversational_intents(self):
         """Verify floorplan entity pinning, stacking offset, unpinning, and Assist conversational commands."""

@@ -718,11 +718,18 @@ class FederationManager:
                 except Exception as err:
                     _LOGGER.warning("Error in Otis federation background sync loop: %s", err)
 
+        coro = _sync_loop()
+        bg_fn = getattr(self.hass, "async_create_background_task", None)
+        if callable(bg_fn) and type(bg_fn).__module__ != "unittest.mock":
+            task = bg_fn(coro, "otis_ai_federation_sync")
+            if isinstance(task, asyncio.Task):
+                self._sync_task = task
+                return
         try:
-            loop = asyncio.get_running_loop()
-            self._sync_task = loop.create_task(_sync_loop())
+            self._sync_task = asyncio.create_task(coro)
         except RuntimeError:
-            self._sync_task = asyncio.create_task(_sync_loop())
+            coro.close()
+            self._sync_task = None
 
     async def async_stop_background_sync(self) -> None:
         """Stop background synchronization loop gracefully."""

@@ -205,15 +205,17 @@ def test_all_studio_views_start_with_studio_navigation_card():
         "security_topology": {"locks": ["lock.front"]},
         "energy_topology": {"total_power_w": 200},
     }
-    for cards in (
-        dm._build_media_view_cards(cap),
-        dm._build_energy_view_cards(cap),
-        dm._build_security_view_cards(cap),
-        dm._build_climate_view_cards(cap),
+    # Media, Energy, Security & Climate are all unified Otis studio canvases
+    for expected_mode, cards in (
+        ("media_studio", dm._build_media_view_cards(cap)),
+        ("energy", dm._build_energy_view_cards(cap)),
+        ("security", dm._build_security_view_cards(cap)),
+        ("climate", dm._build_climate_view_cards(cap)),
     ):
-        assert cards[0]["type"] == "grid"
-        assert cards[0]["title"] == "Studio Navigation"
-        assert cards[1]["type"] == "markdown"
+        assert len(cards) == 1
+        assert cards[0]["type"] == "custom:otis-companion-card"
+        assert cards[0]["mode"] == expected_mode
+        assert "studio_data" in cards[0]
 
 
 @pytest.mark.asyncio
@@ -255,3 +257,46 @@ async def test_apply_default_input_to_idle_zones_skips_playing_zones():
         {"entity_id": "media_player.matrix_amp_1_study", "source": "Home Assistant"},
         blocking=True,
     )
+
+
+def test_climate_studio_preserves_all_sleep_number_controls_beyond_12():
+    from custom_components.otis_ai.dashboard_manager import DashboardManager
+
+    hass = MagicMock()
+    hass.states.get = MagicMock(return_value=MagicMock(state="50"))
+
+    sleep_entities = [
+        {"entity_id": "button.sleepnumber_calibrate", "domain": "button", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "button.sleepnumber_stop_pump", "domain": "button", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "light.sleepnumber_underbed", "domain": "light", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "number.sleepnumber_amy_firmness", "domain": "number", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "number.sleepnumber_jamie_firmness", "domain": "number", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "number.sleepnumber_right_head_position", "domain": "number", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "number.sleepnumber_right_foot_position", "domain": "number", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "number.sleepnumber_left_head_position", "domain": "number", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "number.sleepnumber_left_foot_position", "domain": "number", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "number.sleepnumber_amy_foot_warming_timer", "domain": "number", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "number.sleepnumber_jamie_foot_warming_timer", "domain": "number", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "number.sleepnumber_amy_core_climate_timer", "domain": "number", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "number.sleepnumber_jamie_core_climate_timer", "domain": "number", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "select.sleepnumber_foundation_preset_left", "domain": "select", "platform": "sleepiq", "device_id": "bed1", "state": "unknown"},
+        {"entity_id": "select.sleepnumber_foundation_preset_right", "domain": "select", "platform": "sleepiq", "device_id": "bed1", "state": "unknown"},
+        {"entity_id": "select.sleepnumber_amy_foot_warming", "domain": "select", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "select.sleepnumber_jamie_foot_warming", "domain": "select", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "switch.sleepnumber_pause_mode", "domain": "switch", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "switch.sleepnumber_amy_responsive_air", "domain": "switch", "platform": "sleepiq", "device_id": "bed1"},
+        {"entity_id": "switch.sleepnumber_jamie_responsive_air", "domain": "switch", "platform": "sleepiq", "device_id": "bed1"},
+    ]
+    for ent in sleep_entities:
+        ent.setdefault("state", "50")
+    dm = DashboardManager(hass)
+    cards = dm._build_climate_view_cards({"entities": sleep_entities})
+    sd = cards[0]["studio_data"]
+    sc = sd["sleep_controls"]
+    assert len(sc) == 20
+    assert "select.sleepnumber_foundation_preset_left" in sc
+    assert "select.sleepnumber_jamie_foot_warming" in sc
+    assert "switch.sleepnumber_jamie_responsive_air" in sc
+    # Firmness/climate/presets sorted before calibrate/stop_pump buttons
+    assert sc.index("number.sleepnumber_jamie_firmness") < sc.index("button.sleepnumber_calibrate")
+

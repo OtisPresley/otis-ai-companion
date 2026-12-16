@@ -1525,15 +1525,21 @@ class CopilotEngine:
             desc_parts.append(f"and turns it off after {off_minutes} minutes of no motion")
         desc_str = " ".join(desc_parts) + "."
 
-        auto_yaml_dict: dict[str, Any] = {
-            "alias": alias_str,
-            "description": desc_str,
-            "triggers": triggers_list,
-            "conditions": conditions_list,
-            "actions": actions_list,
-            "mode": "restart",
-        }
-        dumped_yaml = yaml.dump(auto_yaml_dict, Dumper=_NoAliasSafeDumper, sort_keys=False).strip()
+        from .automation_architect import dump_ha_2026_yaml, upgrade_proactive_automation_payload
+
+        auto_yaml_dict = upgrade_proactive_automation_payload(
+            self.hass,
+            {
+                "alias": alias_str,
+                "description": desc_str,
+                "triggers": triggers_list,
+                "conditions": conditions_list,
+                "actions": actions_list,
+                "mode": "restart",
+            },
+            default_mode="restart",
+        )
+        dumped_yaml = dump_ha_2026_yaml(auto_yaml_dict, default_mode="restart")
         return auto_yaml_dict, dumped_yaml
 
     def build_occupancy_media_automation(
@@ -1584,20 +1590,25 @@ class CopilotEngine:
             f"({', '.join(room_occ_sensors)}) is detected"
             + (f" for {delay_minutes} minute(s)." if delay_minutes is not None else ".")
         )
-        auto_yaml_dict: dict[str, Any] = {
-            "alias": alias_str,
-            "description": desc_str,
-            "triggers": [trigger_dict],
-            "conditions": conditions_list,
-            "actions": [
-                {
-                    "action": "media_player.turn_on",
-                    "target": {"entity_id": target_tv},
-                }
-            ],
-            "mode": mode_val,
-        }
-        dumped_yaml = yaml.dump(auto_yaml_dict, Dumper=_NoAliasSafeDumper, sort_keys=False).strip()
+        from .automation_architect import dump_ha_2026_yaml, normalize_ha_2026_automation
+
+        auto_yaml_dict = normalize_ha_2026_automation(
+            {
+                "alias": alias_str,
+                "description": desc_str,
+                "triggers": [trigger_dict],
+                "conditions": conditions_list,
+                "actions": [
+                    {
+                        "action": "media_player.turn_on",
+                        "target": {"entity_id": target_tv},
+                    }
+                ],
+                "mode": mode_val,
+            },
+            default_mode=mode_val,
+        )
+        dumped_yaml = dump_ha_2026_yaml(auto_yaml_dict, default_mode=mode_val)
         return auto_yaml_dict, dumped_yaml
 
     # ------------------------------------------------------------------
@@ -1686,12 +1697,17 @@ class CopilotEngine:
         backup_summary: str,
         target_room_context: str = "",
         ha_syntax_reference: str = "",
+        broker_snapshot: str = "",
+        broker_protocol: str = "",
     ) -> tuple[str, str, int]:
         """Build the full and compact system prompts with runtime rules and learned facts injected."""
         applied_count, learned_snippet = self.get_learned_facts_prompt_snippet()
         dynamic_rules_block = self.get_dynamic_prompt_rules_snippet()
         learned_block = f"\n{learned_snippet}\n" if learned_snippet else ""
         syntax_ref_block = f"\n{ha_syntax_reference.strip()}\n" if ha_syntax_reference and ha_syntax_reference.strip() else ""
+        broker_proto_block = f"\n{broker_protocol.strip()}\n" if broker_protocol and broker_protocol.strip() else ""
+        broker_snap_block = f"\n{broker_snapshot.strip()}\n" if broker_snapshot and broker_snapshot.strip() else ""
+        compact_rag_block = f"\n{rag_context.strip()[:900]}\n" if rag_context and rag_context.strip() else ""
         u_low = str(user_text or "").strip().lower()
         is_question_only = (
             "?" in u_low
@@ -1730,10 +1746,10 @@ HOME ASSISTANT ARCHITECTURAL GROUNDING:
 - Polling Anti-Pattern Prohibition: NEVER create or recommend automations with trigger: time_pattern (e.g. minutes: "/5") to check volume or quiet hours! Always use discrete trigger: time triggers (e.g., at: "22:00:00" and at: "08:00:00") or entity state triggers to protect the Home Assistant asyncio event loop.
 - Clean System Configuration: NEVER tell the user to create README.md notes, markdown files, or arbitrary files in /config or `/scripts/*.yaml`.
 {dynamic_rules_block}
-
+{broker_proto_block}
 {rules_snippet}
 {learned_block}{question_directive}
-{history_snippet}{matched_yaml_context}{rag_context}Here is the current capability and architecture map of the home:
+{broker_snap_block}{history_snippet}{matched_yaml_context}{rag_context}Here is the current capability and architecture map of the home:
 - Home Assistant Local Version: {ha_version}
 - System Maturity: {maturity_summary}
 - Key Integrations: {notable_integrations}
@@ -1756,12 +1772,10 @@ HOME ASSISTANT ARCHITECTURAL GROUNDING:
 {suggestions_summary}
 
 CRITICAL INSTRUCTIONS FOR AUTOMATIONS & SCRIPTS:
-1. Autonomous Co-Pilot Deployment & Offer:
-   - You are the active, fully integrated smart home co-pilot with autonomous deployment capability. Otis will automatically prompt the user with a 1-click button to deploy and enable any automation, script, or blueprint you propose.
-   - NEVER tell the user to manually edit or paste code into `automations.yaml`, `scripts.yaml`, blueprints, or `configuration.yaml`.
-   - NEVER tell the user to "do it yourself", "open automations.yaml", "add this to your configuration", or "restart Home Assistant manually".
-   - NEVER say "I cannot deploy automations" or claim you lack deployment capabilities. You CAN and DO deploy them via Otis's built-in deployment engine!
-   - ALWAYS state that you have drafted the configuration and offer to deploy and enable it immediately for them.
+1. Honest Ready-to-Import YAML Presentation (HACS & HA Compliant):
+   - Otis never writes directly to `automations.yaml`, `scripts.yaml`, `configuration.yaml`, or `/config/blueprints/`.
+   - Never claim an automation or script was already "created and enabled" on disk or inside Home Assistant when only YAML was drafted.
+   - Always present clean, ready-to-import modern Home Assistant YAML inside fenced ```yaml ... ``` blocks and instruct the user to copy and paste it in **Settings → Automations & Scenes → Edit in YAML** (or **Settings → Automations & Scenes → Scripts → Edit in YAML** for scripts).
 
 2. GUI-Compatible Automation Format (Visual Automation Editor Ready):
    - Provide all automations strictly in modern Home Assistant {ha_version} GUI YAML format (clean standalone dictionary):
@@ -1769,12 +1783,12 @@ CRITICAL INSTRUCTIONS FOR AUTOMATIONS & SCRIPTS:
      * Use modern Home Assistant keys: `triggers:`, `conditions:`, `actions:`, and `mode:`.
      * Inside `triggers:`, use `- trigger: state` (never `platform:`). Inside `actions:`, use `- action: domain.service` (never `service:`).
      * DO NOT prefix the block with a list dash (`- id:` or `- alias:`).
-     * DO NOT manually define an `id:` field. Otis automatically provisions unique persistent IDs and registers the automation with Home Assistant so it is 100% editable in the GUI Automation Editor (Settings → Automations & Scenes)!
+     * DO NOT manually define an `id:` field — Home Assistant assigns a unique persistent ID when pasted into the Visual Automation Editor (Settings → Automations & Scenes → Edit in YAML).
      * Always enclose the automation in its own clean ```yaml ... ``` code block.
 
 3. Script Format & Multi-Item Orchestration:
    - When creating or recommending scripts, provide each script in its own clean ```yaml ... ``` block starting with `alias: "Descriptive Name"`, `sequence:`, `mode:`, etc.
-   - If an automation needs to call the script, provide both the script block AND the calling automation block in separate clean ```yaml blocks so Otis can deploy both together.
+   - If an automation needs to call the script, provide both the script block AND the calling automation block in separate clean ```yaml blocks so the user can import both cleanly.
 
 4. Reason deeply over the home's hardware topology:
    - When a Multi-Zone Matrix Amplifier is present, audio is played on an upstream input streamer and routed to output room zones via `media_player.select_source` + `media_player.volume_set`.
@@ -1841,7 +1855,7 @@ When recovering scripts or automations from backups, output the full recovered Y
 {dynamic_rules_block}
 {rules_snippet}
 {learned_block}{question_directive}{syntax_ref_block}
-System State:
+{broker_snap_block}{compact_rag_block}System State:
 {compact_system_state}
 {history_snippet}{compact_matched_yaml_context}{target_room_context}User Request: {user_text}"""
 

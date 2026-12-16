@@ -2302,9 +2302,20 @@ export const CARD_STYLES = `
           white-space: normal;
         }
 
-        .maturity-pill:hover .maturity-tooltip {
+        .maturity-tooltip::after {
+          content: "";
+          position: absolute;
+          left: 0;
+          right: 0;
+          top: 100%;
+          height: 12px;
+        }
+
+        .maturity-pill:hover .maturity-tooltip,
+        .maturity-pill:focus-within .maturity-tooltip {
           visibility: visible;
           opacity: 1;
+          pointer-events: auto;
         }
 
         .maturity-pill:first-child .maturity-tooltip {
@@ -3690,6 +3701,185 @@ export const CARD_STYLES = `
           color: var(--otis-text);
         }
 
+        /* Floor Plan Live Overlay Layers, Trace Underlay & Camera Popover */
+        .fp-layer-pills {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          flex-wrap: wrap;
+        }
+        .fp-layer-pill {
+          padding: 4px 9px;
+          border-radius: 999px;
+          border: 1px solid var(--otis-surface-border);
+          background: var(--otis-surface);
+          color: var(--otis-text-muted);
+          font-size: 0.7rem;
+          font-weight: 600;
+          cursor: pointer;
+          transition: all 0.15s ease;
+        }
+        .fp-layer-pill.active {
+          background: rgba(56, 189, 248, 0.2);
+          border-color: var(--otis-primary);
+          color: var(--otis-text);
+          font-weight: 700;
+        }
+        .floorplan-trace-underlay {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          object-fit: contain;
+          pointer-events: none;
+          z-index: 0;
+        }
+        .floorplan-live-overlays {
+          position: absolute;
+          inset: 0;
+          pointer-events: none;
+          z-index: 2;
+        }
+        .fp-room-overlay-cell {
+          position: absolute;
+          pointer-events: none;
+          border-radius: 6px;
+          overflow: visible;
+        }
+        .fp-overlay-light-glow,
+        .fp-overlay-temp-wash {
+          position: absolute;
+          inset: 0;
+          border-radius: 6px;
+          pointer-events: none;
+        }
+        .fp-overlay-badges {
+          position: absolute;
+          top: 4px;
+          right: 4px;
+          display: flex;
+          align-items: center;
+          gap: 3px;
+          flex-wrap: wrap;
+          justify-content: flex-end;
+        }
+        .fp-overlay-pill {
+          font-size: 0.65rem;
+          font-weight: 700;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: rgba(15, 23, 42, 0.78);
+          border: 1px solid rgba(255, 255, 255, 0.18);
+          color: #f8fafc;
+          line-height: 1.3;
+          white-space: nowrap;
+        }
+        .fp-cam-pill {
+          pointer-events: auto;
+          cursor: pointer;
+        }
+        .fp-cam-pill:hover {
+          border-color: var(--otis-primary);
+          background: rgba(14, 165, 233, 0.35);
+        }
+        .fp-camera-popover {
+          position: absolute;
+          right: 12px;
+          bottom: 12px;
+          width: min(320px, calc(100% - 24px));
+          background: var(--otis-surface);
+          border: 1px solid var(--otis-primary);
+          border-radius: 12px;
+          padding: 10px 12px;
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+          z-index: 30;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .fp-camera-popover-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+
+        /* Media Studio Consumer Room Pills & Listen/Watch Switch */
+        .media-top-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .media-room-pills {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+          flex: 1;
+          min-width: 0;
+        }
+        .media-room-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 6px 12px;
+          border-radius: 999px;
+          border: 1px solid var(--otis-surface-border);
+          background: var(--otis-surface);
+          color: var(--otis-text-muted);
+          font-size: 0.78rem;
+          font-weight: 600;
+          cursor: pointer;
+          transition: all 0.16s ease;
+        }
+        .media-room-pill:hover {
+          border-color: var(--otis-primary);
+          color: var(--otis-text);
+        }
+        .media-room-pill.active {
+          background: rgba(56, 189, 248, 0.2);
+          border-color: var(--otis-primary);
+          color: var(--otis-text);
+          font-weight: 700;
+        }
+        .media-room-pill-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: rgba(255, 255, 255, 0.18);
+          flex-shrink: 0;
+        }
+        .media-room-pill.is-playing .media-room-pill-dot {
+          background: #34d399;
+          box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+        }
+        .media-mode-switch {
+          display: inline-flex;
+          padding: 3px;
+          border-radius: 999px;
+          background: rgba(0, 0, 0, 0.25);
+          border: 1px solid var(--otis-surface-border);
+          gap: 3px;
+          flex-shrink: 0;
+        }
+        .media-mode-btn {
+          padding: 5px 12px;
+          border-radius: 999px;
+          border: none;
+          background: transparent;
+          color: var(--otis-text-muted);
+          font-size: 0.76rem;
+          font-weight: 700;
+          cursor: pointer;
+          transition: all 0.15s ease;
+        }
+        .media-mode-btn.active {
+          background: var(--otis-primary);
+          color: #fff;
+        }
+
         /* Compact Embedded Media Studio (Tablet / Kitchen) */
         .mode-compact.mode-media-studio {
           padding: 10px 12px !important;
@@ -3757,5 +3947,1141 @@ export const CARD_STYLES = `
         select option {
           background: var(--otis-card-bg, #0f172a);
           color: var(--otis-text, #f1f5f9);
+        }
+        /* --- Custom Otis Appliance Card Mode --- */
+        .otis-appliance-card {
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+          padding: 14px 16px;
+        }
+        .appliance-hero {
+          display: flex;
+          align-items: center;
+          gap: 14px;
+        }
+        .appliance-ring-wrap {
+          position: relative;
+          width: 68px;
+          height: 68px;
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          cursor: pointer;
+        }
+        .appliance-ring-svg {
+          width: 68px;
+          height: 68px;
+          transform: rotate(-90deg);
+        }
+        .appliance-ring-bg {
+          fill: none;
+          stroke: rgba(148, 163, 184, 0.22);
+          stroke-width: 5.5;
+        }
+        .appliance-ring-fg {
+          fill: none;
+          stroke: var(--otis-primary, #38bdf8);
+          stroke-width: 5.5;
+          stroke-linecap: round;
+          transition: stroke-dashoffset 0.35s ease, stroke 0.25s ease;
+        }
+        .appliance-ring-fg.is-running {
+          stroke: #34d399;
+        }
+        .appliance-ring-center {
+          position: absolute;
+          inset: 0;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          font-size: 0.78rem;
+          font-weight: 800;
+          color: var(--otis-text);
+          line-height: 1.05;
+        }
+        .appliance-meta {
+          flex: 1;
+          min-width: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+        }
+        .appliance-title-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .appliance-title {
+          font-size: 0.96rem;
+          font-weight: 700;
+          color: var(--otis-text);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .appliance-status-badge {
+          font-size: 0.68rem;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.03em;
+          padding: 2px 9px;
+          border-radius: 999px;
+          background: rgba(148, 163, 184, 0.16);
+          border: 1px solid rgba(148, 163, 184, 0.3);
+          color: var(--otis-text-muted);
+          cursor: pointer;
+        }
+        .appliance-status-badge.is-running {
+          background: rgba(16, 185, 129, 0.18);
+          border-color: rgba(52, 211, 153, 0.55);
+          color: #34d399;
+        }
+        .appliance-chips {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .appliance-chip {
+          font-size: 0.71rem;
+          font-weight: 600;
+          padding: 3px 8px;
+          border-radius: 8px;
+          background: rgba(0, 0, 0, 0.22);
+          border: 1px solid var(--otis-surface-border);
+          color: var(--otis-text);
+          cursor: pointer;
+        }
+        .appliance-controls {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          padding-top: 8px;
+          border-top: 1px solid rgba(255, 255, 255, 0.07);
+        }
+        .appliance-control-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .appliance-control-label {
+          font-size: 0.74rem;
+          font-weight: 600;
+          color: var(--otis-text-muted);
+        }
+        .appliance-pill-group {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 5px;
+        }
+        .appliance-pill-btn {
+          background: rgba(0, 0, 0, 0.24);
+          border: 1px solid var(--otis-surface-border);
+          color: var(--otis-text);
+          border-radius: 8px;
+          padding: 5px 10px;
+          font-size: 0.74rem;
+          font-weight: 600;
+          cursor: pointer;
+          text-transform: capitalize;
+          transition: all 0.15s ease;
+        }
+        .appliance-pill-btn.active {
+          background: var(--otis-primary);
+          border-color: var(--otis-primary);
+          color: var(--otis-btn-text, #ffffff);
+          font-weight: 700;
+        }
+        .appliance-details-toggle {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          width: 100%;
+          background: rgba(0, 0, 0, 0.16);
+          border: 1px solid var(--otis-surface-border);
+          color: var(--otis-text-muted);
+          border-radius: 8px;
+          padding: 6px 10px;
+          font-size: 0.72rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .appliance-details-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+          gap: 6px;
+        }
+        .appliance-detail-row {
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+          padding: 6px 9px;
+          border-radius: 8px;
+          background: rgba(0, 0, 0, 0.2);
+          border: 1px solid rgba(255, 255, 255, 0.06);
+          cursor: pointer;
+        }
+        .appliance-detail-name {
+          font-size: 0.66rem;
+          color: var(--otis-text-muted);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .appliance-detail-val {
+          font-size: 0.76rem;
+          font-weight: 700;
+          color: var(--otis-text);
+        }
+        /* --- Universal compact device card: theme-aware glyphs, tones & responsive layout --- */
+        .mode-appliance { container-type: inline-size; container-name: otis-appliance; }
+        .otis-appliance-card {
+          --appl-accent: var(--otis-primary, #38bdf8);
+          --appl-accent-soft: color-mix(in srgb, var(--appl-accent) 16%, transparent);
+          gap: 8px;
+          padding: 10px 12px;
+          border-radius: inherit;
+          background: linear-gradient(135deg, var(--appl-accent-soft), transparent 60%);
+          transition: background 0.3s ease;
+        }
+        .otis-appliance-card.tone-run { --appl-accent: var(--otis-success, #34d399); }
+        .otis-appliance-card.tone-alert { --appl-accent: var(--otis-danger, #f43f5e); }
+        .otis-appliance-card.tone-offline { --appl-accent: var(--otis-text-muted, #94a3b8); }
+        .otis-appliance-card.tone-alert { animation: appl-alert-glow 1.6s ease-in-out infinite; }
+        .appliance-hero { gap: 10px; }
+        .appliance-ring-wrap { width: 56px; height: 56px; }
+        .appliance-ring-svg { width: 56px; height: 56px; }
+        .appliance-ring-fg, .appliance-ring-fg.is-running { stroke: var(--appl-accent); stroke-width: 4.5; }
+        .appliance-ring-bg { stroke-width: 4.5; }
+        .appliance-ring-center { gap: 0; }
+        .appliance-glyph { width: 30px; height: 30px; overflow: visible; }
+        .appliance-glyph .g-stroke {
+          fill: none;
+          stroke: var(--appl-accent);
+          stroke-width: 2.4;
+          stroke-linecap: round;
+          stroke-linejoin: round;
+        }
+        .appliance-glyph .g-fill { fill: var(--appl-accent); stroke: none; }
+        .appliance-glyph .g-fillsoft { fill: var(--appl-accent-soft); }
+        .appliance-glyph .g-spin, .appliance-glyph .g-wave, .appliance-glyph .g-pulse,
+        .appliance-glyph .g-flicker, .appliance-glyph .g-needle, .appliance-glyph .g-slide {
+          transform-box: fill-box;
+          transform-origin: center;
+        }
+        .tone-run .appliance-glyph .g-spin { animation: appl-spin 2.4s linear infinite; }
+        .tone-run .appliance-glyph .g-wave { animation: appl-fade 1.8s ease-in-out infinite; }
+        .tone-run .appliance-glyph .g-pulse,
+        .tone-alert .appliance-glyph .g-pulse { animation: appl-pulse 1.2s ease-in-out infinite; }
+        .tone-alert .appliance-glyph .g-wave { animation: appl-fade 0.8s ease-in-out infinite; }
+        .tone-run .appliance-glyph .g-flicker { animation: appl-pulse 1.4s ease-in-out infinite; }
+        .tone-offline .appliance-glyph { opacity: 0.5; }
+        .appliance-pct {
+          position: absolute;
+          bottom: -2px;
+          right: -4px;
+          font-size: 0.6rem;
+          font-weight: 800;
+          padding: 1px 4px;
+          border-radius: 999px;
+          background: var(--appl-accent);
+          color: var(--otis-btn-text, #fff);
+        }
+        .appliance-title { font-size: 0.88rem; }
+        .appliance-status-badge { font-size: 0.64rem; padding: 1px 8px; }
+        .appliance-status-badge.is-running { color: var(--appl-accent); border-color: var(--appl-accent); }
+        .appliance-status-badge.is-alert {
+          background: color-mix(in srgb, var(--appl-accent) 22%, transparent);
+          border-color: var(--appl-accent);
+          color: var(--appl-accent);
+        }
+        .appliance-chip { font-size: 0.68rem; padding: 2px 7px; }
+        .appliance-controls { gap: 6px; padding-top: 6px; }
+        .appliance-pill-btn { padding: 4px 9px; min-height: 28px; }
+        .appliance-pill-btn.active { background: var(--appl-accent); border-color: var(--appl-accent); }
+        .appliance-select-dropdown {
+          padding: 5px 8px;
+          border-radius: 7px;
+          background: rgba(0, 0, 0, 0.28);
+          color: var(--otis-text);
+          border: 1px solid var(--otis-surface-border);
+          font-size: 0.74rem;
+          font-weight: 600;
+          max-width: 100%;
+        }
+        .appliance-number-slider { max-width: 160px; width: 100%; accent-color: var(--appl-accent); cursor: pointer; }
+        .appliance-details-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+        @container otis-appliance (max-width: 300px) {
+          .appliance-hero { gap: 8px; }
+          .appliance-ring-wrap, .appliance-ring-svg { width: 46px; height: 46px; }
+          .appliance-glyph { width: 24px; height: 24px; }
+          .appliance-title-row { flex-direction: column; align-items: flex-start; gap: 3px; }
+          .appliance-control-row { flex-direction: column; align-items: stretch; }
+          .appliance-number-slider { max-width: none; }
+        }
+        @container otis-appliance (min-width: 520px) {
+          .appliance-controls { flex-direction: row; flex-wrap: wrap; gap: 6px 18px; }
+          .appliance-control-row { flex: 1 1 220px; }
+        }
+        @keyframes appl-spin { to { transform: rotate(360deg); } }
+        @keyframes appl-fade { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+        @keyframes appl-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.14); } }
+        @keyframes appl-alert-glow {
+          0%, 100% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--appl-accent) 40%, transparent); }
+          50% { box-shadow: inset 0 0 14px 1px color-mix(in srgb, var(--appl-accent) 55%, transparent); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .appliance-glyph *, .otis-appliance-card, .room-glyph * { animation: none !important; }
+        }
+
+        /* =====================================================================
+           Phase 9C — Unified Custom Room Canvas (mode: "room_view")
+           ===================================================================== */
+        .card-container.mode-room-view {
+          background: transparent;
+          border: none;
+          box-shadow: none;
+          padding: 0;
+        }
+        .otis-room-canvas {
+          container-type: inline-size;
+          container-name: otis-canvas;
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+          padding: 12px 16px 24px;
+          max-width: 1680px;
+          margin: 0 auto;
+          box-sizing: border-box;
+        }
+        .otis-room-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+          padding: 10px 14px;
+          border-radius: 14px;
+          background: var(--otis-bg-panel, rgba(15, 23, 42, 0.72));
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.2));
+          backdrop-filter: blur(12px);
+        }
+        .room-header-left, .room-header-right {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .room-header-title-wrap {
+          display: flex;
+          align-items: baseline;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .room-header-title {
+          font-size: 1.08rem;
+          font-weight: 700;
+          color: var(--otis-text-main, #f8fafc);
+          letter-spacing: -0.01em;
+        }
+        .room-header-meta {
+          font-size: 0.76rem;
+          font-weight: 600;
+          color: var(--otis-primary, #38bdf8);
+          background: color-mix(in srgb, var(--otis-primary, #38bdf8) 14%, transparent);
+          padding: 2px 8px;
+          border-radius: 999px;
+        }
+        .room-header-badges {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .room-header-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          padding: 4px 10px;
+          border-radius: 999px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.22));
+          background: var(--otis-bg-card, rgba(30, 41, 59, 0.65));
+          color: var(--otis-text-main, #f8fafc);
+          font-size: 0.76rem;
+          font-weight: 600;
+          cursor: pointer;
+          transition: border-color 0.16s ease, transform 0.16s ease;
+        }
+        .room-header-pill:hover {
+          border-color: var(--otis-primary, #38bdf8);
+          transform: translateY(-1px);
+        }
+        .room-studio-nav-bar {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .room-nav-pill {
+          padding: 6px 12px;
+          border-radius: 999px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.22));
+          background: var(--otis-bg-panel, rgba(15, 23, 42, 0.65));
+          color: var(--otis-text-main, #f8fafc);
+          font-size: 0.8rem;
+          font-weight: 600;
+          cursor: pointer;
+          transition: background 0.15s ease, border-color 0.15s ease;
+        }
+        .room-nav-pill:hover {
+          border-color: var(--otis-primary, #38bdf8);
+          background: color-mix(in srgb, var(--otis-primary, #38bdf8) 16%, transparent);
+        }
+        .otis-room-body {
+          display: flex;
+          flex-direction: column;
+          gap: 20px;
+        }
+        .room-section {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .room-section-head {
+          display: flex;
+          align-items: center;
+          gap: 7px;
+          font-size: 0.8rem;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.06em;
+          color: var(--otis-text-muted, #94a3b8);
+          padding-left: 2px;
+        }
+        /* True responsive CSS Grid adapting to actual canvas width: 1 col mobile / 2 tablet / 3 desktop / 4 wide */
+        .otis-room-grid {
+          display: grid;
+          grid-template-columns: 1fr;
+          gap: 14px;
+          align-items: stretch;
+        }
+        @container otis-canvas (min-width: 600px) {
+          .otis-room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @container otis-canvas (min-width: 960px) {
+          .otis-room-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+          .room-card-wide { grid-column: span 2; }
+        }
+        @container otis-canvas (min-width: 1360px) {
+          .otis-room-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        }
+        .room-tile {
+          --room-accent: var(--otis-primary, #38bdf8);
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          padding: 13px 14px;
+          border-radius: 14px;
+          background: var(--otis-bg-panel, rgba(15, 23, 42, 0.72));
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.2));
+          color: var(--otis-text-main, #f8fafc);
+          transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+          box-sizing: border-box;
+        }
+        .room-tile.is-on, .room-tile.is-playing {
+          border-color: color-mix(in srgb, var(--room-accent) 48%, transparent);
+          box-shadow: 0 6px 20px -12px color-mix(in srgb, var(--room-accent) 55%, transparent);
+        }
+        .room-tile.is-secure { --room-accent: var(--otis-success, #34d399); border-color: color-mix(in srgb, var(--room-accent) 40%, transparent); }
+        .room-tile.is-alert { --room-accent: var(--otis-danger, #f43f5e); border-color: color-mix(in srgb, var(--room-accent) 55%, transparent); }
+        .room-tile.room-light-card.is-on { --room-accent: var(--otis-warning, #f59e0b); }
+        .room-tile.room-climate-card.mode-heat { --room-accent: var(--otis-warning, #f97316); }
+        .room-tile.room-climate-card.mode-cool { --room-accent: var(--otis-primary, #38bdf8); }
+        .room-tile-head {
+          display: flex;
+          align-items: center;
+          gap: 11px;
+        }
+        .room-tile-icon-btn {
+          width: 44px;
+          height: 44px;
+          flex-shrink: 0;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          border-radius: 12px;
+          border: 1px solid color-mix(in srgb, var(--room-accent) 26%, transparent);
+          background: color-mix(in srgb, var(--room-accent) 12%, transparent);
+          color: var(--room-accent);
+          cursor: pointer;
+          padding: 6px;
+          transition: transform 0.15s ease, background 0.15s ease;
+        }
+        .room-tile.is-off .room-tile-icon-btn {
+          border-color: var(--otis-border, rgba(148, 163, 184, 0.2));
+          background: rgba(148, 163, 184, 0.08);
+          color: var(--otis-text-muted, #94a3b8);
+        }
+        .room-tile-icon-btn:hover { transform: scale(1.04); }
+        .room-glyph { width: 30px; height: 30px; display: block; }
+        .room-glyph .rg-stroke { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+        .room-glyph .rg-fillsoft { fill: color-mix(in srgb, currentColor 16%, transparent); }
+        .room-glyph .rg-accent { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; opacity: 0.7; }
+        .room-glyph .rg-fill { fill: currentColor; stroke: none; }
+        .room-glyph.is-active .rg-accent { opacity: 1; }
+        .room-glyph.glyph-fan.is-active .rg-spin { transform-origin: 24px 24px; animation: appl-spin 2.2s linear infinite; }
+        .room-glyph.glyph-light.is-active .rg-rays { animation: appl-fade 2.2s ease-in-out infinite; }
+        .room-glyph.glyph-media.is-active .rg-wave { animation: appl-pulse 1.4s ease-in-out infinite; transform-origin: 24px 22px; }
+        .room-tile-info {
+          flex: 1;
+          min-width: 0;
+          cursor: pointer;
+        }
+        .room-tile-name {
+          font-size: 0.9rem;
+          font-weight: 600;
+          color: var(--otis-text-main, #f8fafc);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .room-tile-sub {
+          font-size: 0.76rem;
+          color: var(--otis-text-muted, #94a3b8);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          margin-top: 2px;
+        }
+        .room-toggle-pill {
+          padding: 5px 11px;
+          border-radius: 999px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.25));
+          background: transparent;
+          color: var(--otis-text-muted, #94a3b8);
+          font-size: 0.72rem;
+          font-weight: 700;
+          cursor: pointer;
+          flex-shrink: 0;
+          transition: all 0.15s ease;
+        }
+        .room-toggle-pill.active {
+          border-color: var(--room-accent);
+          background: color-mix(in srgb, var(--room-accent) 20%, transparent);
+          color: var(--room-accent);
+        }
+        .room-slider-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .room-slider-lbl {
+          font-size: 0.74rem;
+          font-weight: 600;
+          color: var(--otis-text-muted, #94a3b8);
+          min-width: 58px;
+        }
+        .room-range {
+          flex: 1;
+          accent-color: var(--room-accent);
+          cursor: pointer;
+          height: 5px;
+        }
+        .room-range-kelvin {
+          accent-color: #f59e0b;
+        }
+        .room-select {
+          flex: 1;
+          min-width: 0;
+          padding: 5px 8px;
+          border-radius: 8px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.25));
+          background: var(--otis-bg-card, rgba(30, 41, 59, 0.8));
+          color: var(--otis-text-main, #f8fafc);
+          font-size: 0.78rem;
+        }
+        .room-media-transport {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .room-icon-chip {
+          width: 30px;
+          height: 30px;
+          border-radius: 8px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.22));
+          background: rgba(148, 163, 184, 0.08);
+          color: var(--otis-text-main, #f8fafc);
+          font-size: 0.82rem;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        .room-icon-chip.primary {
+          border-color: var(--room-accent);
+          background: color-mix(in srgb, var(--room-accent) 22%, transparent);
+          color: var(--room-accent);
+        }
+        .room-vol-val {
+          font-size: 0.74rem;
+          font-weight: 600;
+          color: var(--otis-text-muted, #94a3b8);
+          min-width: 34px;
+          text-align: right;
+        }
+        .room-dsp-drawer {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          padding-top: 8px;
+          border-top: 1px dashed var(--otis-border, rgba(148, 163, 184, 0.2));
+        }
+        .room-temp-stepper {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          background: rgba(148, 163, 184, 0.1);
+          padding: 3px 6px;
+          border-radius: 999px;
+          flex-shrink: 0;
+        }
+        .room-step-btn {
+          width: 24px;
+          height: 24px;
+          border-radius: 50%;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.25));
+          background: var(--otis-bg-card, rgba(30, 41, 59, 0.8));
+          color: var(--otis-text-main, #f8fafc);
+          font-size: 0.9rem;
+          font-weight: 700;
+          cursor: pointer;
+          line-height: 1;
+        }
+        .room-temp-target {
+          font-size: 0.84rem;
+          font-weight: 700;
+          min-width: 34px;
+          text-align: center;
+        }
+        .room-camera-card {
+          padding: 0;
+          overflow: hidden;
+          cursor: pointer;
+        }
+        .room-camera-frame {
+          position: relative;
+          aspect-ratio: 16 / 9;
+          background: rgba(2, 6, 23, 0.85);
+          overflow: hidden;
+        }
+        .room-camera-img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          display: block;
+        }
+        .room-camera-placeholder {
+          width: 100%;
+          height: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          color: var(--otis-text-muted, #94a3b8);
+        }
+        .room-camera-badge {
+          position: absolute;
+          top: 8px;
+          right: 8px;
+          padding: 2px 8px;
+          border-radius: 999px;
+          background: rgba(2, 6, 23, 0.72);
+          color: #f8fafc;
+          font-size: 0.7rem;
+          font-weight: 600;
+          text-transform: uppercase;
+        }
+        .room-camera-footer {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 9px 12px;
+        }
+        .room-sensor-grid {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        .room-sensor-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          padding: 7px 11px;
+          border-radius: 10px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.2));
+          background: var(--otis-bg-panel, rgba(15, 23, 42, 0.65));
+          color: var(--otis-text-main, #f8fafc);
+          font-size: 0.78rem;
+          cursor: pointer;
+          transition: border-color 0.15s ease;
+        }
+        .room-sensor-chip.is-active {
+          border-color: color-mix(in srgb, var(--otis-primary, #38bdf8) 55%, transparent);
+        }
+        .room-sensor-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: var(--otis-text-muted, #64748b);
+        }
+        .room-sensor-chip.is-active .room-sensor-dot {
+          background: var(--otis-primary, #38bdf8);
+          box-shadow: 0 0 8px var(--otis-primary, #38bdf8);
+        }
+        .room-sensor-name { color: var(--otis-text-muted, #94a3b8); }
+        .room-sensor-val { font-weight: 700; }
+        .room-empty-state {
+          padding: 32px 16px;
+          text-align: center;
+          color: var(--otis-text-muted, #94a3b8);
+          font-size: 0.9rem;
+        }
+
+        /* =====================================================================
+           Phase 9D-1 — Unified Command Center Home Overview (mode: "home_overview")
+           ===================================================================== */
+        .home-house-mode-select {
+          padding: 5px 10px;
+          border-radius: 999px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.25));
+          background: var(--otis-bg-card, rgba(30, 41, 59, 0.8));
+          color: var(--otis-text-main, #f8fafc);
+          font-size: 0.78rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .home-studios-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+          gap: 10px;
+        }
+        .home-studio-card {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          padding: 11px 14px;
+          border-radius: 13px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.22));
+          background: var(--otis-bg-panel, rgba(15, 23, 42, 0.72));
+          color: var(--otis-text-main, #f8fafc);
+          cursor: pointer;
+          text-align: left;
+          transition: border-color 0.16s ease, transform 0.16s ease, background 0.16s ease;
+        }
+        .home-studio-card:hover {
+          border-color: var(--otis-primary, #38bdf8);
+          background: color-mix(in srgb, var(--otis-primary, #38bdf8) 12%, var(--otis-bg-panel, rgba(15, 23, 42, 0.85)));
+          transform: translateY(-1px);
+        }
+        .home-studio-icon {
+          width: 32px;
+          height: 32px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          color: var(--otis-primary, #38bdf8);
+          flex-shrink: 0;
+        }
+        .home-studio-name {
+          flex: 1;
+          font-size: 0.86rem;
+          font-weight: 600;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .home-studio-arrow {
+          color: var(--otis-text-muted, #94a3b8);
+          font-size: 0.8rem;
+        }
+        .home-glance-grid {
+          display: grid;
+          grid-template-columns: 1fr;
+          gap: 14px;
+        }
+        @media (min-width: 820px) {
+          .home-glance-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        .home-weather-row {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          cursor: pointer;
+        }
+        .home-weather-temp {
+          font-size: 1.35rem;
+          font-weight: 700;
+          line-height: 1.1;
+        }
+        .home-cal-list {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          padding-top: 8px;
+          border-top: 1px dashed var(--otis-border, rgba(148, 163, 184, 0.2));
+        }
+        .home-cal-item {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 0.8rem;
+          cursor: pointer;
+        }
+        .home-cal-dot {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: var(--otis-primary, #38bdf8);
+          flex-shrink: 0;
+        }
+        .home-cal-msg {
+          flex: 1;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .home-cal-time {
+          font-size: 0.72rem;
+          color: var(--otis-text-muted, #94a3b8);
+        }
+        .home-card-eyebrow {
+          font-size: 0.76rem;
+          font-weight: 700;
+          color: var(--otis-text-muted, #94a3b8);
+          text-transform: uppercase;
+          letter-spacing: 0.05em;
+        }
+        .home-people-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+          gap: 8px;
+        }
+        .home-person-pill {
+          display: flex;
+          align-items: center;
+          gap: 9px;
+          padding: 7px 10px;
+          border-radius: 12px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.2));
+          background: rgba(148, 163, 184, 0.06);
+          color: var(--otis-text-main, #f8fafc);
+          cursor: pointer;
+          text-align: left;
+          transition: border-color 0.15s ease;
+        }
+        .home-person-pill.is-home {
+          border-color: color-mix(in srgb, var(--otis-success, #34d399) 45%, transparent);
+        }
+        .home-person-avatar {
+          position: relative;
+          width: 34px;
+          height: 34px;
+          border-radius: 50%;
+          background: color-mix(in srgb, var(--otis-primary, #38bdf8) 20%, transparent);
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 0.74rem;
+          font-weight: 700;
+          flex-shrink: 0;
+        }
+        .home-person-avatar img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          border-radius: 50%;
+        }
+        .home-person-dot {
+          position: absolute;
+          bottom: -1px;
+          right: -1px;
+          width: 10px;
+          height: 10px;
+          border-radius: 50%;
+          border: 2px solid var(--otis-bg-panel, #0f172a);
+          background: var(--otis-text-muted, #64748b);
+        }
+        .home-person-pill.is-home .home-person-dot {
+          background: var(--otis-success, #34d399);
+        }
+        .home-person-meta {
+          display: flex;
+          flex-direction: column;
+          min-width: 0;
+        }
+        .home-person-name {
+          font-size: 0.82rem;
+          font-weight: 600;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .home-person-state {
+          font-size: 0.72rem;
+          color: var(--otis-text-muted, #94a3b8);
+          text-transform: capitalize;
+        }
+
+        /* Full Month Grid Calendar (Dashboard & Layout -> Full Month Grid) */
+        .home-cal-month {
+          margin-top: 10px;
+          padding-top: 10px;
+          border-top: 1px solid var(--otis-border, rgba(148, 163, 184, 0.16));
+          cursor: pointer;
+        }
+        .home-cal-month-head {
+          font-size: 0.78rem;
+          font-weight: 700;
+          color: var(--otis-text-main, #f8fafc);
+          margin-bottom: 6px;
+          letter-spacing: 0.02em;
+        }
+        .home-cal-month-grid {
+          display: grid;
+          grid-template-columns: repeat(7, minmax(0, 1fr));
+          gap: 3px;
+          text-align: center;
+        }
+        .home-cal-dow {
+          font-size: 0.66rem;
+          font-weight: 600;
+          color: var(--otis-text-muted, #94a3b8);
+          padding: 2px 0;
+        }
+        .home-cal-day {
+          position: relative;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          height: 24px;
+          border-radius: 6px;
+          font-size: 0.72rem;
+          color: var(--otis-text-main, #e2e8f0);
+          background: rgba(148, 163, 184, 0.05);
+        }
+        .home-cal-day.is-empty {
+          background: transparent;
+        }
+        .home-cal-day.is-today {
+          background: color-mix(in srgb, var(--otis-primary, #38bdf8) 26%, transparent);
+          border: 1px solid var(--otis-primary, #38bdf8);
+          color: #fff;
+          font-weight: 700;
+        }
+        .home-cal-day-dot {
+          position: absolute;
+          bottom: 2px;
+          width: 4px;
+          height: 4px;
+          border-radius: 50%;
+          background: var(--otis-secondary, #a855f7);
+        }
+
+        /* =========================================================
+         * Global Dashboard & Layout Style Rules (All Unified Views)
+         * Applies to Command Center, Studios, Room Views & Restyled
+         * ========================================================= */
+
+        /* 1. Compact High-Density Sections (layout-compact) */
+        ha-card.card-container.layout-compact .otis-room-header {
+          padding: 10px 14px;
+          gap: 8px;
+        }
+        ha-card.card-container.layout-compact .otis-room-body {
+          padding: 10px 14px 16px;
+          gap: 12px;
+        }
+        ha-card.card-container.layout-compact .room-section {
+          gap: 7px;
+        }
+        ha-card.card-container.layout-compact .room-section-head {
+          font-size: 0.72rem;
+          letter-spacing: 0.06em;
+        }
+        ha-card.card-container.layout-compact .otis-room-grid {
+          gap: 8px;
+          grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        }
+        @media (min-width: 1180px) {
+          ha-card.card-container.layout-compact .otis-room-grid {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+          }
+        }
+        ha-card.card-container.layout-compact .room-tile,
+        ha-card.card-container.layout-compact .appliance-card {
+          padding: 10px 12px;
+          border-radius: 12px;
+        }
+        ha-card.card-container.layout-compact .room-sensor-grid {
+          gap: 6px;
+        }
+        ha-card.card-container.layout-compact .room-sensor-chip {
+          padding: 4px 9px;
+          font-size: 0.74rem;
+        }
+        ha-card.card-container.layout-compact .home-glance-grid {
+          gap: 10px;
+        }
+
+        /* 2. Classic Card Grid (layout-classic) */
+        ha-card.card-container.layout-classic .otis-room-body {
+          padding: 16px 18px 24px;
+          gap: 20px;
+        }
+        ha-card.card-container.layout-classic .room-section {
+          padding: 14px 16px;
+          border-radius: 14px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.2));
+          background: color-mix(in srgb, var(--otis-bg-panel, rgba(15, 23, 42, 0.7)) 65%, transparent);
+          box-shadow: 0 4px 18px rgba(0, 0, 0, 0.16);
+        }
+        ha-card.card-container.layout-classic .otis-room-grid {
+          gap: 14px;
+        }
+        @media (min-width: 900px) {
+          ha-card.card-container.layout-classic .otis-room-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+        }
+        @media (min-width: 1380px) {
+          ha-card.card-container.layout-classic .otis-room-grid {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+          }
+        }
+        ha-card.card-container.layout-classic .room-tile,
+        ha-card.card-container.layout-classic .appliance-card {
+          border-radius: 10px;
+          box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+        }
+
+        /* 3. Navigation Button Styles (nav-sleek_buttons / nav-standard_grid / nav-compact_pills) */
+        .home-nav-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+          gap: 10px;
+        }
+        .home-nav-grid .home-nav-card {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          padding: 11px 14px;
+          border-radius: 13px;
+          border: 1px solid var(--otis-border, rgba(148, 163, 184, 0.22));
+          background: var(--otis-bg-panel, rgba(15, 23, 42, 0.72));
+          color: var(--otis-text-main, #f8fafc);
+          cursor: pointer;
+          text-align: left;
+          transition: border-color 0.16s ease, transform 0.16s ease, background 0.16s ease;
+        }
+        .home-nav-grid .home-nav-card:hover {
+          border-color: var(--otis-primary, #38bdf8);
+          background: color-mix(in srgb, var(--otis-primary, #38bdf8) 12%, var(--otis-bg-panel, rgba(15, 23, 42, 0.85)));
+          transform: translateY(-1px);
+        }
+        .home-nav-label {
+          flex: 1;
+          font-size: 0.86rem;
+          font-weight: 600;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .home-nav-arrow {
+          color: var(--otis-text-muted, #94a3b8);
+          font-size: 0.8rem;
+        }
+
+        /* Sleek Touch Buttons */
+        ha-card.card-container.nav-sleek_buttons .home-studios-grid,
+        ha-card.card-container.nav-sleek_buttons .home-nav-grid {
+          grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+          gap: 12px;
+        }
+        ha-card.card-container.nav-sleek_buttons .home-studio-card,
+        ha-card.card-container.nav-sleek_buttons .home-nav-grid .home-nav-card {
+          padding: 13px 16px;
+          border-radius: 14px;
+        }
+
+        /* Standard Grid Cards */
+        ha-card.card-container.nav-standard_grid .home-studios-grid,
+        ha-card.card-container.nav-standard_grid .home-nav-grid {
+          grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+          gap: 12px;
+        }
+        ha-card.card-container.nav-standard_grid .home-studio-card,
+        ha-card.card-container.nav-standard_grid .home-nav-grid .home-nav-card {
+          flex-direction: column;
+          justify-content: center;
+          align-items: center;
+          text-align: center;
+          min-height: 92px;
+          padding: 14px 10px;
+          gap: 8px;
+          border-radius: 14px;
+        }
+        ha-card.card-container.nav-standard_grid .home-studio-arrow,
+        ha-card.card-container.nav-standard_grid .home-nav-arrow {
+          display: none;
+        }
+        ha-card.card-container.nav-standard_grid .room-studio-nav-bar {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+          gap: 8px;
+        }
+        ha-card.card-container.nav-standard_grid .room-nav-pill {
+          border-radius: 10px;
+          padding: 8px 10px;
+          text-align: center;
+          justify-content: center;
+        }
+
+        /* Compact Navigation Pills */
+        ha-card.card-container.nav-compact_pills .home-studios-grid,
+        ha-card.card-container.nav-compact_pills .home-nav-grid {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        ha-card.card-container.nav-compact_pills .home-studio-card,
+        ha-card.card-container.nav-compact_pills .home-nav-grid .home-nav-card {
+          flex: 0 1 auto;
+          padding: 6px 13px;
+          gap: 7px;
+          border-radius: 999px;
+        }
+        ha-card.card-container.nav-compact_pills .home-studio-icon {
+          width: 22px;
+          height: 22px;
+        }
+        ha-card.card-container.nav-compact_pills .home-studio-name,
+        ha-card.card-container.nav-compact_pills .home-nav-label {
+          font-size: 0.78rem;
+        }
+        ha-card.card-container.nav-compact_pills .home-studio-arrow,
+        ha-card.card-container.nav-compact_pills .home-nav-arrow {
+          display: none;
+        }
+        ha-card.card-container.nav-compact_pills .room-nav-pill {
+          border-radius: 999px;
+          padding: 4px 11px;
+          font-size: 0.74rem;
         }
 `;

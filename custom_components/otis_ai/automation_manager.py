@@ -652,8 +652,16 @@ class AutomationManager:
                 if new_mode in ("queued", "parallel") and "max" not in final_auto:
                     final_auto["max"] = 10
 
-        # Generate clean YAML formatted string for user review / GUI application
-        formatted_yaml = yaml.dump(final_auto, Dumper=SafeNoAliasDumper, default_flow_style=False, sort_keys=False)
+        # Generate clean HA 2026 YAML formatted string for user review / GUI application
+        if "use_blueprint" not in final_auto:
+            from .automation_architect import dump_ha_2026_yaml, upgrade_proactive_automation_payload
+
+            final_auto = upgrade_proactive_automation_payload(
+                self.hass, final_auto, default_mode=str(final_auto.get("mode") or "restart")
+            )
+            formatted_yaml = dump_ha_2026_yaml(final_auto)
+        else:
+            formatted_yaml = yaml.dump(final_auto, Dumper=SafeNoAliasDumper, default_flow_style=False, sort_keys=False)
 
         # Update integration store if this automation exists in otis_ai_automations
         try:

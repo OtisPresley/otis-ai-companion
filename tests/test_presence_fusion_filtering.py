@@ -191,3 +191,201 @@ async def test_presence_fusion_pir_recency_hold_and_expiry():
     assert t3["rooms"]["foyer"]["confidence_percent"] == 0
     assert t3["rooms"]["foyer"]["modalities"]["pir"]["seconds_since_motion"] is None
 
+
+def test_classify_presence_binary_sensor_strict_allowlist():
+    from custom_components.otis_ai.const import classify_presence_binary_sensor
+
+    # Vehicles & deliveries must NEVER trigger presence even when Reolink/Frigate set motion/occupancy device_class
+    assert classify_presence_binary_sensor("binary_sensor.garage_garage_vehicle", device_class="motion", platform="reolink") == "excluded"
+    assert classify_presence_binary_sensor("binary_sensor.frontdoor_usps_occupancy", device_class="occupancy", platform="frigate") == "excluded"
+    assert classify_presence_binary_sensor("binary_sensor.frontyard_car_occupancy", device_class="occupancy", platform="frigate") == "excluded"
+    assert classify_presence_binary_sensor("binary_sensor.garage_all_occupancy", device_class="occupancy", platform="frigate") == "excluded"
+    assert classify_presence_binary_sensor("binary_sensor.garage_bird_occupancy", device_class="occupancy", platform="frigate") == "excluded"
+    # Raw outdoor camera pixel motion excluded
+    assert classify_presence_binary_sensor("binary_sensor.frontyard_motion_2", device_class="motion", platform="reolink", is_outdoor=True) == "excluded"
+    # Explicit person camera sensors & household pets & indoor mmWave allowed in their exact categories
+    assert classify_presence_binary_sensor("binary_sensor.foyer_person_occupancy", device_class="occupancy", platform="frigate") == "person_camera"
+    assert classify_presence_binary_sensor("binary_sensor.garage_garage_person", device_class="motion", platform="reolink") == "person_camera"
+    assert classify_presence_binary_sensor("binary_sensor.foyer_dog_occupancy", device_class="occupancy", platform="frigate") == "pet"
+    assert classify_presence_binary_sensor("binary_sensor.study_mmwave_presence", device_class="occupancy", platform="esphome") == "mmwave"
+
+
+@pytest.mark.asyncio
+async def test_vision_presence_excludes_vehicles_and_tracks_pet_present_by_room_mode():
+    from custom_components.otis_ai.vision_manager import VisionPresenceManager
+
+    states = [
+        SimpleNamespace(entity_id="binary_sensor.garage_garage_vehicle", state="on", attributes={"device_class": "motion", "friendly_name": "Garage Vehicle"}),
+        SimpleNamespace(entity_id="binary_sensor.garage_driveway_usps_occupancy", state="on", attributes={"device_class": "occupancy", "friendly_name": "Garage USPS"}),
+        SimpleNamespace(entity_id="binary_sensor.garage_dog_occupancy", state="on", attributes={"device_class": "occupancy", "friendly_name": "Garage Dog"}),
+    ]
+    hass = MagicMock()
+    hass.states.async_all.return_value = states
+    area_reg = MagicMock()
+    area_reg.async_list_areas.return_value = [SimpleNamespace(id="garage", name="Garage")]
+    ent_reg = MagicMock()
+    ent_reg.entities = {
+        "binary_sensor.garage_garage_vehicle": SimpleNamespace(entity_id="binary_sensor.garage_garage_vehicle", area_id="garage", device_id=None, platform="reolink"),
+        "binary_sensor.garage_driveway_usps_occupancy": SimpleNamespace(entity_id="binary_sensor.garage_driveway_usps_occupancy", area_id="garage", device_id=None, platform="frigate"),
+        "binary_sensor.garage_dog_occupancy": SimpleNamespace(entity_id="binary_sensor.garage_dog_occupancy", area_id="garage", device_id=None, platform="frigate"),
+    }
+    dev_reg = MagicMock()
+    dev_reg.devices = {}
+
+    rm = MagicMock()
+    rm.get_rules.return_value = {"presence_include_pets_areas": []}
+    vm = VisionPresenceManager(hass)
+    vm.rules_manager = rm
+
+    with (
+        patch("custom_components.otis_ai.vision_manager.ar.async_get", return_value=area_reg),
+        patch("custom_components.otis_ai.vision_manager.er.async_get", return_value=ent_reg),
+        patch("custom_components.otis_ai.vision_manager.dr.async_get", return_value=dev_reg),
+    ):
+        res_people_only = await vm.async_get_presence_states(use_cache=False)
+
+    garage = res_people_only["rooms"]["garage"]
+    assert garage["status"] == "vacant"
+    assert garage["human_occupied"] is False
+    assert garage["pet_present"] is True
+    assert garage["presence_mode"] == "people_only"
+
+    # Opting the room into People & Pets allows pet_present to mark the room occupied
+    rm.get_rules.return_value = {"presence_include_pets_areas": ["garage"]}
+    with (
+        patch("custom_components.otis_ai.vision_manager.ar.async_get", return_value=area_reg),
+        patch("custom_components.otis_ai.vision_manager.er.async_get", return_value=ent_reg),
+        patch("custom_components.otis_ai.vision_manager.dr.async_get", return_value=dev_reg),
+    ):
+        res_with_pets = await vm.async_get_presence_states(use_cache=False)
+
+    garage_pets = res_with_pets["rooms"]["garage"]
+    assert garage_pets["status"] == "occupied"
+    assert garage_pets["human_occupied"] is False
+    assert garage_pets["pet_present"] is True
+    assert garage_pets["presence_mode"] == "people_and_pets"
+
+
+def test_outdoor_3gate_passerby_property_zone_and_wildlife_helpers():
+    from custom_components.otis_ai.vision_manager import (
+        classify_outdoor_area_type,
+        evaluate_outdoor_person_gate,
+        evaluate_outdoor_pet_corroboration,
+        is_property_zone_sensor,
+    )
+
+    assert classify_outdoor_area_type("backyard", "Backyard") == "outdoor_living"
+    assert classify_outdoor_area_type("frontyard", "Frontyard") == "outdoor_perimeter"
+    assert is_property_zone_sensor("binary_sensor.backyard_porch_zone_person_occupancy") is True
+    assert is_property_zone_sensor("binary_sensor.frontyard_person") is False
+
+    # Brief street walker (8s) on full-frame frontyard camera -> street_passerby (blocked!)
+    allow, cls = evaluate_outdoor_person_gate(
+        outdoor_type="outdoor_perimeter",
+        person_active=True,
+        property_zone_active=False,
+        has_property_zone_sensors=False,
+        dwell_seconds=8.0,
+        egress_corroborated=False,
+        ble_active=False,
+    )
+    assert allow is False
+    assert cls == "street_passerby"
+
+    # Person stepping inside Frigate porch_zone OR with recent door egress -> outdoor_occupied!
+    allow_zone, cls_zone = evaluate_outdoor_person_gate(
+        outdoor_type="outdoor_living",
+        person_active=True,
+        property_zone_active=True,
+        has_property_zone_sensors=True,
+        dwell_seconds=3.0,
+        egress_corroborated=False,
+        ble_active=False,
+    )
+    assert allow_zone is True
+    assert cls_zone == "outdoor_occupied"
+
+    allow_egress, cls_egress = evaluate_outdoor_person_gate(
+        outdoor_type="outdoor_perimeter",
+        person_active=True,
+        property_zone_active=False,
+        has_property_zone_sensors=False,
+        dwell_seconds=4.0,
+        egress_corroborated=True,
+        ble_active=False,
+    )
+    assert allow_egress is True
+    assert cls_egress == "outdoor_occupied"
+
+    # Unknown animal in frontyard with no pet tracker / door open -> outdoor_wildlife
+    is_pet, animal_cls = evaluate_outdoor_pet_corroboration(
+        outdoor_type="outdoor_perimeter",
+        raw_pet_detected=True,
+        property_zone_pet_active=False,
+        household_pet_home=False,
+        recent_door_open=False,
+    )
+    assert is_pet is False
+    assert animal_cls == "outdoor_wildlife"
+
+    # Corroborated household dog in backyard -> household_pet
+    is_hh_pet, hh_cls = evaluate_outdoor_pet_corroboration(
+        outdoor_type="outdoor_living",
+        raw_pet_detected=True,
+        property_zone_pet_active=True,
+        household_pet_home=True,
+        recent_door_open=True,
+    )
+    assert is_hh_pet is True
+    assert hh_cls == "household_pet"
+
+
+@pytest.mark.asyncio
+async def test_outdoor_frontyard_filters_street_walker_and_stray_animal_end_to_end():
+    import time
+    from custom_components.otis_ai.vision_manager import VisionPresenceManager
+
+    now = time.time()
+    states = [
+        SimpleNamespace(
+            entity_id="binary_sensor.frontyard_person",
+            state="on",
+            last_changed=now - 5.0,
+            attributes={"device_class": "motion", "friendly_name": "Frontyard Person"},
+        ),
+        SimpleNamespace(
+            entity_id="binary_sensor.frontyard_pet",
+            state="on",
+            last_changed=now - 5.0,
+            attributes={"device_class": "motion", "friendly_name": "Frontyard Pet"},
+        ),
+    ]
+    hass = MagicMock()
+    hass.states.async_all.return_value = states
+    area_reg = MagicMock()
+    area_reg.async_list_areas.return_value = [SimpleNamespace(id="frontyard", name="Frontyard")]
+    ent_reg = MagicMock()
+    ent_reg.entities = {
+        s.entity_id: SimpleNamespace(entity_id=s.entity_id, area_id="frontyard", device_id=None, platform="reolink")
+        for s in states
+    }
+    dev_reg = MagicMock()
+    dev_reg.devices = {}
+
+    vm = VisionPresenceManager(hass)
+    with (
+        patch("custom_components.otis_ai.vision_manager.ar.async_get", return_value=area_reg),
+        patch("custom_components.otis_ai.vision_manager.er.async_get", return_value=ent_reg),
+        patch("custom_components.otis_ai.vision_manager.dr.async_get", return_value=dev_reg),
+    ):
+        res = await vm.async_get_presence_states(use_cache=False)
+
+    fy = res["rooms"]["frontyard"]
+    assert fy["status"] == "vacant"
+    assert fy["outdoor_type"] == "outdoor_perimeter"
+    assert fy["outdoor_person_status"] == "street_passerby"
+    assert fy["outdoor_animal_status"] == "outdoor_wildlife"
+    assert fy["pet_present"] is False
+
+
+

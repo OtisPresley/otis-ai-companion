@@ -10,11 +10,12 @@ from __future__ import annotations
 import asyncio
 from datetime import time as datetime_time
 import logging
+import re
 import time
 from typing import Any
 import uuid
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
 from .const import (
@@ -78,6 +79,184 @@ def _is_tv_display_player(z: dict[str, Any]) -> bool:
     return any(k in eid for k in ("_tv", "android_tv", "shield_tv", "shield_android_tv", "apple_tv", "roku", "fire_tv", "chromecast_tv"))
 
 
+_BROWSE_MEDIA_FEATURE_BIT = 131072  # MediaPlayerEntityFeature.BROWSE_MEDIA
+
+_EPHEMERAL_MEDIA_PLATFORMS: frozenset[str] = frozenset({
+    "browser_mod",
+    "mobile_app",
+    "companion_app",
+    "hass_agent",
+})
+
+_PHONE_SINK_TOKENS: tuple[str, ...] = (
+    "browser_mod",
+    "mobile_app",
+    "_iphone",
+    "_ipad",
+    "_pixel_",
+    "_galaxy_",
+)
+
+_NUMBERED_SUFFIX_RE = re.compile(r"^(media_player\..+)_(\d+)$")
+
+_DSP_SELECT_TOKENS: tuple[str, ...] = (
+    "dsp_preset",
+    "sound_mode",
+    "sound_program",
+    "eq_preset",
+    "equalizer",
+    "surr_decoder",
+    "output_mode",
+)
+
+_EQ_NUMBER_TOKENS: tuple[str, ...] = (
+    "peq_band_",
+    "_band_",
+    "_eq_",
+    "_bass",
+    "_treble",
+    "_balance",
+    "_subwoofer",
+    "_60hz",
+    "_250hz",
+    "_1khz",
+    "_4khz",
+    "_16khz",
+    "_63hz",
+    "_160hz",
+    "_400hz",
+    "_1000hz",
+    "_2500hz",
+    "_6300hz",
+    "_16000hz",
+)
+
+_MAX_VOLUME_NUMBER_TOKENS: tuple[str, ...] = (
+    "max_volume",
+    "volume_limit",
+    "initial_volume",
+)
+
+_TONE_SWITCH_TOKENS: tuple[str, ...] = (
+    "loudness",
+    "enhancer",
+    "extra_bass",
+    "pure_direct",
+    "adaptive_drc",
+    "bass_extension",
+)
+
+_MEDIA_SERVICE_DOMAINS: frozenset[str] = frozenset({
+    "media_player",
+    "music_assistant",
+    "mass",
+    "control4",
+    "control4_mediaplayer",
+    "yamaha_musiccast",
+    "yamaha_ynca",
+    "plex",
+    "jellyfin",
+    "sonos",
+    "alexa_media",
+})
+
+
+def _safe_str(val: Any) -> str:
+    """Return stripped string only when val is a real str (avoids MagicMock leaking)."""
+    return val.strip() if isinstance(val, str) else ""
+
+
+def _is_ephemeral_or_ghost_player(
+    entity_id: str,
+    state: str,
+    platform: str,
+    all_eids: set[str],
+) -> bool:
+    """Return True if a media_player is an ephemeral sink or unavailable/duplicate MA ghost."""
+    eid = entity_id.lower()
+    plat = platform.lower()
+    st = str(state or "").lower()
+
+    if plat in _EPHEMERAL_MEDIA_PLATFORMS or "browser_mod" in eid:
+        return True
+
+    if not is_matrix_entity(eid, plat) and any(tok in eid for tok in _PHONE_SINK_TOKENS):
+        if st in ("unavailable", "unknown", "off"):
+            return True
+
+    if plat in ("music_assistant", "mass") and st in ("unavailable", "unknown"):
+        return True
+
+    m = _NUMBERED_SUFFIX_RE.match(eid)
+    if m:
+        base_eid = m.group(1)
+        num = int(m.group(2))
+        if num >= 2:
+            if st in ("unavailable", "unknown"):
+                return True
+            if plat in ("music_assistant", "mass") and base_eid in all_eids and st != "playing":
+                return True
+
+    return False
+
+
+def _clean_input_gain_label(friendly_name: str, entity_id: str) -> str:
+    """Extract the logical source name from a Control4 *_input_gain friendly name."""
+    raw = (friendly_name or "").strip()
+    if not raw:
+        raw = entity_id.split(".", 1)[-1].replace("_", " ").strip()
+    # Strip trailing "Input Gain" (and optional trailing digits)
+    cleaned = re.sub(r"\s*input\s+gain(?:\s+\d+)?\s*$", "", raw, flags=re.IGNORECASE).strip()
+    # Strip common chassis prefixes like "Matrix Amp 1 ", "Control4 Amp "
+    cleaned = re.sub(
+        r"^(?:matrix\s+amp(?:\s+\d+)?|control4(?:\s+amp)?|c4\s+amp(?:\s+\d+)?)\s*[-:]?\s*",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip()
+    return cleaned
+
+
+def _normalize_browse_media_children(node: Any) -> tuple[str, list[dict[str, Any]]]:
+    """Normalize a standard HA BrowseMedia dict or object into (title, items)."""
+    if isinstance(node, dict):
+        title = str(node.get("title") or "")
+        raw_children = node.get("children") or []
+    else:
+        title = str(getattr(node, "title", "") or "")
+        raw_children = getattr(node, "children", None) or []
+
+    items: list[dict[str, Any]] = []
+    for child in raw_children:
+        if isinstance(child, dict):
+            c_id = str(child.get("media_content_id") or "")
+            c_type = str(child.get("media_content_type") or "")
+            c_title = str(child.get("title") or c_id or "Unknown")
+            c_class = str(child.get("media_class") or "")
+            c_play = bool(child.get("can_play", True))
+            c_expand = bool(child.get("can_expand", False))
+            c_thumb = str(child.get("thumbnail") or "")
+        else:
+            c_id = str(getattr(child, "media_content_id", "") or "")
+            c_type = str(getattr(child, "media_content_type", "") or "")
+            c_title = str(getattr(child, "title", "") or c_id or "Unknown")
+            c_class = str(getattr(child, "media_class", "") or "")
+            c_play = bool(getattr(child, "can_play", True))
+            c_expand = bool(getattr(child, "can_expand", False))
+            c_thumb = str(getattr(child, "thumbnail", "") or "")
+        items.append({
+            "id": c_id,
+            "name": c_title,
+            "media_type": c_type or "music",
+            "media_class": c_class,
+            "can_play": c_play,
+            "can_expand": c_expand,
+            "artist": "",
+            "image": c_thumb,
+        })
+    return title, items
+
+
 class AudioHandoffManager:
     """Manages multi-room audio follow-me handoffs, spatial ducking, and voice feedback routing."""
 
@@ -90,12 +269,94 @@ class AudioHandoffManager:
         self._active_audio_migration: dict[str, Any] | None = None
         self._media_sessions: dict[str, dict[str, Any]] = {}
         self._migration_unsub: Any = None
+        self._topology_cache: dict[str, Any] | None = None
+        self._topology_cache_fingerprint: frozenset[str] | None = None
+        self._topology_unsubs: list[Any] = []
         self._fav_store = Store(hass, 1, "otis_ai_media_favorites")
         self._favorites_data: dict[str, Any] = {
             "users": {},
             "shared_favorites": [],
         }
         self._fav_loaded: bool = False
+
+    @callback
+    def invalidate_topology_cache(self, _event: Any = None) -> None:
+        """Invalidate the in-memory cached media topology snapshot."""
+        self._topology_cache = None
+        self._topology_cache_fingerprint = None
+
+    def async_start_topology_listeners(self) -> None:
+        """Attach @callback listeners to invalidate cached media topology on registry/config/service changes."""
+        if self._topology_unsubs:
+            return
+
+        @callback
+        def _on_entity_registry_updated(event: Any) -> None:
+            data = getattr(event, "data", None) or {}
+            eid = str(data.get("entity_id") or data.get("old_entity_id") or "").lower()
+            if not eid or eid.startswith(("media_player.", "number.", "select.", "switch.")):
+                self.invalidate_topology_cache()
+
+        @callback
+        def _on_device_registry_updated(_event: Any) -> None:
+            self.invalidate_topology_cache()
+
+        @callback
+        def _on_service_registered(event: Any) -> None:
+            data = getattr(event, "data", None) or {}
+            domain = str(data.get("domain") or "").lower()
+            if not domain or domain in _MEDIA_SERVICE_DOMAINS:
+                self.invalidate_topology_cache()
+
+        @callback
+        def _on_config_entry_changed(*_args: Any, **_kwargs: Any) -> None:
+            self.invalidate_topology_cache()
+
+        if hasattr(self.hass, "bus") and hasattr(self.hass.bus, "async_listen"):
+            try:
+                from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
+            except ImportError:
+                EVENT_ENTITY_REGISTRY_UPDATED = "entity_registry_updated"
+            if not isinstance(EVENT_ENTITY_REGISTRY_UPDATED, str):
+                EVENT_ENTITY_REGISTRY_UPDATED = "entity_registry_updated"
+
+            try:
+                from homeassistant.helpers.device_registry import EVENT_DEVICE_REGISTRY_UPDATED
+            except ImportError:
+                EVENT_DEVICE_REGISTRY_UPDATED = "device_registry_updated"
+            if not isinstance(EVENT_DEVICE_REGISTRY_UPDATED, str):
+                EVENT_DEVICE_REGISTRY_UPDATED = "device_registry_updated"
+
+            try:
+                from homeassistant.const import EVENT_SERVICE_REGISTERED
+            except ImportError:
+                EVENT_SERVICE_REGISTERED = "service_registered"
+            if not isinstance(EVENT_SERVICE_REGISTERED, str):
+                EVENT_SERVICE_REGISTERED = "service_registered"
+
+            for evt_name, handler in (
+                (EVENT_ENTITY_REGISTRY_UPDATED, _on_entity_registry_updated),
+                (EVENT_DEVICE_REGISTRY_UPDATED, _on_device_registry_updated),
+                (EVENT_SERVICE_REGISTERED, _on_service_registered),
+            ):
+                try:
+                    unsub = self.hass.bus.async_listen(evt_name, handler)
+                    if callable(unsub):
+                        self._topology_unsubs.append(unsub)
+                except Exception as err:
+                    _LOGGER.debug("Could not attach topology listener for %s: %s", evt_name, err)
+
+        try:
+            from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED
+            from homeassistant.helpers.dispatcher import async_dispatcher_connect
+
+            unsub_cfg = async_dispatcher_connect(
+                self.hass, SIGNAL_CONFIG_ENTRY_CHANGED, _on_config_entry_changed
+            )
+            if callable(unsub_cfg):
+                self._topology_unsubs.append(unsub_cfg)
+        except Exception as err:
+            _LOGGER.debug("Config entry dispatcher listener unavailable: %s", err)
 
     def set_rules_manager(self, rules_manager: Any) -> None:
         """Set the user behavioral rules manager."""
@@ -167,6 +428,50 @@ class AudioHandoffManager:
                     "name": attrs.get("friendly_name", eid),
                 })
 
+        # Collect Control4 / Matrix *_input_gain friendly names for input-to-player auto-inference
+        input_gain_labels: list[tuple[str, str, int | None]] = []
+        if hasattr(self.hass, "states"):
+            for n_st in self.hass.states.async_all("number"):
+                n_eid = str(n_st.entity_id or "").lower()
+                n_friendly = str((n_st.attributes or {}).get("friendly_name") or "")
+                if (
+                    n_eid.endswith("_input_gain")
+                    or "_input_gain_" in n_eid
+                    or n_friendly.lower().endswith("input gain")
+                ):
+                    cleaned_lbl = _clean_input_gain_label(n_friendly, n_eid)
+                    idx_match = re.search(r"input_gain_(\d+)$", n_eid)
+                    if not idx_match:
+                        idx_match = re.search(r"(?:^|\b)input\s+(\d+)\b", cleaned_lbl, flags=re.IGNORECASE)
+                    inp_num = int(idx_match.group(1)) if idx_match else None
+                    if cleaned_lbl:
+                        input_gain_labels.append((cleaned_lbl, n_eid, inp_num))
+
+        def _match_streamer_by_label(label: str) -> str | None:
+            lbl_low = label.strip().lower()
+            lbl_slug = re.sub(r"[^a-z0-9]+", "_", lbl_low).strip("_")
+            if not lbl_slug:
+                return None
+            # 1. Exact slug or friendly name match
+            for st in avail_streamers:
+                eid = str(st.get("entity_id") or "")
+                obj_id = eid.split(".", 1)[-1].lower()
+                st_name = str(st.get("name") or "").strip().lower()
+                if obj_id == lbl_slug or st_name == lbl_low:
+                    return eid
+            # 2. Substring / token match (prefer non-matrix streamers)
+            lbl_tokens = {t for t in lbl_slug.split("_") if len(t) >= 3 and t not in ("input", "audio", "source", "gain")}
+            if lbl_tokens:
+                for st in avail_streamers:
+                    eid = str(st.get("entity_id") or "")
+                    if is_matrix_entity(eid, str(st.get("platform") or "")):
+                        continue
+                    obj_id = eid.split(".", 1)[-1].lower()
+                    st_name = str(st.get("name") or "").strip().lower()
+                    if lbl_slug in obj_id or lbl_low in st_name or all(t in obj_id or t in st_name for t in lbl_tokens):
+                        return eid
+            return None
+
         for src in shared_sources:
             src_clean = str(src).strip()
             if not src_clean or src_clean in mappings:
@@ -183,6 +488,32 @@ class AudioHandoffManager:
                     mappings[src_clean] = eid
                     break
             else:
+                # Try Control4 *_input_gain friendly name auto-inference
+                inferred_from_gain: str | None = None
+                src_num_match = re.match(r"^(?:input|source|ch|channel)\s*(\d+)$", src_low)
+                src_num = int(src_num_match.group(1)) if src_num_match else None
+                for gain_lbl, _gain_eid, gain_num in input_gain_labels:
+                    gain_low = gain_lbl.lower()
+                    # Match by input number (e.g. "Input 1" <-> input_gain_1 named "Spotify Bridge Input Gain")
+                    # or by label overlap (e.g. "Bridge" <-> "Spotify Bridge Input Gain")
+                    num_matched = src_num is not None and gain_num == src_num
+                    lbl_matched = (
+                        gain_low == src_low
+                        or src_low in gain_low
+                        or gain_low in src_low
+                    )
+                    if not (num_matched or lbl_matched):
+                        continue
+                    # Extract candidate label (strip leading "Input N - " if present)
+                    cand_lbl = re.sub(r"^(?:input|source)\s*\d+\s*[-:]?\s*", "", gain_lbl, flags=re.IGNORECASE).strip()
+                    matched_eid = _match_streamer_by_label(cand_lbl or gain_lbl)
+                    if matched_eid:
+                        inferred_from_gain = matched_eid
+                        break
+                if inferred_from_gain:
+                    mappings[src_clean] = inferred_from_gain
+                    continue
+
                 # Secondary heuristic: e.g. "Server" -> music_assistant / vlc_telnet / mopidy
                 if src_low in ("server", "media server", "music assistant", "stream 1"):
                     for target_sub in ("music_assistant", "vlc_telnet", "mopidy"):
@@ -248,6 +579,17 @@ class AudioHandoffManager:
         except Exception as ex:
             _LOGGER.debug("Could not resolve entity registry platform for %s: %s", player_eid, ex)
 
+        # Inspect live supported_features for standard HA MediaPlayerEntityFeature.BROWSE_MEDIA
+        st_browse_supported = False
+        if hasattr(self.hass, "states"):
+            st_obj = self.hass.states.get(player_eid)
+            if st_obj is not None:
+                try:
+                    feat = int((st_obj.attributes or {}).get("supported_features") or 0)
+                    st_browse_supported = bool(feat & _BROWSE_MEDIA_FEATURE_BIT)
+                except (TypeError, ValueError):
+                    st_browse_supported = False
+
         # Check for Music Assistant platform or registered service
         if plat in ("music_assistant", "mass") or (
             self.hass.services.has_service("music_assistant", "play_media")
@@ -259,7 +601,7 @@ class AudioHandoffManager:
                 "display_name": "Music Assistant",
                 "service": "music_assistant.play_media" if self.hass.services.has_service("music_assistant", "play_media") else "media_player.play_media",
                 "supported_media_types": ["playlist", "radio", "artist", "album", "track", "music"],
-                "supports_browse": self.hass.services.has_service("music_assistant", "get_library"),
+                "supports_browse": self.hass.services.has_service("music_assistant", "get_library") or st_browse_supported,
                 "supports_search": self.hass.services.has_service("music_assistant", "search"),
                 "supports_voice": False,
             }
@@ -324,7 +666,7 @@ class AudioHandoffManager:
                 "display_name": "Google Cast / TV",
                 "service": "media_player.play_media",
                 "supported_media_types": ["music", "url", "channel"],
-                "supports_browse": False,
+                "supports_browse": st_browse_supported,
                 "supports_search": False,
                 "supports_voice": False,
             }
@@ -337,7 +679,7 @@ class AudioHandoffManager:
                 "display_name": "Yamaha MusicCast",
                 "service": "media_player.play_media",
                 "supported_media_types": ["music", "net_radio", "url"],
-                "supports_browse": False,
+                "supports_browse": st_browse_supported,
                 "supports_search": False,
                 "supports_voice": False,
             }
@@ -350,7 +692,7 @@ class AudioHandoffManager:
             "display_name": display_name,
             "service": "media_player.play_media",
             "supported_media_types": ["music", "custom"],
-            "supports_browse": False,
+            "supports_browse": st_browse_supported,
             "supports_search": False,
             "supports_voice": False,
         }
@@ -361,8 +703,10 @@ class AudioHandoffManager:
         media_type: str = "playlist",
         search_query: str | None = None,
         limit: int = 40,
+        media_content_id: str | None = None,
+        media_content_type: str | None = None,
     ) -> dict[str, Any]:
-        """Dynamically query media library items from the underlying service provider."""
+        """Dynamically query media library items from Music Assistant or standard HA media_player.browse_media."""
         # Normalize media_type to a valid Music Assistant MediaType
         m_type_raw = str(media_type or "playlist").lower().strip()
         if m_type_raw in ("playlists", "playlist"):
@@ -382,8 +726,8 @@ class AudioHandoffManager:
         profile = self.get_player_service_profile(player_entity_id) if player_entity_id else {}
         provider = profile.get("provider", "")
 
-        # Allow browsing Music Assistant if the player is backed by MASS or whenever MASS is installed in HA
-        if (provider == "music_assistant" or has_mass_service) and has_mass_service:
+        # 1. Music Assistant library query (when player is MASS or no explicit player_entity_id was provided)
+        if not media_content_id and has_mass_service and (provider == "music_assistant" or not player_entity_id):
             mass_entries = self.hass.config_entries.async_entries("music_assistant")
             if not mass_entries:
                 mass_entries = self.hass.config_entries.async_entries("mass")
@@ -432,6 +776,8 @@ class AudioHandoffManager:
                                 "id": uri,
                                 "name": name,
                                 "media_type": norm_type,
+                                "can_play": True,
+                                "can_expand": False,
                                 "artist": art,
                                 "image": img or "",
                             })
@@ -451,6 +797,69 @@ class AudioHandoffManager:
                         "provider": "music_assistant",
                         "items": [],
                     }
+
+        # 2. Standard Home Assistant media_player.browse_media (Sonos, Plex, Jellyfin, Spotify, MusicCast, Radio Browser, etc.)
+        if player_entity_id:
+            browse_node: Any = None
+            browse_err: str | None = None
+
+            if self.hass.services.has_service("media_player", "browse_media"):
+                try:
+                    svc_payload: dict[str, Any] = {"entity_id": player_entity_id}
+                    if media_content_type:
+                        svc_payload["media_content_type"] = media_content_type
+                    if media_content_id:
+                        svc_payload["media_content_id"] = media_content_id
+                    svc_resp = await self.hass.services.async_call(
+                        "media_player",
+                        "browse_media",
+                        svc_payload,
+                        blocking=True,
+                        return_response=True,
+                    )
+                    if isinstance(svc_resp, dict):
+                        browse_node = svc_resp.get(player_entity_id, svc_resp)
+                except Exception as err:
+                    browse_err = str(err)
+                    _LOGGER.debug("media_player.browse_media service call failed for %s: %s", player_entity_id, err)
+
+            if browse_node is None:
+                try:
+                    ent_comp = (self.hass.data or {}).get("entity_components", {}).get("media_player")
+                    ent_obj = ent_comp.get_entity(player_entity_id) if ent_comp and hasattr(ent_comp, "get_entity") else None
+                    if ent_obj and hasattr(ent_obj, "async_browse_media"):
+                        browse_node = await ent_obj.async_browse_media(
+                            media_content_type or None,
+                            media_content_id or None,
+                        )
+                except Exception as err:
+                    browse_err = str(err)
+                    _LOGGER.debug("Entity async_browse_media failed for %s: %s", player_entity_id, err)
+
+            if browse_node is not None:
+                root_title, items = _normalize_browse_media_children(browse_node)
+                if search_query:
+                    sq = str(search_query).strip().lower()
+                    items = [it for it in items if sq in str(it.get("name") or "").lower()]
+                if limit and limit > 0:
+                    items = items[:limit]
+                return {
+                    "success": True,
+                    "provider": provider or "media_player",
+                    "player_entity_id": player_entity_id,
+                    "media_type": media_content_type or media_type,
+                    "media_content_id": media_content_id or "",
+                    "title": root_title,
+                    "items": items,
+                }
+
+            if browse_err:
+                return {
+                    "success": False,
+                    "error": browse_err,
+                    "provider": provider or "media_player",
+                    "items": [],
+                }
 
         return {
             "success": False,
@@ -510,17 +919,23 @@ class AudioHandoffManager:
                 seen_cand_eids.add(peid)
                 all_candidate_players.append(p)
 
-        # Ensure all media_players across Home Assistant are accessible candidates
+        # Ensure all non-ghost media_players across Home Assistant are accessible candidates
         if hasattr(self.hass, "states"):
-            for st in self.hass.states.async_all("media_player"):
-                if st.entity_id not in seen_cand_eids:
-                    seen_cand_eids.add(st.entity_id)
-                    all_candidate_players.append({
-                        "entity_id": st.entity_id,
-                        "name": (st.attributes or {}).get("friendly_name", st.entity_id),
-                        "platform": "",
-                        "state": st.state,
-                    })
+            all_mp_states = list(self.hass.states.async_all("media_player"))
+            all_mp_eids = {s.entity_id.lower() for s in all_mp_states}
+            for st in all_mp_states:
+                if st.entity_id in seen_cand_eids:
+                    continue
+                plat = self.get_player_service_profile(st.entity_id).get("platform", "")
+                if _is_ephemeral_or_ghost_player(st.entity_id, st.state, plat, all_mp_eids):
+                    continue
+                seen_cand_eids.add(st.entity_id)
+                all_candidate_players.append({
+                    "entity_id": st.entity_id,
+                    "name": (st.attributes or {}).get("friendly_name", st.entity_id),
+                    "platform": plat,
+                    "state": st.state,
+                })
 
         all_candidate_players.sort(key=lambda x: str(x.get("name") or x.get("entity_id", "")).lower())
 
@@ -571,6 +986,36 @@ class AudioHandoffManager:
             {**f, "scope": "shared"} for f in (self._favorites_data.get("shared_favorites") or [])
         ]
 
+        # Compact candidate_players: compute service_profile once per player (avoids 2x registry lookups)
+        compact_candidates: list[dict[str, Any]] = []
+        for p in all_candidate_players:
+            peid = p["entity_id"]
+            prof = self.get_player_service_profile(peid)
+            compact_candidates.append({
+                "entity_id": peid,
+                "name": p.get("name") or peid,
+                "platform": prof.get("platform") or p.get("platform", ""),
+                "state": p.get("state", "unknown"),
+                "service_profile": {
+                    "provider": prof.get("provider", "media_player"),
+                    "display_name": prof.get("display_name", "Media Player"),
+                    "supports_browse": bool(prof.get("supports_browse")),
+                    "supports_voice": bool(prof.get("supports_voice")),
+                },
+            })
+
+        # Strip empty companion_controls keys on zones to keep JSON payload lean (<100ms load)
+        def _slim_zone(z: dict[str, Any]) -> dict[str, Any]:
+            cc = z.get("companion_controls") or {}
+            slim_cc = {k: v for k, v in cc.items() if v}
+            out = {k: v for k, v in z.items() if k != "companion_controls"}
+            if slim_cc:
+                out["companion_controls"] = slim_cc
+            return out
+
+        slim_zones = [_slim_zone(z) for z in matrix_zones]
+        slim_tvs = [_slim_zone(t) for t in tv_players]
+
         return {
             "success": True,
             "user_id": uid,
@@ -578,27 +1023,14 @@ class AudioHandoffManager:
             "default_zone": default_zone,
             "household_default_zone": rules.get("media_default_zone") or "",
             "unjoin_input": unjoin_input,
-            "zones": matrix_zones,
-            "matrix_zones": matrix_zones,
+            "zones": slim_zones,
             "shared_sources": shared_sources,
             "effective_mappings": effective_mappings,
-            "input_mappings": effective_mappings,
-            "explicit_input_mappings": self.get_input_mappings(),
             "mapped_players_state": mapped_players_state,
-            "candidate_players": [
-                {
-                    "entity_id": p["entity_id"],
-                    "name": p.get("name") or p["entity_id"],
-                    "platform": self.get_player_service_profile(p["entity_id"]).get("platform", p.get("platform", "")),
-                    "state": p.get("state", "unknown"),
-                    "service_profile": self.get_player_service_profile(p["entity_id"]),
-                }
-                for p in all_candidate_players
-            ],
-            "tv_cinema_players": tv_players,
+            "candidate_players": compact_candidates,
+            "tv_cinema_players": slim_tvs,
+            "input_gains": zones_data.get("input_gains", []),
             "favorites": user_favs_tagged + shared_favs_tagged,
-            "user_favorites": user_favs_tagged,
-            "shared_favorites": shared_favs_tagged,
         }
 
     async def async_add_user_favorite(
@@ -892,13 +1324,168 @@ class AudioHandoffManager:
             _LOGGER.debug("Could not evaluate quiet hours: %s", q_err)
             return (False, 100, "")
 
-    async def async_get_active_media_zones(self) -> dict[str, Any]:
-        """Discover active media players, matrix amplifier zones, and input streamers."""
-        matrix_zones: list[dict[str, Any]] = []
-        streamers: list[dict[str, Any]] = []
-        tv_players: list[dict[str, Any]] = []
-        other_players: list[dict[str, Any]] = []
+    def _discover_companion_controls(
+        self,
+        ent_reg: Any,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Single-pass discovery of DSP presets, 5-band EQ, Max Volume, tone switches, and input gains."""
+        companions: list[dict[str, Any]] = []
+        input_gains: list[dict[str, Any]] = []
+        if not hasattr(self.hass, "states"):
+            return companions, input_gains
 
+        def _reg_meta(eid: str) -> tuple[str, str, str]:
+            if not ent_reg:
+                return ("", "", "")
+            try:
+                entry = ent_reg.async_get(eid)
+                if entry:
+                    return (
+                        _safe_str(getattr(entry, "device_id", None)),
+                        _safe_str(getattr(entry, "unique_id", None)),
+                        _safe_str(getattr(entry, "platform", None)),
+                    )
+            except Exception:
+                pass
+            return ("", "", "")
+
+        # 1. Select entities -> DSP presets / sound modes / output modes
+        for st in self.hass.states.async_all("select"):
+            eid = st.entity_id
+            eid_l = eid.lower()
+            if any(tok in eid_l for tok in _DSP_SELECT_TOKENS):
+                dev_id, uid, plat = _reg_meta(eid)
+                attrs = st.attributes or {}
+                companions.append({
+                    "kind": "dsp_preset",
+                    "entity_id": eid,
+                    "name": attrs.get("friendly_name", eid),
+                    "device_id": dev_id,
+                    "unique_id": uid,
+                    "platform": plat,
+                })
+
+        # 2. Number entities -> Input Gain, Max Volume, 5-band PEQ / Tone EQ
+        for st in self.hass.states.async_all("number"):
+            eid = st.entity_id
+            eid_l = eid.lower()
+            attrs = st.attributes or {}
+            fname = str(attrs.get("friendly_name") or eid)
+            if (
+                eid_l.endswith("_input_gain")
+                or "_input_gain_" in eid_l
+                or fname.lower().endswith("input gain")
+            ):
+                dev_id, uid, plat = _reg_meta(eid)
+                input_gains.append({
+                    "entity_id": eid,
+                    "name": fname,
+                    "source_label": _clean_input_gain_label(fname, eid),
+                    "device_id": dev_id,
+                    "unique_id": uid,
+                    "platform": plat,
+                })
+                continue
+
+            kind = ""
+            if any(tok in eid_l for tok in _MAX_VOLUME_NUMBER_TOKENS):
+                kind = "max_volume"
+            elif any(tok in eid_l for tok in _EQ_NUMBER_TOKENS):
+                kind = "eq_band"
+            if kind:
+                dev_id, uid, plat = _reg_meta(eid)
+                companions.append({
+                    "kind": kind,
+                    "entity_id": eid,
+                    "name": fname,
+                    "device_id": dev_id,
+                    "unique_id": uid,
+                    "platform": plat,
+                })
+
+        # 3. Switch entities -> Loudness / Enhancer / Extra Bass / Pure Direct
+        for st in self.hass.states.async_all("switch"):
+            eid = st.entity_id
+            eid_l = eid.lower()
+            if any(tok in eid_l for tok in _TONE_SWITCH_TOKENS):
+                dev_id, uid, plat = _reg_meta(eid)
+                attrs = st.attributes or {}
+                companions.append({
+                    "kind": "tone_switch",
+                    "entity_id": eid,
+                    "name": attrs.get("friendly_name", eid),
+                    "device_id": dev_id,
+                    "unique_id": uid,
+                    "platform": plat,
+                })
+
+        return companions, input_gains
+
+    @staticmethod
+    def _match_zone_companions(
+        zone_eid: str,
+        zone_device_id: str,
+        zone_unique_id: str,
+        companions: list[dict[str, Any]],
+        shared_device_ids: set[str],
+    ) -> dict[str, Any]:
+        """Match DSP presets, EQ bands, Max Volume, and tone switches for a zone without cross-device leakage."""
+        zone_obj = zone_eid.split(".", 1)[-1].lower()
+        # Derive canonical Control4/zone unique_id prefix (strip trailing _zone / _media_player if present)
+        uid_prefix = zone_unique_id.lower()
+        for suffix in ("_media_player", "_zone", "_player"):
+            if uid_prefix.endswith(suffix) and len(uid_prefix) > len(suffix):
+                uid_prefix = uid_prefix[: -len(suffix)]
+                break
+
+        dsp_presets: list[dict[str, Any]] = []
+        eq_bands: list[dict[str, Any]] = []
+        max_volume: dict[str, Any] | None = None
+        tone_switches: list[dict[str, Any]] = []
+
+        for comp in companions:
+            c_eid = comp["entity_id"]
+            c_obj = c_eid.split(".", 1)[-1].lower()
+            c_dev = comp.get("device_id") or ""
+            c_uid = (comp.get("unique_id") or "").lower()
+
+            matched = False
+            # 1. Strongest: unique_id prefix match (safe even when multiple zones share a chassis device)
+            if uid_prefix and c_uid and c_uid.startswith(f"{uid_prefix}_"):
+                matched = True
+            # 2. Device match: exact device_id when device is dedicated to this zone,
+            #    or combined with object_id prefix when multiple zones share one chassis device
+            elif zone_device_id and c_dev and c_dev == zone_device_id:
+                if zone_device_id not in shared_device_ids or c_obj.startswith(f"{zone_obj}_"):
+                    matched = True
+            # 3. Fallback when device_id is absent on either entity: strict object_id prefix
+            elif (not zone_device_id or not c_dev) and zone_obj and c_obj.startswith(f"{zone_obj}_"):
+                matched = True
+
+            if not matched:
+                continue
+
+            item = {"entity_id": c_eid, "name": comp["name"]}
+            kind = comp["kind"]
+            if kind == "dsp_preset":
+                dsp_presets.append(item)
+            elif kind == "eq_band":
+                eq_bands.append(item)
+            elif kind == "max_volume" and max_volume is None:
+                max_volume = item
+            elif kind == "tone_switch":
+                tone_switches.append(item)
+
+        eq_bands.sort(key=lambda x: x["entity_id"])
+        return {
+            "dsp_presets": dsp_presets,
+            "eq_bands": eq_bands,
+            "max_volume": max_volume,
+            "tone_switches": tone_switches,
+        }
+
+    def _build_media_topology_cache(self) -> dict[str, Any]:
+        """Build and cache structural media topology (registry, areas, ghost filtering, companions)."""
         try:
             from homeassistant.helpers import entity_registry as er
 
@@ -907,50 +1494,226 @@ class AudioHandoffManager:
             _LOGGER.debug("Could not get entity registry for audio zones: %s", reg_err)
             ent_reg = None
 
-        for state in self.hass.states.async_all("media_player"):
+        try:
+            from homeassistant.helpers import device_registry as dr
+
+            dev_reg = dr.async_get(self.hass)
+        except Exception:
+            dev_reg = None
+
+        try:
+            from homeassistant.helpers import area_registry as ar
+
+            area_reg = ar.async_get(self.hass)
+        except Exception:
+            area_reg = None
+
+        all_mp_states = list(self.hass.states.async_all("media_player")) if hasattr(self.hass, "states") else []
+        all_mp_eids = {s.entity_id.lower() for s in all_mp_states}
+
+        raw_records: list[dict[str, Any]] = []
+        device_zone_counts: dict[str, int] = {}
+
+        for state in all_mp_states:
             entity_id = state.entity_id
             attrs = state.attributes or {}
             platform = ""
-            area_id = attrs.get("area_id")
+            area_id = _safe_str(attrs.get("area_id")) or None
+            device_id = ""
+            unique_id = ""
 
             if ent_reg:
                 entry = ent_reg.async_get(entity_id)
                 if entry:
-                    platform_val = getattr(entry, "platform", "")
-                    if isinstance(platform_val, str):
-                        platform = platform_val
-                    entry_area = getattr(entry, "area_id", None)
-                    if isinstance(entry_area, str) and entry_area:
+                    plat_val = _safe_str(getattr(entry, "platform", None))
+                    if plat_val:
+                        platform = plat_val
+                    device_id = _safe_str(getattr(entry, "device_id", None))
+                    unique_id = _safe_str(getattr(entry, "unique_id", None))
+                    entry_area = _safe_str(getattr(entry, "area_id", None))
+                    if entry_area:
                         area_id = entry_area
+                    elif device_id and dev_reg:
+                        try:
+                            dev = dev_reg.async_get(device_id)
+                            dev_area = _safe_str(getattr(dev, "area_id", None)) if dev else ""
+                            if dev_area:
+                                area_id = dev_area
+                        except Exception:
+                            pass
 
-            entry_info = {
-                "entity_id": entity_id,
-                "name": attrs.get("friendly_name", entity_id),
-                "state": state.state,
-                "area_id": area_id,
-                "source": attrs.get("source"),
-                "source_list": attrs.get("source_list", []),
-                "volume_level": attrs.get("volume_level"),
-                "is_volume_muted": attrs.get("is_volume_muted", False),
-                "platform": platform,
-            }
+            if _is_ephemeral_or_ghost_player(entity_id, state.state, platform, all_mp_eids):
+                continue
 
-            # Classify zone
+            area_name = ""
+            if area_id and area_reg:
+                try:
+                    area_obj = area_reg.async_get_area(area_id)
+                    area_name = _safe_str(getattr(area_obj, "name", None)) if area_obj else ""
+                except Exception:
+                    pass
+
+            if device_id:
+                device_zone_counts[device_id] = device_zone_counts.get(device_id, 0) + 1
+
+            # Classify zone bucket
             if is_matrix_entity(entity_id, platform):
-                matrix_zones.append(entry_info)
+                bucket = "matrix_zones"
             elif "bridge" in entity_id or "streamer" in entity_id or platform in ("alexa_media", "music_assistant", "mass"):
-                streamers.append(entry_info)
+                bucket = "input_streamers"
             elif is_tv_cinema_player(entity_id, attrs):
-                tv_players.append(entry_info)
+                bucket = "tv_cinema_players"
             else:
-                other_players.append(entry_info)
+                bucket = "other_players"
+
+            raw_records.append({
+                "entity_id": entity_id,
+                "platform": platform,
+                "area_id": area_id,
+                "area_name": area_name,
+                "device_id": device_id,
+                "unique_id": unique_id,
+                "bucket": bucket,
+            })
+
+        companions, input_gains = self._discover_companion_controls(ent_reg)
+        shared_device_ids = {d for d, cnt in device_zone_counts.items() if cnt > 1}
+
+        buckets: dict[str, list[dict[str, Any]]] = {
+            "matrix_zones": [],
+            "input_streamers": [],
+            "tv_cinema_players": [],
+            "other_players": [],
+        }
+
+        for rec in raw_records:
+            comp_ctrl = self._match_zone_companions(
+                zone_eid=rec["entity_id"],
+                zone_device_id=rec["device_id"],
+                zone_unique_id=rec["unique_id"],
+                companions=companions,
+                shared_device_ids=shared_device_ids,
+            )
+            buckets[rec["bucket"]].append({
+                "entity_id": rec["entity_id"],
+                "platform": rec["platform"],
+                "area_id": rec["area_id"],
+                "area_name": rec["area_name"],
+                "device_id": rec["device_id"],
+                "companion_controls": comp_ctrl,
+            })
 
         return {
-            "matrix_zones": matrix_zones,
-            "input_streamers": streamers,
-            "tv_cinema_players": tv_players,
-            "other_players": other_players,
-            "has_matrix_amp": len(matrix_zones) > 0,
+            "buckets": buckets,
+            "input_gains": input_gains,
+        }
+
+    def _hydrate_companion_controls(
+        self,
+        comp_ctrl: dict[str, Any],
+        player_attrs: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Overlay live HA state values onto cached companion DSP/EQ/Max-Vol/Switch descriptors."""
+        def _hydrate_item(item: dict[str, Any]) -> dict[str, Any]:
+            st = self.hass.states.get(item["entity_id"]) if hasattr(self.hass, "states") else None
+            attrs = (st.attributes or {}) if st else {}
+            out = {
+                "entity_id": item["entity_id"],
+                "name": attrs.get("friendly_name") or item["name"],
+                "state": st.state if st else "unknown",
+            }
+            for k in ("min", "max", "step", "unit_of_measurement", "options"):
+                if k in attrs:
+                    out[k] = attrs[k]
+            return out
+
+        hydrated: dict[str, Any] = {
+            "dsp_presets": [_hydrate_item(x) for x in comp_ctrl.get("dsp_presets", [])],
+            "eq_bands": [_hydrate_item(x) for x in comp_ctrl.get("eq_bands", [])],
+            "max_volume": _hydrate_item(comp_ctrl["max_volume"]) if comp_ctrl.get("max_volume") else None,
+            "tone_switches": [_hydrate_item(x) for x in comp_ctrl.get("tone_switches", [])],
+        }
+        sound_mode_list = player_attrs.get("sound_mode_list")
+        if isinstance(sound_mode_list, list) and sound_mode_list:
+            hydrated["sound_mode"] = player_attrs.get("sound_mode")
+            hydrated["sound_mode_list"] = list(sound_mode_list)
+        return hydrated
+
+    async def async_get_active_media_zones(self) -> dict[str, Any]:
+        """Discover active media players, matrix amplifier zones, TVs/projectors, and companion controls (cached)."""
+        all_mp_states = list(self.hass.states.async_all("media_player")) if hasattr(self.hass, "states") else []
+        mp_states_by_id = {s.entity_id: s for s in all_mp_states}
+        fingerprint = frozenset(mp_states_by_id.keys())
+        if self._topology_cache is None or self._topology_cache_fingerprint != fingerprint:
+            self._topology_cache = self._build_media_topology_cache()
+            self._topology_cache_fingerprint = fingerprint
+
+        cached = self._topology_cache
+        result_buckets: dict[str, list[dict[str, Any]]] = {
+            "matrix_zones": [],
+            "input_streamers": [],
+            "tv_cinema_players": [],
+            "other_players": [],
+        }
+
+        for bucket_name, entries in cached["buckets"].items():
+            for meta in entries:
+                eid = meta["entity_id"]
+                st = mp_states_by_id.get(eid)
+                if st is None and hasattr(self.hass, "states"):
+                    st = self.hass.states.get(eid)
+                if st is None:
+                    continue
+                attrs = st.attributes or {}
+                friendly_name = attrs.get("friendly_name", eid)
+                entry_info: dict[str, Any] = {
+                    "entity_id": eid,
+                    "name": friendly_name,
+                    "state": st.state,
+                    "area_id": meta["area_id"],
+                    "area_name": meta["area_name"],
+                    "device_id": meta["device_id"],
+                    "source": attrs.get("source"),
+                    "source_list": attrs.get("source_list", []),
+                    "volume_level": attrs.get("volume_level"),
+                    "is_volume_muted": attrs.get("is_volume_muted", False),
+                    "platform": meta["platform"],
+                    "device_class": attrs.get("device_class"),
+                    "companion_controls": self._hydrate_companion_controls(
+                        meta["companion_controls"], attrs
+                    ),
+                }
+                if bucket_name == "tv_cinema_players":
+                    entry_info["app_name"] = attrs.get("app_name")
+                    entry_info["is_projector"] = (
+                        "projector" in eid.lower() or "projector" in str(friendly_name).lower()
+                    )
+                result_buckets[bucket_name].append(entry_info)
+
+        hydrated_input_gains: list[dict[str, Any]] = []
+        for ig in cached.get("input_gains", []):
+            st = self.hass.states.get(ig["entity_id"]) if hasattr(self.hass, "states") else None
+            if st is None:
+                continue
+            attrs = st.attributes or {}
+            hydrated_input_gains.append({
+                "entity_id": ig["entity_id"],
+                "name": attrs.get("friendly_name") or ig["name"],
+                "source_label": ig["source_label"],
+                "state": st.state,
+                "min": attrs.get("min"),
+                "max": attrs.get("max"),
+                "step": attrs.get("step"),
+                "unit_of_measurement": attrs.get("unit_of_measurement"),
+            })
+
+        return {
+            "matrix_zones": result_buckets["matrix_zones"],
+            "input_streamers": result_buckets["input_streamers"],
+            "tv_cinema_players": result_buckets["tv_cinema_players"],
+            "other_players": result_buckets["other_players"],
+            "input_gains": hydrated_input_gains,
+            "has_matrix_amp": len(result_buckets["matrix_zones"]) > 0,
         }
 
     async def async_audio_handoff(
@@ -1673,7 +2436,7 @@ class AudioHandoffManager:
             )
 
     def stop_listeners(self) -> None:
-        """Unsubscribe audio event listeners and cancel pending delayed-unduck tasks."""
+        """Unsubscribe audio event listeners, topology listeners, and cancel pending delayed-unduck tasks."""
         for attr in ("_migration_unsub", "_input_stop_unsub"):
             unsub = getattr(self, attr, None)
             setattr(self, attr, None)
@@ -1682,6 +2445,15 @@ class AudioHandoffManager:
                     unsub()
                 except Exception:
                     pass
+        for unsub in list(getattr(self, "_topology_unsubs", [])):
+            if callable(unsub):
+                try:
+                    unsub()
+                except Exception:
+                    pass
+        if hasattr(self, "_topology_unsubs"):
+            self._topology_unsubs.clear()
+        self.invalidate_topology_cache()
         for ud_task in list(getattr(self, "_unduck_tasks", set())):
             if not ud_task.done():
                 try:

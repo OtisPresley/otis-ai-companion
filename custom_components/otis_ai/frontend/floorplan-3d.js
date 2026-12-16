@@ -23,6 +23,12 @@ export const floorplanMixin = {
               <button type="button" class="zone-pill ${this._selectedFloorZone === "upper" ? "active" : ""}" data-zone="upper">Upper Level</button>
               <button type="button" class="zone-pill ${this._selectedFloorZone === "outdoor" ? "active" : ""}" data-zone="outdoor">Outdoor Only</button>
             </div>
+            <div class="fp-layer-pills" role="group" aria-label="Floor Plan Overlays">
+              <button type="button" class="fp-layer-pill btn-fp-layer ${this._fpLayerLights !== false ? "active" : ""}" data-layer="lights" title="Toggle Lighting Glow Overlay">💡 Lights</button>
+              <button type="button" class="fp-layer-pill btn-fp-layer ${this._fpLayerTemp === true ? "active" : ""}" data-layer="temp" title="Toggle Temperature Heatmap Overlay">🌡️ Temp</button>
+              <button type="button" class="fp-layer-pill btn-fp-layer ${this._fpLayerPresence !== false ? "active" : ""}" data-layer="presence" title="Toggle People &amp; Pet Presence Badges">👤 Presence</button>
+              <button type="button" class="fp-layer-pill btn-fp-layer ${this._fpLayerCameras !== false ? "active" : ""}" data-layer="cameras" title="Toggle Camera Live-Preview Popover">📷 Cameras</button>
+            </div>
           </div>
           <div class="floorplan-actions">
             ${!isControlOnly
@@ -81,6 +87,22 @@ export const floorplanMixin = {
               <span style="color: var(--otis-text-muted); font-size: 0.73rem;">Drag pins to position • Click any pin to inspect/remove • Drag walls to resize</span>
             </div>
             <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <button type="button" class="btn-toolbar" id="btn-toggle-wall-snap" style="padding: 4px 9px; ${this._editorSnapEnabled !== false ? "background: rgba(56,189,248,0.18); border-color: rgba(56,189,248,0.5); color: var(--otis-primary);" : ""}" title="Toggle Magnetic Wall-Snapping while dragging or resizing rooms">
+                🧲 Snap: ${this._editorSnapEnabled !== false ? "ON" : "OFF"}
+              </button>
+              <button type="button" class="btn-toolbar" id="btn-upload-trace-underlay" style="padding: 4px 9px;" title="Load a blueprint or floorplan image underneath to trace walls">
+                🖼️ ${this._fpTraceUnderlayUrl ? "Change Underlay" : "Trace Underlay"}
+              </button>
+              <input type="file" id="fp-trace-file-input" accept="image/*" style="display: none;" />
+              ${this._fpTraceUnderlayUrl
+                ? `
+                  <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 0.7rem; color: var(--otis-text-muted);">
+                    <span>Opacity</span>
+                    <input type="range" id="fp-trace-opacity" min="5" max="85" step="5" value="${Math.round((this._fpTraceUnderlayOpacity ?? 0.35) * 100)}" style="width: 66px; accent-color: var(--otis-primary);" />
+                  </label>
+                  <button type="button" class="btn-toolbar" id="btn-clear-trace-underlay" style="padding: 3px 7px; font-size: 0.7rem;" title="Remove trace underlay">✕</button>
+                `
+                : ""}
               <button type="button" class="btn-toolbar" id="btn-open-add-marker" style="padding: 4px 9px;" title="Add a device entity pin to the floor plan">
                 ➕ Add Entity
               </button>
@@ -144,14 +166,21 @@ export const floorplanMixin = {
               ${this._editorActive && isAdmin && !isControlOnly ? `<div class="editor-hud" id="editor-hud">📐 Pointer: --, --</div>` : ''}
               ${this._floorplanViewMode === '3d' && (!this._editorActive || isControlOnly) ? this._renderFloorplan3dControls(isControlOnly) : ''}
               <div class="floorplan-3d-stage" id="floorplan-3d-stage">
-                <div class="floorplan-3d-canvas" id="floorplan-canvas" style="--floorplan-azimuth: ${this._floorplanAzimuth}deg; --floorplan-pitch: ${this._floorplanPitch}deg; --wall-height: ${this._floorplanWallHeight || 28}px; aspect-ratio: ${this._selectedFloorZone === 'main' ? '1300 / 713' : (this._selectedFloorZone === 'upper' ? '1300 / 488' : '1300 / 1250')};">
+                <div class="floorplan-3d-canvas" id="floorplan-canvas" style="--floorplan-azimuth: ${this._floorplanAzimuth}deg; --floorplan-pitch: ${this._floorplanPitch}deg; --wall-height: ${this._floorplanWallHeight || 28}px; aspect-ratio: ${(() => { const b = this._getSvgZoneBounds(); const z = this._selectedFloorZone || 'all'; const vb = z === 'main' || z === 'outdoor' ? b.ground : (z === 'upper' ? b.upper : b.full); return `${vb[2]} / ${vb[3]}`; })()};">
+                  ${this._editorActive && this._fpTraceUnderlayUrl
+                    ? `<img class="floorplan-trace-underlay" src="${this._escapeHtml(this._fpTraceUnderlayUrl)}" alt="Blueprint Trace Underlay" style="opacity: ${Number(this._fpTraceUnderlayOpacity ?? 0.35)};" />`
+                    : ""}
                   ${this._floorplanSvg}
+                  <div class="floorplan-live-overlays" id="floorplan-live-overlays">
+                    ${this._renderFloorplanLiveOverlays()}
+                  </div>
                   <div class="floorplan-walls-overlay" id="floorplan-walls-overlay" style="${this._floorplanViewMode === '3d' && this._floorplanWallsEnabled !== false ? '' : 'display: none;'}">
                     ${this._renderFloorplan3dWalls()}
                   </div>
                   ${this._renderFloorplanPins()}
                 </div>
               </div>
+              ${this._fpCameraPreviewEid ? this._renderCameraPreviewPopover() : ""}
               ${this._editorActive && isAdmin && !isControlOnly && this._selectedEditorRoomId ? this._renderRoomInspector() : ""}
             </div>
             ${!this._editorActive && this._selectedRoomInfo
@@ -193,9 +222,12 @@ export const floorplanMixin = {
               if (!st) return "";
               const isOn = st.state === "on";
               const icon = st.attributes?.icon || (eid.startsWith("light.") ? "💡" : eid.startsWith("switch.") ? "🔌" : eid.startsWith("climate.") ? "🌡️" : "⚡");
+              const iconHtml = typeof icon === "string" && icon.includes(":")
+                ? `<ha-icon icon="${this._escapeHtml(icon)}" style="--mdc-icon-size: 15px; vertical-align: middle;"></ha-icon>`
+                : this._escapeHtml(icon);
               return `
                       <button type="button" class="subview-chip btn-quick-toggle" data-entity-id="${this._escapeHtml(eid)}" style="${isOn ? 'background: var(--otis-primary); color: #fff; border-color: var(--otis-primary);' : ''}">
-                        ${this._escapeHtml(icon)} ${this._escapeHtml(st.attributes?.friendly_name || eid.split(".")[1])} (${this._escapeHtml(st.state)})
+                        ${iconHtml} ${this._escapeHtml(st.attributes?.friendly_name || eid.split(".")[1])} (${this._escapeHtml(st.state)})
                       </button>
                     `;
             }).join("")}
@@ -308,7 +340,7 @@ export const floorplanMixin = {
     `;
   },
 
-  _getFloorplanRooms() {
+  _getFloorplanRooms(includeOutdoor = false) {
     const rooms = [];
     if (!this._floorplanSvg) return rooms;
     const gRegex = /<g\b[^>]*\bclass="[^"]*room-group[^"]*"[^>]*\bdata-area-id="([^"]+)"[^>]*\bdata-zone="([^"]+)"[^>]*>([\s\S]*?)<\/g>/gi;
@@ -316,16 +348,16 @@ export const floorplanMixin = {
     while ((gMatch = gRegex.exec(this._floorplanSvg)) !== null) {
       const rid = gMatch[1];
       const zone = gMatch[2];
-      // Only indoor rooms have raised 3D glass walls - skip outdoor perimeter
-      if (zone === "outdoor") continue;
+      // Only indoor rooms have raised 3D glass walls unless outdoor requested
+      if (!includeOutdoor && zone === "outdoor") continue;
       const inner = gMatch[3];
       const rectMatch = /<rect\b[^>]*>/i.exec(inner);
       if (rectMatch) {
         const tag = rectMatch[0];
-        const xMatch = tag.match(/\bx="([^"]+)"/);
-        const yMatch = tag.match(/\by="([^"]+)"/);
-        const wMatch = tag.match(/\bwidth="([^"]+)"/);
-        const hMatch = tag.match(/\bheight="([^"]+)"/);
+        const xMatch = tag.match(/\sx="([^"]+)"/);
+        const yMatch = tag.match(/\sy="([^"]+)"/);
+        const wMatch = tag.match(/\swidth="([^"]+)"/);
+        const hMatch = tag.match(/\sheight="([^"]+)"/);
         if (xMatch && yMatch && wMatch && hMatch) {
           rooms.push({
             id: rid,
@@ -341,28 +373,68 @@ export const floorplanMixin = {
     return rooms;
   },
 
+  _getSvgZoneBounds() {
+    const svg = this._floorplanSvg || "";
+    const parseVb = (raw, fallback) => {
+      if (!raw) return fallback;
+      const parts = String(raw).trim().split(/[\s,]+/).map(Number);
+      if (parts.length === 4 && parts.every((n) => Number.isFinite(n)) && parts[2] > 0 && parts[3] > 0) {
+        return parts;
+      }
+      return fallback;
+    };
+
+    const fullAttr =
+      (/data-full-viewbox="([^"]+)"/i.exec(svg)?.[1]) ||
+      (/viewBox="([^"]+)"/i.exec(svg)?.[1]);
+    const full = parseVb(fullAttr, [0, 0, 1300, 1250]);
+
+    const groundAttr = /<g\b[^>]*id="plan-ground"[^>]*data-viewbox="([^"]+)"/i.exec(svg)?.[1]
+      || /<g\b[^>]*data-viewbox="([^"]+)"[^>]*id="plan-ground"/i.exec(svg)?.[1];
+    const upperAttr = /<g\b[^>]*id="plan-upper"[^>]*data-viewbox="([^"]+)"/i.exec(svg)?.[1]
+      || /<g\b[^>]*data-viewbox="([^"]+)"[^>]*id="plan-upper"/i.exec(svg)?.[1];
+
+    const allRooms = this._getFloorplanRooms(true);
+    const bandFromRooms = (zoneList, fallback) => {
+      const subset = allRooms.filter((r) => zoneList.includes(r.zone));
+      if (!subset.length) return fallback;
+      const minY = Math.min(...subset.map((r) => r.y));
+      const maxY = Math.max(...subset.map((r) => r.y + r.height));
+      const padTop = Math.min(20, minY);
+      const padBot = 24;
+      return [full[0], Math.max(0, minY - padTop), full[2], Math.max(120, maxY - minY + padTop + padBot)];
+    };
+
+    const ground = parseVb(groundAttr, bandFromRooms(["main", "outdoor"], [full[0], 0, full[2], Math.round(full[3] * 0.58)]));
+    const upper = parseVb(upperAttr, bandFromRooms(["upper"], [full[0], ground[1] + ground[3], full[2], Math.max(120, full[3] - (ground[1] + ground[3]))]));
+
+    const upperRooms = allRooms.filter((r) => r.zone === "upper");
+    const outdoorRooms = allRooms.filter((r) => r.zone === "outdoor");
+    const upperThresholdY = upperAttr
+      ? upper[1]
+      : upperRooms.length
+        ? Math.min(...upperRooms.map((r) => r.y)) - 10
+        : ground[1] + ground[3];
+    const outdoorThresholdY = outdoorRooms.length
+      ? Math.min(...outdoorRooms.map((r) => r.y))
+      : ground[1] + ground[3] * 0.8;
+
+    return { full, ground, upper, upperThresholdY, outdoorThresholdY };
+  },
+
   _renderFloorplan3dWalls() {
     const rooms = this._getFloorplanRooms();
     if (!rooms.length) return "";
 
     const curZone = this._selectedFloorZone || "all";
-    let vbX = 0, vbY = 0, vbW = 1300, vbH = 1250;
-    if (curZone === "main") {
-      vbX = 0; vbY = 17; vbW = 1300; vbH = 713;
-    } else if (curZone === "upper") {
-      vbX = 0; vbY = 737; vbW = 1300; vbH = 488;
-    } else {
-      const vbMatch = /viewBox="([^"]+)"/i.exec(this._floorplanSvg || "");
-      if (vbMatch) {
-        const parts = vbMatch[1].split(/[\s,]+/).map(Number);
-        if (parts.length === 4 && !isNaN(parts[2]) && parts[2] > 0) {
-          vbX = parts[0];
-          vbY = parts[1];
-          vbW = parts[2];
-          vbH = parts[3];
-        }
-      }
-    }
+    const bounds = this._getSvgZoneBounds();
+    const activeVb =
+      curZone === "main" || curZone === "outdoor"
+        ? bounds.ground
+        : curZone === "upper"
+          ? bounds.upper
+          : bounds.full;
+    const [vbX, vbY, vbW, vbH] = activeVb;
 
     return rooms
       .map((r) => {
@@ -397,6 +469,179 @@ export const floorplanMixin = {
         `;
       })
       .join("");
+  },
+
+  _renderFloorplanLiveOverlays() {
+    const showLights = this._fpLayerLights !== false;
+    const showTemp = this._fpLayerTemp === true;
+    const showPresence = this._fpLayerPresence !== false;
+    const showCameras = this._fpLayerCameras !== false;
+    if (!showLights && !showTemp && !showPresence && !showCameras) return "";
+
+    const rooms = this._getFloorplanRooms(true);
+    if (!rooms.length) return "";
+
+    const curZone = this._selectedFloorZone || "all";
+    const bounds = this._getSvgZoneBounds();
+    const activeVb =
+      curZone === "main" || curZone === "outdoor"
+        ? bounds.ground
+        : curZone === "upper"
+          ? bounds.upper
+          : bounds.full;
+    const [vbX, vbY, vbW, vbH] = activeVb;
+    const areasMap = this._capabilityMap?.areas || {};
+    const states = this._hass?.states || {};
+
+    return rooms
+      .map((r) => {
+        const isHidden =
+          (curZone === "main" && r.zone === "upper") ||
+          (curZone === "upper" && r.zone !== "upper") ||
+          (curZone === "outdoor" && r.zone !== "outdoor");
+        if (isHidden) return "";
+
+        const pctX = ((r.x - vbX) / vbW) * 100;
+        const pctY = ((r.y - vbY) / vbH) * 100;
+        const pctW = (r.width / vbW) * 100;
+        const pctH = (r.height / vbH) * 100;
+
+        const slug = r.id.toLowerCase().replace(/[^a-z0-9_]/g, "_");
+        const areaInfo = areasMap[r.id] || areasMap[slug] || {};
+        const areaEntities = Array.isArray(areaInfo.entities) ? areaInfo.entities : [];
+
+        // 1. Lighting Glow
+        let lightGlowHtml = "";
+        if (showLights) {
+          let onCount = 0;
+          let maxBri = 0;
+          for (const eid of areaEntities) {
+            if (!String(eid).startsWith("light.")) continue;
+            const st = states[eid];
+            if (st && st.state === "on") {
+              onCount += 1;
+              const bri = Number(st.attributes?.brightness);
+              maxBri = Math.max(maxBri, Number.isFinite(bri) ? bri / 255 : 0.75);
+            }
+          }
+          if (onCount > 0) {
+            const alpha = Math.min(0.42, 0.16 + maxBri * 0.22).toFixed(2);
+            lightGlowHtml = `<div class="fp-overlay-light-glow" style="background: radial-gradient(circle at 50% 50%, rgba(251, 191, 36, ${alpha}) 0%, rgba(251, 191, 36, 0.04) 72%, transparent 100%);"></div>`;
+          }
+        }
+
+        // 2. Temperature Heatmap
+        let tempOverlayHtml = "";
+        let tempBadgeHtml = "";
+        if (showTemp) {
+          let tempVal = null;
+          let tempUnit = "°F";
+          for (const eid of areaEntities) {
+            const st = states[eid];
+            if (!st) continue;
+            if (String(eid).startsWith("climate.") && st.attributes?.current_temperature != null) {
+              const v = Number(st.attributes.current_temperature);
+              if (Number.isFinite(v)) {
+                tempVal = v;
+                tempUnit = this._hass?.config?.unit_system?.temperature || "°F";
+                break;
+              }
+            }
+            if (String(eid).startsWith("sensor.") && st.attributes?.device_class === "temperature") {
+              const v = Number(st.state);
+              if (Number.isFinite(v)) {
+                tempVal = v;
+                tempUnit = st.attributes?.unit_of_measurement || "°F";
+                break;
+              }
+            }
+          }
+          if (tempVal !== null) {
+            const tempF = String(tempUnit).includes("C") ? (tempVal * 9) / 5 + 32 : tempVal;
+            const heatColor =
+              tempF < 67
+                ? "rgba(56, 189, 248, 0.22)"
+                : tempF <= 72
+                  ? "rgba(16, 185, 129, 0.2)"
+                  : tempF <= 76
+                    ? "rgba(245, 158, 11, 0.24)"
+                    : "rgba(239, 68, 68, 0.28)";
+            tempOverlayHtml = `<div class="fp-overlay-temp-wash" style="background: ${heatColor};"></div>`;
+            tempBadgeHtml = `<span class="fp-overlay-pill fp-temp-pill">🌡️ ${Math.round(tempVal)}${this._escapeHtml(tempUnit)}</span>`;
+          }
+        }
+
+        // 3. People / Pet Presence Badges
+        let presenceBadgeHtml = "";
+        if (showPresence) {
+          const presSt = states[`binary_sensor.otis_presence_${slug}`];
+          const personOn = presSt?.state === "on";
+          const petOn = Boolean(presSt?.attributes?.pet_present);
+          if (personOn || petOn) {
+            const badgeText = personOn && petOn ? "👤🐾" : personOn ? "👤" : "🐾";
+            const badgeTitle = personOn && petOn ? "Person & Pet Present" : personOn ? "Person Present" : "Pet Present";
+            presenceBadgeHtml = `<span class="fp-overlay-pill fp-presence-pill" title="${badgeTitle}">${badgeText}</span>`;
+          }
+        }
+
+        // 4. Camera Quick-Preview Badge
+        let camBadgeHtml = "";
+        if (showCameras && !this._editorActive) {
+          const camEid = areaEntities.find((eid) => String(eid).startsWith("camera.") && states[eid]);
+          if (camEid) {
+            const camName = states[camEid]?.attributes?.friendly_name || camEid;
+            camBadgeHtml = `<button type="button" class="fp-overlay-pill fp-cam-pill btn-fp-cam-preview" data-camera-id="${this._escapeHtml(camEid)}" title="Preview ${this._escapeHtml(camName)}">📷</button>`;
+          }
+        }
+
+        if (!lightGlowHtml && !tempOverlayHtml && !tempBadgeHtml && !presenceBadgeHtml && !camBadgeHtml) {
+          return "";
+        }
+
+        return `
+          <div class="fp-room-overlay-cell" style="left: ${pctX.toFixed(3)}%; top: ${pctY.toFixed(3)}%; width: ${pctW.toFixed(3)}%; height: ${pctH.toFixed(3)}%;">
+            ${lightGlowHtml}
+            ${tempOverlayHtml}
+            ${tempBadgeHtml || presenceBadgeHtml || camBadgeHtml
+              ? `<div class="fp-overlay-badges">${presenceBadgeHtml}${tempBadgeHtml}${camBadgeHtml}</div>`
+              : ""}
+          </div>
+        `;
+      })
+      .join("");
+  },
+
+  _renderCameraPreviewPopover() {
+    const camEid = this._fpCameraPreviewEid;
+    if (!camEid) return "";
+    const st = this._hass?.states?.[camEid];
+    const name = st?.attributes?.friendly_name || camEid;
+    const state = st?.state || "unknown";
+    const pic = st?.attributes?.entity_picture || "";
+    const ts = this._fpCameraPreviewTs || Date.now();
+    const imgSrc = pic ? `${pic}${pic.includes("?") ? "&" : "?"}_t=${ts}` : "";
+
+    return `
+      <div class="fp-camera-popover" id="fp-camera-popover">
+        <div class="fp-camera-popover-header">
+          <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
+            <span>📷</span>
+            <strong style="font-size: 0.82rem; color: var(--otis-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${this._escapeHtml(name)}</strong>
+            <span style="font-size: 0.66rem; padding: 1px 6px; border-radius: 999px; background: rgba(56,189,248,0.18); color: var(--otis-primary); text-transform: uppercase;">${this._escapeHtml(state)}</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 4px;">
+            <button type="button" class="btn-toolbar" id="btn-fp-cam-refresh" style="padding: 2px 7px; font-size: 0.7rem;" title="Refresh snapshot">🔄</button>
+            <button type="button" class="btn-toolbar" id="btn-fp-cam-more-info" data-camera-id="${this._escapeHtml(camEid)}" style="padding: 2px 8px; font-size: 0.7rem;" title="Open Full Live Stream">🔍 Stream</button>
+            <button type="button" class="btn-toolbar" id="btn-fp-cam-close" style="padding: 2px 7px; font-size: 0.7rem;" title="Close preview">✕</button>
+          </div>
+        </div>
+        <div class="fp-camera-popover-body">
+          ${imgSrc
+            ? `<img src="${this._escapeHtml(imgSrc)}" alt="${this._escapeHtml(name)}" style="width: 100%; height: auto; max-height: 220px; object-fit: cover; border-radius: 8px; display: block;" />`
+            : `<div style="padding: 24px; text-align: center; font-size: 0.76rem; color: var(--otis-text-muted);">No live snapshot available for ${this._escapeHtml(name)}</div>`}
+        </div>
+      </div>
+    `;
   },
 
   _renderRoomInspector() {
@@ -453,7 +698,6 @@ export const floorplanMixin = {
         </div>
         <div style="display: flex; gap: 6px; margin-top: 6px;">
           <button type="button" class="btn-modal-primary" id="btn-apply-inspector-dim" style="flex: 1; padding: 5px 8px; font-size: 0.74rem;">
-            ✓ Update Boundary
             ✓ Update Room
           </button>
           <button type="button" class="btn-toolbar" id="btn-delete-inspector-room" style="background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.35); padding: 5px 10px; font-size: 0.74rem; border-radius: 6px; cursor: pointer; display: flex; align-items: center; gap: 4px;">
@@ -465,16 +709,18 @@ export const floorplanMixin = {
   },
 
   _projectToIso(x, y) {
+    const bounds = this._getSvgZoneBounds();
     const originX = 650.0;
     const originY = 640.0;
     const scale = 0.58;
-    const cx = 680.0;
-    const cy = 385.0;
+    const cx = bounds.full[2] / 2.0;
+    const cy = bounds.ground[1] + bounds.ground[3] / 2.0;
     const cos30 = 0.866025;
     const sin30 = 0.500000;
-    const isUpper = y >= 720;
-    const yLoc = isUpper ? y - 720 : y;
-    const z = isUpper ? 320.0 : (y >= 580 ? -6.0 : 0.0);
+    const upperY = bounds.upperThresholdY;
+    const isUpper = Number.isFinite(upperY) && y >= upperY;
+    const yLoc = isUpper ? y - upperY : y;
+    const z = isUpper ? 320.0 : (y >= bounds.outdoorThresholdY ? -6.0 : 0.0);
     const dx = (x - cx) * scale;
     const dy = (yLoc - cy) * scale;
     const ix = originX + (dx - dy) * cos30;

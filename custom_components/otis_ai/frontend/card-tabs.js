@@ -81,7 +81,32 @@ export const tabsMixin = {
                       <div class="suggestion-desc">${this._escapeHtml(s.description || "").replace(/\n/g, "<br>")}</div>
                       ${s.action_type === "confirm_person_identity" || s.action_type === "confirm_room_transition" ? this._renderTrainingVerificationMedia(s) : ""}
                       <div class="suggestion-actions">
-                        ${s.action_type === "sentinel_alert_actions"
+                        ${s.action_type === "commission_device_picker" && Array.isArray(s.action_payload?.unassigned_devices)
+                  ? `
+                          <div style="display: flex; flex-direction: column; gap: 8px; width: 100%;">
+                            ${s.action_payload.unassigned_devices
+                              .map(
+                                (dev) => `
+                              <div style="display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: 8px; background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.06);">
+                                <span style="font-size: 0.76rem; font-weight: 700; color: var(--otis-text);">📦 ${this._escapeHtml(dev.name || dev.device_id)}</span>
+                                <div style="display: flex; flex-wrap: wrap; gap: 5px;">
+                                  ${(s.action_payload.available_areas || [])
+                                    .map(
+                                      (area) => `
+                                    <button type="button" class="subview-chip btn-inline-assign-device" data-device-id="${this._escapeHtml(dev.device_id)}" data-area-id="${this._escapeHtml(area.id)}" data-area-name="${this._escapeHtml(area.name)}" data-device-name="${this._escapeHtml(dev.name || dev.device_id)}" style="padding: 3px 8px; font-size: 0.7rem;">
+                                      + ${this._escapeHtml(area.name)}
+                                    </button>
+                                  `
+                                    )
+                                    .join("")}
+                                </div>
+                              </div>
+                            `
+                              )
+                              .join("")}
+                          </div>
+                        `
+                  : s.action_type === "sentinel_alert_actions"
                   ? `
                           <div style="display: flex; gap: 8px; flex-wrap: wrap; width: 100%;">
                             ${isDismissed
@@ -618,7 +643,7 @@ export const tabsMixin = {
           return `
                   <div class="maturity-pill ${isMax ? "maturity-pill-max" : "maturity-pill-improve"}"
                        data-cat="${this._escapeHtml(c.key)}"
-                       title="${this._escapeHtml(tip)}">
+                       data-score="${Number(val) || 0}">
                     <span class="maturity-pill-val">
                       ${Number(val) || 0}/20 ${isMax ? '<span style="color:#10b981; font-size:0.65rem;">✓</span>' : '<span style="color:#f59e0b; font-size:0.65rem;">↑</span>'}
                     </span>
@@ -1035,6 +1060,11 @@ export const tabsMixin = {
     const studioData = this._mediaStudioData || {};
     const rawZones =
       (studioData.zones && studioData.zones.length > 0 ? studioData.zones : mediaTopo.matrix_zones) || [];
+    const rawTvs =
+      (studioData.tv_cinema_players && studioData.tv_cinema_players.length > 0
+        ? studioData.tv_cinema_players
+        : mediaTopo.tv_cinema_players) || [];
+    const inputGains = studioData.input_gains || [];
     const candidatePlayers = this._getResolvedCandidatePlayers(studioData, mediaTopo);
     const effectiveMappings = {
       ...(mediaTopo.input_mappings || {}),
@@ -1046,7 +1076,7 @@ export const tabsMixin = {
     const userName = studioData.user_name || this._hass?.user?.name || "Resident";
     const isAdmin = Boolean(this._hass?.user?.is_admin || this._hass?.user?.is_owner);
 
-    // Enrich zones with live Home Assistant states and optimistic overrides
+    // Enrich audio zones with live Home Assistant states and optimistic overrides
     const zones = rawZones.map((z) => {
       const eid = z.entity_id;
       const st = this._hass?.states?.[eid];
@@ -1071,7 +1101,7 @@ export const tabsMixin = {
       return {
         ...z,
         entity_id: eid,
-        name: (st?.attributes?.friendly_name || z.name || eid).replace(/^Matrix Amp \d+\s+/i, ""),
+        name: (z.area_name || st?.attributes?.friendly_name || z.name || eid).replace(/^Matrix Amp \d+\s+/i, ""),
         full_name: st?.attributes?.friendly_name || z.name || eid,
         state: liveState,
         source: liveSource,
@@ -1081,20 +1111,55 @@ export const tabsMixin = {
       };
     });
 
-    if (zones.length === 0) {
+    // Enrich TVs, projectors & AVRs with live HA states
+    const tvPlayers = rawTvs.map((tv) => {
+      const eid = tv.entity_id;
+      const st = this._hass?.states?.[eid];
+      const attrs = st?.attributes || {};
+      const liveVol =
+        this._mediaOptimisticVolumes[eid] !== undefined
+          ? this._mediaOptimisticVolumes[eid]
+          : attrs.volume_level !== undefined
+            ? Number(attrs.volume_level)
+            : tv.volume_level !== undefined && tv.volume_level !== null
+              ? Number(tv.volume_level)
+              : null;
+      return {
+        ...tv,
+        entity_id: eid,
+        name: attrs.friendly_name || tv.name || eid,
+        state: st?.state || tv.state || "off",
+        source: attrs.source ?? tv.source ?? "",
+        source_list: attrs.source_list || tv.source_list || [],
+        app_name: attrs.app_name || tv.app_name || "",
+        media_title: attrs.media_title || "",
+        volume_level: liveVol,
+        is_volume_muted: Boolean(attrs.is_volume_muted ?? tv.is_volume_muted),
+      };
+    });
+
+    if (zones.length === 0 && tvPlayers.length === 0) {
       return `
         <div style="padding: 28px; text-align: center; background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 14px; color: var(--otis-text-muted);">
           <div style="font-size: 2rem; margin-bottom: 8px;">🎵</div>
-          <div style="font-weight: 700; color: var(--otis-text); font-size: 0.95rem;">No Multi-Zone Audio Amplifiers Discovered</div>
-          <div style="font-size: 0.8rem; margin-top: 4px;">Connect a matrix amplifier or multi-room speaker system (Control4, Sonos, Heos, Music Assistant) to enable Source-to-Zone routing.</div>
+          <div style="font-weight: 700; color: var(--otis-text); font-size: 0.95rem;">No Speakers or TVs Discovered Yet</div>
+          <div style="font-size: 0.8rem; margin-top: 4px;">Connect a multi-room speaker system, Music Assistant, Sonos, Control4, Yamaha, or TV to start controlling media.</div>
         </div>
       `;
     }
 
+    const activeMode =
+      zones.length === 0
+        ? "watch"
+        : this._mediaStudioMode === "watch" && tvPlayers.length > 0
+          ? "watch"
+          : "listen";
+
     let selectedZone =
       zones.find((z) => z.entity_id === this._selectedMediaZoneId) ||
       zones.find((z) => z.entity_id === studioData.default_zone) ||
-      zones[0];
+      zones[0] ||
+      null;
     if (selectedZone && this._selectedMediaZoneId !== selectedZone.entity_id) {
       this._selectedMediaZoneId = selectedZone.entity_id;
     }
@@ -1130,36 +1195,29 @@ export const tabsMixin = {
         (c) =>
           c.service_profile?.provider === "music_assistant" ||
           (c.entity_id && (c.entity_id.includes("mass") || c.entity_id.includes("music_assistant")))
-      ) ||
-      Boolean(
-        this._hass &&
-        Object.keys(this._hass.states || {}).some(
-          (k) => k.startsWith("media_player.") && (k.includes("mass") || k.includes("music_assistant"))
-        )
       );
     const canBrowse = supportsBrowse || hasMassInHome;
     const supportsVoice = Boolean(serviceProfile.supports_voice || serviceProfile.provider === "alexa_media");
-    const supportedTypes = serviceProfile.supported_media_types || ["custom", "music", "playlist", "radio"];
     const playerState = mappedSt?.state || fallbackMappedInfo.state || selectedZone?.state || "idle";
     const playerName =
       mappedSt?.attributes?.friendly_name ||
       fallbackMappedInfo.friendly_name ||
       fallbackMappedInfo.name ||
-      (mappedPlayerId ? mappedPlayerId : "Unmapped Matrix Input");
+      (mappedPlayerId ? mappedPlayerId : activeInput || "Speaker");
     const mediaTitle =
       mappedSt?.attributes?.media_title ||
       fallbackMappedInfo.media_title ||
-      (this._hass?.states?.[selectedZone.entity_id]?.attributes?.media_title) ||
-      (playerState === "playing" ? `Streaming on ${activeInput}` : `Ready on ${activeInput || "Matrix"}`);
+      (selectedZone ? this._hass?.states?.[selectedZone.entity_id]?.attributes?.media_title : "") ||
+      (playerState === "playing" ? `Playing in ${selectedZone?.name || "Room"}` : `Ready in ${selectedZone?.name || "Room"}`);
     const mediaArtist =
       mappedSt?.attributes?.media_artist ||
       mappedSt?.attributes?.media_album_name ||
       fallbackMappedInfo.media_artist ||
-      (mappedPlayerId ? `${playerName} (${playerState})` : "Select an input or favorite to start playback");
+      (mappedPlayerId ? `${playerName} • ${playerState}` : "Tap a favorite or browse to play");
     const entityPic =
       mappedSt?.attributes?.entity_picture ||
       fallbackMappedInfo.entity_picture ||
-      this._hass?.states?.[selectedZone.entity_id]?.attributes?.entity_picture ||
+      (selectedZone ? this._hass?.states?.[selectedZone.entity_id]?.attributes?.entity_picture : "") ||
       "";
 
     // Linked zones currently routed to the same activeInput
@@ -1172,594 +1230,747 @@ export const tabsMixin = {
         String(z.source || "").toLowerCase() === activeInput.toLowerCase()
       );
 
-    const mixerZones = [
-      selectedZone,
-      ...zones.filter((z) => z.entity_id !== selectedZone.entity_id && isZoneLinked(z)),
-    ];
+    const mixerZones = selectedZone
+      ? [
+          selectedZone,
+          ...zones.filter((z) => z.entity_id !== selectedZone.entity_id && isZoneLinked(z)),
+        ]
+      : [];
 
     const favorites = studioData.favorites || [];
-    const isDefaultZone = studioData.default_zone === selectedZone.entity_id;
-    const isZoneOn =
+    const isDefaultZone = Boolean(selectedZone && studioData.default_zone === selectedZone.entity_id);
+    const isZoneOn = Boolean(
+      selectedZone &&
       selectedZone.state !== "off" &&
       selectedZone.state !== "unavailable" &&
-      String(selectedZone.source || "").toLowerCase() !== "none";
+      String(selectedZone.source || "").toLowerCase() !== "none"
+    );
 
-    return `
-      <div class="media-studio-wrapper" style="display: flex; flex-direction: column; gap: 16px;">
-        ${this._mediaBrowseOpen
-        ? `
-          <!-- Agnostic Media Provider Library Browser Panel -->
-          <div class="media-library-browser-panel" style="background: var(--otis-surface); border: 1px solid var(--otis-primary); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 8px 32px rgba(0,0,0,0.35);">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <span style="font-size: 0.84rem; font-weight: 700; color: var(--otis-primary);">
-                  🎵 ${this._escapeHtml(serviceProvider)} Library
-                </span>
-                <div style="display: flex; gap: 4px;">
-                  ${["playlist", "radio", "artist", "album"]
-          .map(
-            (t) => `
-                    <button type="button" class="btn-toolbar btn-browse-type ${this._mediaBrowseType === t ? "active" : ""}" data-type="${t}" data-player-id="${this._escapeHtml(mappedPlayerId)}" style="padding: 2px 8px; font-size: 0.68rem; text-transform: capitalize; ${this._mediaBrowseType === t ? "background: var(--otis-primary); color: #fff; border-color: var(--otis-primary);" : ""}">
-                      ${t === "playlist" ? "🎵 Playlists" : t === "radio" ? "📻 Radio" : t === "artist" ? "🎤 Artists" : "💿 Albums"}
-                    </button>
-                  `
-          )
-          .join("")}
-                </div>
-              </div>
-              <button type="button" class="btn-toolbar" id="btn-media-browse-close" style="padding: 2px 8px; font-size: 0.72rem;">✕ Close</button>
-            </div>
+    // Companion DSP/EQ/Max-Vol controls for selectedZone (for Pro Audio drawer)
+    const compCtrl = selectedZone?.companion_controls || {};
+    const dspPresets = compCtrl.dsp_presets || [];
+    const eqBands = compCtrl.eq_bands || [];
+    const maxVolEnt = compCtrl.max_volume || null;
+    const toneSwitches = compCtrl.tone_switches || [];
+    const soundModeList = compCtrl.sound_mode_list || [];
+    const hasProControls =
+      dspPresets.length > 0 ||
+      eqBands.length > 0 ||
+      Boolean(maxVolEnt) ||
+      toneSwitches.length > 0 ||
+      soundModeList.length > 0 ||
+      inputGains.length > 0;
 
-            ${this._mediaBrowseLoading
+    // Prioritize TVs/projectors in the currently selected room
+    const selectedAreaNorm = String(selectedZone?.area_id || selectedZone?.name || "").toLowerCase().replace(/\s+/g, "_");
+    const sortedTvs = [...tvPlayers].sort((a, b) => {
+      const aMatch =
+        selectedAreaNorm &&
+        (String(a.area_id || "").toLowerCase() === selectedAreaNorm ||
+          String(a.name || "").toLowerCase().replace(/\s+/g, "_").includes(selectedAreaNorm));
+      const bMatch =
+        selectedAreaNorm &&
+        (String(b.area_id || "").toLowerCase() === selectedAreaNorm ||
+          String(b.name || "").toLowerCase().replace(/\s+/g, "_").includes(selectedAreaNorm));
+      if (aMatch !== bMatch) return aMatch ? -1 : 1;
+      const aOn = a.state !== "off" && a.state !== "unavailable" ? 1 : 0;
+      const bOn = b.state !== "off" && b.state !== "unavailable" ? 1 : 0;
+      return bOn - aOn;
+    });
+
+    // --- 1. Top Bar: Pick Room Pills + Listen/Watch Toggle ---
+    const roomPillsHtml = `
+      <div class="media-top-bar">
+        <div class="media-room-pills" role="tablist" aria-label="Pick Room">
+          ${zones
+            .map((z) => {
+              const isSel = selectedZone && z.entity_id === selectedZone.entity_id;
+              const zActive =
+                z.state !== "off" &&
+                z.state !== "unavailable" &&
+                String(z.source || "").toLowerCase() !== "none" &&
+                String(z.source || "").toLowerCase() !== unjoinInput.toLowerCase();
+              return `
+                <button type="button" class="media-room-pill btn-media-room-pill ${isSel ? "active" : ""} ${zActive ? "is-playing" : ""}" data-zone-id="${this._escapeHtml(z.entity_id)}" title="${this._escapeHtml(z.full_name)}">
+                  <span class="media-room-pill-dot"></span>
+                  <span>${this._getRoomEmoji(z.name)} ${this._escapeHtml(z.name)}</span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+        ${tvPlayers.length > 0 && zones.length > 0
           ? `
-              <div style="padding: 20px; text-align: center; color: var(--otis-text-muted); font-size: 0.8rem;">
-                <span style="display: inline-block; animation: otis-spin 0.8s linear infinite; margin-right: 8px;">🔄</span>
-                Loading ${this._escapeHtml(this._mediaBrowseType)}s from ${this._escapeHtml(serviceProvider)}...
+            <div class="media-mode-switch" role="group" aria-label="Media Mode">
+              <button type="button" class="media-mode-btn btn-media-mode ${activeMode === "listen" ? "active" : ""}" data-media-mode="listen">
+                🎵 Listen
+              </button>
+              <button type="button" class="media-mode-btn btn-media-mode ${activeMode === "watch" ? "active" : ""}" data-media-mode="watch">
+                📺 Watch (${tvPlayers.length})
+              </button>
+            </div>
+          `
+          : ""}
+      </div>
+    `;
+
+    // --- 2. Library Browser Panel (Music Assistant + Standard HA browse_media) ---
+    const browseHistory = Array.isArray(this._mediaBrowseHistory) ? this._mediaBrowseHistory : [];
+    const browsePanelHtml = this._mediaBrowseOpen
+      ? `
+        <div class="media-library-browser-panel" style="background: var(--otis-surface); border: 1px solid var(--otis-primary); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 8px 32px rgba(0,0,0,0.35);">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              ${browseHistory.length > 0
+                ? `<button type="button" class="btn-toolbar" id="btn-media-browse-back" style="padding: 2px 8px; font-size: 0.7rem;">← Back</button>`
+                : ""}
+              <span style="font-size: 0.84rem; font-weight: 700; color: var(--otis-primary);">
+                🎵 ${this._escapeHtml(this._mediaBrowseTitle || `${serviceProvider} Library`)}
+              </span>
+              <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                ${["playlist", "radio", "artist", "album"]
+                  .map(
+                    (t) => `
+                  <button type="button" class="btn-toolbar btn-browse-type ${this._mediaBrowseType === t ? "active" : ""}" data-type="${t}" data-player-id="${this._escapeHtml(mappedPlayerId)}" style="padding: 2px 8px; font-size: 0.68rem; text-transform: capitalize; ${this._mediaBrowseType === t ? "background: var(--otis-primary); color: #fff; border-color: var(--otis-primary);" : ""}">
+                    ${t === "playlist" ? "🎵 Playlists" : t === "radio" ? "📻 Radio" : t === "artist" ? "🎤 Artists" : "💿 Albums"}
+                  </button>
+                `
+                  )
+                  .join("")}
               </div>
-            `
-          : this._mediaBrowseError
+            </div>
+            <button type="button" class="btn-toolbar" id="btn-media-browse-close" style="padding: 2px 8px; font-size: 0.72rem;">✕ Close</button>
+          </div>
+
+          ${this._mediaBrowseLoading
             ? `
-              <div style="padding: 12px; border-radius: 8px; background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3); color: #fca5a5; font-size: 0.76rem;">
-                ⚠️ ${this._escapeHtml(this._mediaBrowseError)}
-              </div>
-            `
-            : this._mediaBrowseItems.length === 0
+            <div style="padding: 20px; text-align: center; color: var(--otis-text-muted); font-size: 0.8rem;">
+              <span style="display: inline-block; animation: otis-spin 0.8s linear infinite; margin-right: 8px;">🔄</span>
+              Loading ${this._escapeHtml(this._mediaBrowseType)}s from ${this._escapeHtml(serviceProvider)}...
+            </div>
+          `
+            : this._mediaBrowseError
               ? `
-              <div style="padding: 16px; text-align: center; color: var(--otis-text-muted); font-size: 0.76rem;">
-                No items found in ${this._escapeHtml(serviceProvider)} for category "${this._escapeHtml(this._mediaBrowseType)}".
-              </div>
-            `
-              : `
-              <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; max-height: 280px; overflow-y: auto; padding-right: 4px;">
-                ${this._mediaBrowseItems
+            <div style="padding: 12px; border-radius: 8px; background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3); color: #fca5a5; font-size: 0.76rem;">
+              ⚠️ ${this._escapeHtml(this._mediaBrowseError)}
+            </div>
+          `
+              : this._mediaBrowseItems.length === 0
+                ? `
+            <div style="padding: 16px; text-align: center; color: var(--otis-text-muted); font-size: 0.76rem;">
+              No items found in ${this._escapeHtml(serviceProvider)} for "${this._escapeHtml(this._mediaBrowseType)}".
+            </div>
+          `
+                : `
+            <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; max-height: 280px; overflow-y: auto; padding-right: 4px;">
+              ${this._mediaBrowseItems
                 .map(
                   (item) => `
-                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.06);">
-                    <div style="flex: 1; min-width: 0; display: flex; flex-direction: column;">
-                      <span style="font-size: 0.76rem; font-weight: 600; color: var(--otis-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${this._escapeHtml(item.name)}">
-                        ${this._escapeHtml(item.name)}
-                      </span>
-                      ${item.artist
-                      ? `
-                        <span style="font-size: 0.66rem; color: var(--otis-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                          ${this._escapeHtml(item.artist)}
-                        </span>
-                      `
-                      : ""
-                    }
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
-                      <button type="button" class="btn-toolbar btn-play-library-item" data-id="${this._escapeHtml(item.id)}" data-name="${this._escapeHtml(item.name)}" data-type="${this._escapeHtml(item.media_type || this._mediaBrowseType)}" data-player-id="${this._escapeHtml(mappedPlayerId)}" data-zone-id="${this._escapeHtml(selectedZone.entity_id)}" data-input="${this._escapeHtml(activeInput)}" title="Play now in ${this._escapeHtml(selectedZone.name)}" style="padding: 3px 8px; font-size: 0.68rem; background: var(--otis-primary); color: #fff; border-color: var(--otis-primary);">
-                        ▶️ Play
-                      </button>
-                      <button type="button" class="btn-toolbar btn-fav-library-item" data-id="${this._escapeHtml(item.id)}" data-name="${this._escapeHtml(item.name)}" data-type="${this._escapeHtml(item.media_type || this._mediaBrowseType)}" data-input="${this._escapeHtml(activeInput)}" title="Save as favorite" style="padding: 3px 6px; font-size: 0.68rem;">
-                        ⭐
-                      </button>
-                    </div>
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.06);">
+                  <div style="flex: 1; min-width: 0; display: flex; flex-direction: column;">
+                    <span style="font-size: 0.76rem; font-weight: 600; color: var(--otis-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${this._escapeHtml(item.name)}">
+                      ${item.can_expand && !item.can_play ? "📁 " : ""}${this._escapeHtml(item.name)}
+                    </span>
+                    ${item.artist
+                      ? `<span style="font-size: 0.66rem; color: var(--otis-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${this._escapeHtml(item.artist)}</span>`
+                      : ""}
                   </div>
-                `
+                  <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+                    ${item.can_expand
+                      ? `<button type="button" class="btn-toolbar btn-browse-expand" data-id="${this._escapeHtml(item.id)}" data-type="${this._escapeHtml(item.media_type || "")}" data-name="${this._escapeHtml(item.name)}" data-player-id="${this._escapeHtml(mappedPlayerId)}" title="Open folder" style="padding: 3px 7px; font-size: 0.68rem;">📂</button>`
+                      : ""}
+                    ${item.can_play !== false
+                      ? `
+                        <button type="button" class="btn-toolbar btn-play-library-item" data-id="${this._escapeHtml(item.id)}" data-name="${this._escapeHtml(item.name)}" data-type="${this._escapeHtml(item.media_type || this._mediaBrowseType)}" data-player-id="${this._escapeHtml(mappedPlayerId)}" data-zone-id="${this._escapeHtml(selectedZone?.entity_id || "")}" data-input="${this._escapeHtml(activeInput)}" title="Play now in ${this._escapeHtml(selectedZone?.name || "room")}" style="padding: 3px 8px; font-size: 0.68rem; background: var(--otis-primary); color: #fff; border-color: var(--otis-primary);">
+                          ▶️ Play
+                        </button>
+                        <button type="button" class="btn-toolbar btn-fav-library-item" data-id="${this._escapeHtml(item.id)}" data-name="${this._escapeHtml(item.name)}" data-type="${this._escapeHtml(item.media_type || this._mediaBrowseType)}" data-input="${this._escapeHtml(activeInput)}" title="Save as favorite" style="padding: 3px 6px; font-size: 0.68rem;">
+                          ⭐
+                        </button>
+                      `
+                      : ""}
+                  </div>
+                </div>
+              `
                 )
                 .join("")}
-              </div>
-            `
-        }
-          </div>
-        `
-        : ""
-      }
+            </div>
+          `}
+        </div>
+      `
+      : "";
 
-        ${(() => {
-          const isCompact = Boolean(this._config?.compact);
-          const compactTab = this._compactMediaTab || "favorites";
-          const nowPlayingHtml = `
-            <!-- Now Playing & Streamer Transport Card -->
-            <div style="background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 14px; position: relative; overflow: hidden;">
-              <div style="display: flex; align-items: center; gap: 14px;">
-                <div style="width: 78px; height: 78px; border-radius: 12px; background: linear-gradient(135deg, rgba(14,165,233,0.22), rgba(168,85,247,0.22)); border: 1px solid rgba(56,189,248,0.35); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; box-shadow: 0 4px 14px rgba(0,0,0,0.3);">
-                  ${entityPic
-        ? `<img src="${this._escapeHtml(entityPic)}" alt="Album Art" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" />`
-        : ""
-      }
-                  <span style="display: ${entityPic ? "none" : "flex"}; font-size: 2rem;">🎵</span>
-                </div>
-                <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px;">
-                  <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                    <span style="font-size: 0.68rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.35); color: var(--otis-primary);">
-                      🔌 ${this._escapeHtml(activeInput || "No Input")} ➔ 🎵 ${this._escapeHtml(playerName)}
-                    </span>
-                    <span style="font-size: 0.65rem; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: rgba(168, 85, 247, 0.18); border: 1px solid rgba(168, 85, 247, 0.4); color: #c084fc;">
-                      ${this._escapeHtml(serviceProvider)}
-                    </span>
-                    <span style="font-size: 0.66rem; font-weight: 700; text-transform: uppercase; padding: 2px 6px; border-radius: 4px; background: ${playerState === "playing" ? "rgba(16,185,129,0.2)" : "rgba(255,255,255,0.07)"}; color: ${playerState === "playing" ? "#34d399" : "var(--otis-text-muted)"};">
-                      ${this._escapeHtml(playerState)}
-                    </span>
-                  </div>
-                  <div style="font-size: 1rem; font-weight: 700; color: var(--otis-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${this._escapeHtml(mediaTitle)}">
-                    ${this._escapeHtml(mediaTitle)}
-                  </div>
-                  <div style="font-size: 0.78rem; color: var(--otis-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${this._escapeHtml(mediaArtist)}">
-                    ${this._escapeHtml(mediaArtist)}
-                  </div>
-                </div>
-              </div>
-
-              <!-- Transport Controls Row -->
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.07);">
-                <div style="display: flex; align-items: center; gap: 8px;">
-                  <button type="button" class="btn-toolbar btn-media-transport" data-transport="media_previous_track" data-player-id="${this._escapeHtml(mappedPlayerId || selectedZone.entity_id)}" title="Previous Track" style="padding: 6px 12px; font-size: 0.85rem;">
-                    ⏮️
-                  </button>
-                  <button type="button" class="btn-toolbar btn-media-transport" data-transport="media_play_pause" data-player-id="${this._escapeHtml(mappedPlayerId || selectedZone.entity_id)}" title="Play / Pause" style="padding: 6px 16px; font-size: 0.9rem; background: var(--otis-primary); color: #fff; border-color: var(--otis-primary);">
-                    ${playerState === "playing" ? "⏸️ Pause" : "▶️ Play"}
-                  </button>
-                  <button type="button" class="btn-toolbar btn-media-transport" data-transport="media_next_track" data-player-id="${this._escapeHtml(mappedPlayerId || selectedZone.entity_id)}" title="Next Track" style="padding: 6px 12px; font-size: 0.85rem;">
-                    ⏭️
-                  </button>
-                </div>
-                <div style="display: flex; align-items: center; gap: 6px;">
-                  <button type="button" class="btn-toolbar" id="btn-media-save-current-track" data-title="${this._escapeHtml(mediaTitle)}" data-artist="${this._escapeHtml(mediaArtist)}" data-input="${this._escapeHtml(activeInput)}" title="Save currently playing track or station to your personal favorites" style="padding: 5px 10px; font-size: 0.72rem;">
-                    ⭐ Save Track
-                  </button>
-                  <button type="button" class="btn-toolbar" id="btn-media-browse-player" data-player-id="${this._escapeHtml(mappedPlayerId || selectedZone.entity_id)}" title="Open Media Browser & Player Controls" style="padding: 5px 10px; font-size: 0.72rem;">
-                    📂 Controls
-                  </button>
-                </div>
-              </div>
-
-              <!-- Provider Capability Shortcuts Row -->
-              ${supportsBrowse
-        ? `
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 8px; border-top: 1px dashed rgba(255,255,255,0.07);">
-                  <span style="font-size: 0.71rem; color: var(--otis-text-muted); font-weight: 600;">
-                    ${this._escapeHtml(serviceProvider)}:
-                  </span>
-                  <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
-                    <button type="button" class="btn-toolbar btn-browse-action" data-type="playlist" data-player-id="${this._escapeHtml(mappedPlayerId)}" style="padding: 3px 8px; font-size: 0.68rem;">
-                      🎵 Playlists
-                    </button>
-                    <button type="button" class="btn-toolbar btn-browse-action" data-type="radio" data-player-id="${this._escapeHtml(mappedPlayerId)}" style="padding: 3px 8px; font-size: 0.68rem;">
-                      📻 Radio
-                    </button>
-                    <button type="button" class="btn-toolbar btn-browse-action" data-type="artist" data-player-id="${this._escapeHtml(mappedPlayerId)}" style="padding: 3px 8px; font-size: 0.68rem;">
-                      🎤 Artists
-                    </button>
-                    <button type="button" class="btn-toolbar btn-browse-action" data-type="album" data-player-id="${this._escapeHtml(mappedPlayerId)}" style="padding: 3px 8px; font-size: 0.68rem;">
-                      💿 Albums
-                    </button>
-                  </div>
-                </div>
-              `
-        : supportsVoice
-          ? `
-                <div style="padding-top: 8px; border-top: 1px dashed rgba(255,255,255,0.07); font-size: 0.71rem; color: var(--otis-text-muted);">
-                  🗣️ <em>Accepts voice phrases via ${this._escapeHtml(serviceProvider)} (e.g. "play smooth jazz on Spotify", "play BBC news")</em>
-                </div>
-              `
-          : ""
-      }
-            </div>`;
-
-          const mixerHtml = `
-            <!-- Active Zone & Linked Rooms Volume Mixer -->
-            <div style="background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;">
-              <div style="display: flex; align-items: center; justify-content: space-between;">
-                <span style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary);">🎚️ Active Zone &amp; Multi-Room Volume Mixer</span>
-                <span style="font-size: 0.7rem; color: var(--otis-text-muted);">${mixerZones.length} ${mixerZones.length === 1 ? "room" : "rooms"} active</span>
-              </div>
-              <div style="display: flex; flex-direction: column; gap: 10px;">
-                ${mixerZones
-        .map((mz) => {
-          const volPct = Math.round(Math.max(0, Math.min(1, Number(mz.volume_level || 0))) * 100);
-          const isPrimary = mz.entity_id === selectedZone.entity_id;
-          return `
-                      <div style="display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: 10px; background: rgba(0,0,0,0.2); border: 1px solid ${isPrimary ? "rgba(56,189,248,0.35)" : "rgba(255,255,255,0.06)"};">
-                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-                          <div style="display: flex; align-items: center; gap: 6px;">
-                            <span>${this._getRoomEmoji(mz.name)}</span>
-                            <span style="font-size: 0.8rem; font-weight: 700; color: var(--otis-text);">${this._escapeHtml(mz.name)}</span>
-                            <span style="font-size: 0.64rem; padding: 1px 6px; border-radius: 4px; background: ${isPrimary ? "rgba(56,189,248,0.18)" : "rgba(16,185,129,0.18)"}; color: ${isPrimary ? "var(--otis-primary)" : "#34d399"}; font-weight: 700;">
-                              ${isPrimary ? "PRIMARY" : "LINKED"}
-                            </span>
-                          </div>
-                          <div style="display: flex; align-items: center; gap: 8px;">
-                            <button type="button" class="btn-toolbar btn-media-mute-toggle" data-zone-id="${this._escapeHtml(mz.entity_id)}" data-muted="${mz.is_volume_muted ? "true" : "false"}" title="${mz.is_volume_muted ? "Unmute" : "Mute"}" style="padding: 2px 7px; font-size: 0.76rem; ${mz.is_volume_muted ? "background: rgba(239,68,68,0.22); border-color: rgba(239,68,68,0.5); color: #f87171;" : ""}">
-                              ${mz.is_volume_muted ? "🔇 Muted" : "🔊"}
-                            </button>
-                            <span class="media-vol-label" data-zone-vol-label="${this._escapeHtml(mz.entity_id)}" style="font-size: 0.76rem; font-weight: 700; color: var(--otis-primary); min-width: 34px; text-align: right;">
-                              ${volPct}%
-                            </span>
-                          </div>
-                        </div>
-                        <input type="range" class="media-zone-vol-slider" data-zone-id="${this._escapeHtml(mz.entity_id)}" min="0" max="100" value="${volPct}" style="width: 100%; cursor: pointer; accent-color: var(--otis-primary);" />
+    // --- 3. Watch Mode (TVs, Projectors & Home Theater Displays) ---
+    const watchModeHtml = `
+      <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px;">
+        ${sortedTvs
+          .map((tv) => {
+            const tvOn = tv.state !== "off" && tv.state !== "unavailable" && tv.state !== "standby";
+            const tvIcon = tv.is_projector ? "📽️" : tv.device_class === "receiver" ? "🎛️" : "📺";
+            const volPct = tv.volume_level !== null ? Math.round(Math.max(0, Math.min(1, Number(tv.volume_level))) * 100) : null;
+            return `
+              <div class="media-watch-card" style="background: var(--otis-surface); border: 1px solid ${tvOn ? "rgba(56,189,248,0.4)" : "var(--otis-surface-border)"}; border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                  <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+                    <span style="font-size: 1.25rem;">${tvIcon}</span>
+                    <div style="min-width: 0;">
+                      <div style="font-size: 0.88rem; font-weight: 700; color: var(--otis-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                        ${this._escapeHtml(tv.name)}
                       </div>
-                    `;
-        })
-        .join("")}
-              </div>
-            </div>`;
+                      <div style="font-size: 0.7rem; color: var(--otis-text-muted); display: flex; align-items: center; gap: 6px;">
+                        <span>${this._escapeHtml(tv.area_name || tv.state)}</span>
+                        ${tv.app_name ? `<span>• ${this._escapeHtml(tv.app_name)}</span>` : tv.source ? `<span>• ${this._escapeHtml(tv.source)}</span>` : ""}
+                      </div>
+                    </div>
+                  </div>
+                  <button type="button" class="btn-toolbar btn-tv-power" data-entity-id="${this._escapeHtml(tv.entity_id)}" data-is-on="${tvOn ? "true" : "false"}" style="padding: 4px 10px; font-size: 0.72rem; ${tvOn ? "background: rgba(16,185,129,0.22); border-color: rgba(16,185,129,0.5); color: #34d399;" : "background: rgba(239,68,68,0.15); border-color: rgba(239,68,68,0.35); color: #f87171;"}">
+                    ⏻ ${tvOn ? "ON" : "OFF"}
+                  </button>
+                </div>
 
-          const routingHtml = `
-            <!-- Speaker Zone & Input Source Routing Card -->
-            <div style="background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-                <span style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary);">🔊 Speaker Zone &amp; Matrix Source Routing</span>
-                <div style="display: flex; align-items: center; gap: 6px;">
-                  ${isAdmin && this._config.mode !== "media_studio"
-        ? `
-                    <button type="button" class="btn-toolbar" id="btn-toggle-media-mappings" title="Configure matrix input-to-player mappings" style="padding: 3px 8px; font-size: 0.7rem; ${this._showMediaMappingsEditor ? "background: rgba(14,165,233,0.22); border-color: rgba(56,189,248,0.5); color: var(--otis-primary);" : ""}">
-                      ${this._showMediaMappingsEditor ? "✕ Close Mappings" : "⚙️ Input Mappings"}
-                    </button>
+                ${tv.media_title
+                  ? `<div style="font-size: 0.75rem; color: var(--otis-text); padding: 6px 10px; border-radius: 8px; background: rgba(0,0,0,0.2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">🎬 ${this._escapeHtml(tv.media_title)}</div>`
+                  : ""}
+
+                ${tv.source_list && tv.source_list.length > 0
+                  ? `
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      <label style="font-size: 0.7rem; color: var(--otis-text-muted); font-weight: 600; white-space: nowrap;">Input / App:</label>
+                      <select class="tv-source-select" data-entity-id="${this._escapeHtml(tv.entity_id)}" style="flex: 1; padding: 6px 8px; border-radius: 8px; background: rgba(0,0,0,0.28); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;">
+                        ${tv.source_list
+                          .map(
+                            (src) => `
+                          <option value="${this._escapeHtml(src)}" ${src === tv.source ? "selected" : ""}>${this._escapeHtml(src)}</option>
+                        `
+                          )
+                          .join("")}
+                      </select>
+                    </div>
                   `
-        : ""
-      }
-                  <button type="button" class="btn-toolbar" id="btn-media-set-default-zone" data-zone-id="${this._escapeHtml(selectedZone.entity_id)}" title="Save this room as your personal default zone" style="padding: 3px 8px; font-size: 0.7rem; ${isDefaultZone ? "background: rgba(16,185,129,0.2); border-color: rgba(16,185,129,0.45); color: #34d399;" : ""}">
-                    ${isDefaultZone ? "✓ My Default Zone" : "📌 Set as My Default"}
-                  </button>
-                  <button type="button" class="btn-toolbar" id="btn-media-zone-power" data-zone-id="${this._escapeHtml(selectedZone.entity_id)}" data-is-on="${isZoneOn ? "true" : "false"}" style="padding: 3px 9px; font-size: 0.72rem; ${isZoneOn ? "background: rgba(16,185,129,0.22); border-color: rgba(16,185,129,0.5); color: #34d399;" : "background: rgba(239,68,68,0.15); border-color: rgba(239,68,68,0.35); color: #f87171;"}">
-                    ⏻ ${isZoneOn ? "Zone ON" : "Zone OFF"}
+                  : ""}
+
+                ${volPct !== null
+                  ? `
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      <button type="button" class="btn-toolbar btn-media-mute-toggle" data-zone-id="${this._escapeHtml(tv.entity_id)}" data-muted="${tv.is_volume_muted ? "true" : "false"}" style="padding: 2px 7px; font-size: 0.74rem;">
+                        ${tv.is_volume_muted ? "🔇" : "🔊"}
+                      </button>
+                      <input type="range" class="media-zone-vol-slider" data-zone-id="${this._escapeHtml(tv.entity_id)}" min="0" max="100" value="${volPct}" style="flex: 1; cursor: pointer; accent-color: var(--otis-primary);" />
+                      <span class="media-vol-label" data-zone-vol-label="${this._escapeHtml(tv.entity_id)}" style="font-size: 0.74rem; font-weight: 700; color: var(--otis-primary); min-width: 32px; text-align: right;">${volPct}%</span>
+                    </div>
+                  `
+                  : ""}
+
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06);">
+                  <div style="display: flex; gap: 6px;">
+                    <button type="button" class="btn-toolbar btn-media-transport" data-transport="media_play_pause" data-player-id="${this._escapeHtml(tv.entity_id)}" style="padding: 4px 10px; font-size: 0.74rem;">
+                      ${tv.state === "playing" ? "⏸️ Pause" : "▶️ Play"}
+                    </button>
+                  </div>
+                  <button type="button" class="btn-toolbar btn-tv-more-info" data-entity-id="${this._escapeHtml(tv.entity_id)}" style="padding: 4px 10px; font-size: 0.72rem;">
+                    📱 Remote
                   </button>
                 </div>
               </div>
-
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                <div style="display: flex; flex-direction: column; gap: 4px;">
-                  <label style="font-size: 0.72rem; color: var(--otis-text-muted); font-weight: 600;">Target Speaker Zone:</label>
-                  <select id="media-studio-zone-select" style="width: 100%; padding: 8px 10px; border-radius: 8px; background: rgba(0,0,0,0.3); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.8rem; font-weight: 600;">
-                    ${zones
-        .map((z) => {
-          const zOn = z.state !== "off" && z.state !== "unavailable" && String(z.source || "").toLowerCase() !== unjoinInput.toLowerCase();
-          return `
-                          <option value="${this._escapeHtml(z.entity_id)}" ${z.entity_id === selectedZone.entity_id ? "selected" : ""}>
-                            ${this._getRoomEmoji(z.name)} ${this._escapeHtml(z.name)} ${zOn && z.source ? `(${this._escapeHtml(z.source)})` : "(Off)"}
-                          </option>
-                        `;
-        })
-        .join("")}
-                  </select>
-                </div>
-
-                <div style="display: flex; flex-direction: column; gap: 4px;">
-                  <label style="font-size: 0.72rem; color: var(--otis-text-muted); font-weight: 600;">Matrix Input Source:</label>
-                  <select id="media-studio-input-select" data-zone-id="${this._escapeHtml(selectedZone.entity_id)}" style="width: 100%; padding: 8px 10px; border-radius: 8px; background: rgba(0,0,0,0.3); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.8rem; font-weight: 600;">
-                    ${allInputs
-        .map((inp) => {
-          const mpId = effectiveMappings[inp];
-          const mpName = mpId
-            ? this._hass?.states?.[mpId]?.attributes?.friendly_name ||
-            candidatePlayers.find((c) => c.entity_id === mpId)?.name ||
-            mpId
-            : "";
-          return `
-                          <option value="${this._escapeHtml(inp)}" ${inp === activeInput ? "selected" : ""}>
-                            🔌 ${this._escapeHtml(inp)}${mpName ? ` ➔ ${this._escapeHtml(mpName)}` : ""}
-                          </option>
-                        `;
-        })
-        .join("")}
-                  </select>
-                </div>
-              </div>
-
-              <!-- Default / Return Input (used when unjoined or input playback stops) -->
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06);">
-                <div style="display: flex; flex-direction: column; gap: 1px;">
-                  <span style="font-size: 0.74rem; font-weight: 600; color: var(--otis-text-muted);">
-                    ↩️ Default / Return Input
-                  </span>
-                  <span style="font-size: 0.66rem; color: var(--otis-text-muted); opacity: 0.85;">
-                    Zones automatically return here when unjoined or when input playback stops.
-                  </span>
-                </div>
-                ${isAdmin
-        ? `
-                  <select id="media-studio-default-return-input" style="min-width: 150px; padding: 6px 10px; border-radius: 8px; background: rgba(0,0,0,0.3); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.78rem; font-weight: 600;">
-                    <option value="None" ${unjoinInput.toLowerCase() === "none" ? "selected" : ""}>None (Off / Mute)</option>
-                    ${allInputs
-          .filter((inp) => inp.toLowerCase() !== "none")
-          .map(
-            (inp) => `
-                      <option value="${this._escapeHtml(inp)}" ${inp.toLowerCase() === unjoinInput.toLowerCase() ? "selected" : ""}>
-                        🔌 ${this._escapeHtml(inp)}
-                      </option>
-                    `
-          )
+            `;
+          })
           .join("")}
-                  </select>
-                `
-        : `
-                  <span style="font-size: 0.74rem; font-weight: 600; padding: 4px 10px; border-radius: 8px; background: rgba(0,0,0,0.24); border: 1px solid var(--otis-surface-border); color: var(--otis-text);">
-                    🔌 ${this._escapeHtml(unjoinInput)}
-                  </span>
-                `
-      }
-              </div>
+      </div>
+    `;
 
-              <!-- Multi-Room Linked Zones Grid -->
+    // --- 4. Listen Mode Cards (Consumer-First) ---
+    const nowPlayingHtml = selectedZone
+      ? `
+        <div style="background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 14px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <span style="font-size: 0.86rem; font-weight: 700; color: var(--otis-text);">
+                ${this._getRoomEmoji(selectedZone.name)} ${this._escapeHtml(selectedZone.name)}
+              </span>
+              <span style="font-size: 0.66rem; font-weight: 700; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; background: ${playerState === "playing" ? "rgba(16,185,129,0.2)" : "rgba(255,255,255,0.07)"}; color: ${playerState === "playing" ? "#34d399" : "var(--otis-text-muted)"};">
+                ${this._escapeHtml(playerState)}
+              </span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <button type="button" class="btn-toolbar" id="btn-media-set-default-zone" data-zone-id="${this._escapeHtml(selectedZone.entity_id)}" title="Save this room as your default room" style="padding: 3px 8px; font-size: 0.7rem; ${isDefaultZone ? "background: rgba(16,185,129,0.2); border-color: rgba(16,185,129,0.45); color: #34d399;" : ""}">
+                ${isDefaultZone ? "✓ Default" : "📌 Default"}
+              </button>
+              <button type="button" class="btn-toolbar" id="btn-media-zone-power" data-zone-id="${this._escapeHtml(selectedZone.entity_id)}" data-is-on="${isZoneOn ? "true" : "false"}" style="padding: 3px 9px; font-size: 0.72rem; ${isZoneOn ? "background: rgba(16,185,129,0.22); border-color: rgba(16,185,129,0.5); color: #34d399;" : "background: rgba(239,68,68,0.15); border-color: rgba(239,68,68,0.35); color: #f87171;"}">
+                ⏻ ${isZoneOn ? "ON" : "OFF"}
+              </button>
+            </div>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 14px;">
+            <div style="width: 72px; height: 72px; border-radius: 12px; background: linear-gradient(135deg, rgba(14,165,233,0.22), rgba(168,85,247,0.22)); border: 1px solid rgba(56,189,248,0.35); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; box-shadow: 0 4px 14px rgba(0,0,0,0.3);">
+              ${entityPic
+                ? `<img src="${this._escapeHtml(entityPic)}" alt="Album Art" data-img-fallback="sibling" style="width: 100%; height: 100%; object-fit: cover;" />`
+                : ""}
+              <span style="display: ${entityPic ? "none" : "flex"}; font-size: 1.9rem;">🎵</span>
+            </div>
+            <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px;">
+              <div style="font-size: 1rem; font-weight: 700; color: var(--otis-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${this._escapeHtml(mediaTitle)}">
+                ${this._escapeHtml(mediaTitle)}
+              </div>
+              <div style="font-size: 0.78rem; color: var(--otis-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${this._escapeHtml(mediaArtist)}">
+                ${this._escapeHtml(mediaArtist)}
+              </div>
+              <div style="font-size: 0.68rem; color: var(--otis-primary); opacity: 0.9;">
+                ${this._escapeHtml(serviceProvider)}${activeInput ? ` • ${this._escapeHtml(activeInput)}` : ""}
+              </div>
+            </div>
+          </div>
+
+          <!-- Transport Controls Row -->
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.07);">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <button type="button" class="btn-toolbar btn-media-transport" data-transport="media_previous_track" data-player-id="${this._escapeHtml(mappedPlayerId || selectedZone.entity_id)}" title="Previous Track" style="padding: 6px 12px; font-size: 0.85rem;">
+                ⏮️
+              </button>
+              <button type="button" class="btn-toolbar btn-media-transport" data-transport="media_play_pause" data-player-id="${this._escapeHtml(mappedPlayerId || selectedZone.entity_id)}" title="Play / Pause" style="padding: 6px 16px; font-size: 0.9rem; background: var(--otis-primary); color: #fff; border-color: var(--otis-primary);">
+                ${playerState === "playing" ? "⏸️ Pause" : "▶️ Play"}
+              </button>
+              <button type="button" class="btn-toolbar btn-media-transport" data-transport="media_next_track" data-player-id="${this._escapeHtml(mappedPlayerId || selectedZone.entity_id)}" title="Next Track" style="padding: 6px 12px; font-size: 0.85rem;">
+                ⏭️
+              </button>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <button type="button" class="btn-toolbar" id="btn-media-save-current-track" data-title="${this._escapeHtml(mediaTitle)}" data-artist="${this._escapeHtml(mediaArtist)}" data-input="${this._escapeHtml(activeInput)}" title="Save currently playing track or station to favorites" style="padding: 5px 10px; font-size: 0.72rem;">
+                ⭐ Save
+              </button>
+              ${canBrowse
+                ? `<button type="button" class="btn-toolbar btn-browse-action" data-type="playlist" data-player-id="${this._escapeHtml(mappedPlayerId || selectedZone.entity_id)}" title="Browse Library" style="padding: 5px 10px; font-size: 0.72rem; background: rgba(14,165,233,0.16); border-color: rgba(56,189,248,0.4); color: var(--otis-primary);">🎵 Browse</button>`
+                : ""}
+              <button type="button" class="btn-toolbar" id="btn-media-browse-player" data-player-id="${this._escapeHtml(mappedPlayerId || selectedZone.entity_id)}" title="Open Native Player Controls" style="padding: 5px 10px; font-size: 0.72rem;">
+                📂
+              </button>
+            </div>
+          </div>
+
+          ${supportsVoice
+            ? `<div style="font-size: 0.7rem; color: var(--otis-text-muted);">🗣️ <em>Voice phrases supported via ${this._escapeHtml(serviceProvider)}</em></div>`
+            : ""}
+        </div>
+      `
+      : "";
+
+    // --- 5. + Join Rooms & Volume Mixer Card ---
+    const mixerAndJoinHtml = selectedZone
+      ? `
+        <div style="background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
+          <div style="display: flex; align-items: center; justify-content: space-between;">
+            <span style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary);">🎚️ Volume &amp; Joined Rooms</span>
+            <span style="font-size: 0.7rem; color: var(--otis-text-muted);">${mixerZones.length} ${mixerZones.length === 1 ? "room" : "rooms"}</span>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 8px;">
+            ${mixerZones
+              .map((mz) => {
+                const volPct = Math.round(Math.max(0, Math.min(1, Number(mz.volume_level || 0))) * 100);
+                const isPrimary = mz.entity_id === selectedZone.entity_id;
+                return `
+                  <div style="display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: 10px; background: rgba(0,0,0,0.2); border: 1px solid ${isPrimary ? "rgba(56,189,248,0.35)" : "rgba(255,255,255,0.06)"};">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                      <div style="display: flex; align-items: center; gap: 6px;">
+                        <span>${this._getRoomEmoji(mz.name)}</span>
+                        <span style="font-size: 0.8rem; font-weight: 700; color: var(--otis-text);">${this._escapeHtml(mz.name)}</span>
+                        ${!isPrimary ? `<span style="font-size: 0.62rem; padding: 1px 6px; border-radius: 4px; background: rgba(16,185,129,0.18); color: #34d399; font-weight: 700;">JOINED</span>` : ""}
+                      </div>
+                      <div style="display: flex; align-items: center; gap: 8px;">
+                        <button type="button" class="btn-toolbar btn-media-mute-toggle" data-zone-id="${this._escapeHtml(mz.entity_id)}" data-muted="${mz.is_volume_muted ? "true" : "false"}" title="${mz.is_volume_muted ? "Unmute" : "Mute"}" style="padding: 2px 7px; font-size: 0.76rem; ${mz.is_volume_muted ? "background: rgba(239,68,68,0.22); border-color: rgba(239,68,68,0.5); color: #f87171;" : ""}">
+                          ${mz.is_volume_muted ? "🔇" : "🔊"}
+                        </button>
+                        <span class="media-vol-label" data-zone-vol-label="${this._escapeHtml(mz.entity_id)}" style="font-size: 0.76rem; font-weight: 700; color: var(--otis-primary); min-width: 34px; text-align: right;">
+                          ${volPct}%
+                        </span>
+                      </div>
+                    </div>
+                    <input type="range" class="media-zone-vol-slider" data-zone-id="${this._escapeHtml(mz.entity_id)}" min="0" max="100" value="${volPct}" style="width: 100%; cursor: pointer; accent-color: var(--otis-primary);" />
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+
+          ${zones.length > 1
+            ? `
               <div style="display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06);">
                 <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;">
-                  <span style="font-size: 0.75rem; font-weight: 700; color: var(--otis-text-muted);">
-                    🔗 Link Additional Rooms to "${this._escapeHtml(activeInput || "Input")}":
-                  </span>
+                  <span style="font-size: 0.74rem; font-weight: 700; color: var(--otis-text-muted);">+ Join Rooms</span>
                   <div style="display: flex; gap: 6px;">
-                    <button type="button" class="btn-toolbar" id="btn-media-link-all" data-input="${this._escapeHtml(activeInput)}" style="padding: 2px 8px; font-size: 0.68rem;">
-                      + Link All
-                    </button>
-                    <button type="button" class="btn-toolbar" id="btn-media-unlink-others" style="padding: 2px 8px; font-size: 0.68rem;">
-                      ✕ Unlink Others
-                    </button>
+                    <button type="button" class="btn-toolbar" id="btn-media-link-all" data-input="${this._escapeHtml(activeInput)}" style="padding: 2px 8px; font-size: 0.68rem;">+ All</button>
+                    <button type="button" class="btn-toolbar" id="btn-media-unlink-others" style="padding: 2px 8px; font-size: 0.68rem;">✕ Only ${this._escapeHtml(selectedZone.name)}</button>
                   </div>
                 </div>
                 <div style="display: flex; flex-wrap: wrap; gap: 6px;">
                   ${zones
-        .filter((z) => z.entity_id !== selectedZone.entity_id)
-        .map((z) => {
-          const linked = isZoneLinked(z);
-          return `
+                    .filter((z) => z.entity_id !== selectedZone.entity_id)
+                    .map((z) => {
+                      const linked = isZoneLinked(z);
+                      return `
                         <button type="button" class="subview-chip btn-media-link-zone ${linked ? "active" : ""}" data-zone-id="${this._escapeHtml(z.entity_id)}" data-linked="${linked ? "true" : "false"}" data-input="${this._escapeHtml(activeInput)}" style="padding: 5px 10px; font-size: 0.74rem; border-radius: 8px; ${linked ? "background: rgba(16, 185, 129, 0.22); border-color: #10b981; color: #34d399; font-weight: 700;" : ""}">
                           ${linked ? "✓ " : "+ "}${this._getRoomEmoji(z.name)} ${this._escapeHtml(z.name)}
                         </button>
                       `;
-        })
-        .join("")}
+                    })
+                    .join("")}
                 </div>
               </div>
+            `
+            : ""}
+        </div>
+      `
+      : "";
+
+    // --- 6. 1-Tap Favorites Card ---
+    const favoritesHtml = selectedZone
+      ? `
+        <div style="background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+            <div>
+              <span style="font-size: 0.84rem; font-weight: 700; color: var(--otis-primary);">⭐ ${this._escapeHtml(userName)}'s 1-Tap Favorites</span>
+              <div style="font-size: 0.7rem; color: var(--otis-text-muted);">Tap any station or playlist to play in ${this._escapeHtml(selectedZone.name)}.</div>
             </div>
-            ${isAdmin && this._showMediaMappingsEditor
-        ? `
-              <div style="background: var(--otis-surface); border: 1px solid var(--otis-primary); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.3);">
-                <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+            <button type="button" class="btn-toolbar" id="btn-media-toggle-add-fav" style="background: rgba(14,165,233,0.18); border-color: rgba(56,189,248,0.45); color: var(--otis-primary); font-size: 0.74rem; padding: 5px 10px;">
+              ${this._showAddFavoriteForm ? "✕ Close" : "+ Add"}
+            </button>
+          </div>
+
+          ${this._showAddFavoriteForm
+            ? `
+              <div style="background: rgba(0,0,0,0.28); border: 1px solid rgba(56,189,248,0.35); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                   <div>
-                    <div style="font-size: 0.84rem; font-weight: 700; color: var(--otis-primary);">
-                      🔗 Physical Matrix Input-to-Player Mappings
-                    </div>
-                    <div style="font-size: 0.72rem; color: var(--otis-text-muted);">
-                      Map physical matrix amplifier inputs to upstream streaming players (Music Assistant, Alexa, VLC, Plex, etc.).
-                    </div>
+                    <label style="font-size: 0.7rem; color: var(--otis-text-muted); display: block; margin-bottom: 3px;">Favorite Label *</label>
+                    <input type="text" id="fav-form-name" value="${this._escapeHtml(this._favFormName)}" placeholder="e.g. Smooth Jazz, NPR, 80s Rock" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;" />
                   </div>
-                  <button type="button" class="btn-toolbar" id="btn-save-media-mappings" style="background: var(--otis-primary); color: #fff; border-color: var(--otis-primary); font-weight: 700; padding: 5px 14px; font-size: 0.74rem;">
-                    💾 Save Mappings
-                  </button>
-                </div>
-
-                <div style="display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow-y: auto; padding-right: 4px;">
-                  ${allInputs
-          .filter((inp) => inp.toLowerCase() !== "none")
-          .map((inpName) => {
-            const mappedEid = effectiveMappings[inpName] || "";
-            return `
-                        <div style="display: grid; grid-template-columns: minmax(130px, 1fr) 2fr; gap: 8px; align-items: center; background: rgba(0,0,0,0.22); padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.06);">
-                          <span style="font-size: 0.76rem; font-weight: 600; color: var(--otis-text);">🔌 ${this._escapeHtml(inpName)}</span>
-                          <select class="studio-media-mapping-select" data-input-name="${this._escapeHtml(inpName)}" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;">
-                            <option value="">-- Unmapped / Auto-Detect --</option>
-                            ${candidatePlayers
-                .map(
-                  (p) => `
-                              <option value="${this._escapeHtml(p.entity_id)}" ${p.entity_id === mappedEid ? "selected" : ""}>
-                                ${this._escapeHtml(p.name)} (${this._escapeHtml(p.entity_id)}) [${this._escapeHtml(p.service_profile?.display_name || p.platform || "Player")}]
-                              </option>
-                            `
-                )
-                .join("")}
-                          </select>
-                        </div>
-                      `;
-          })
-          .join("")}
-                </div>
-
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06);">
-                  <div style="display: flex; flex-direction: column; gap: 4px;">
-                    <label style="font-size: 0.7rem; color: var(--otis-text-muted); font-weight: 600;">Unjoin / Mute Input Source:</label>
-                    <select id="studio-media-unjoin-input" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;">
-                      <option value="None" ${unjoinInput === "None" ? "selected" : ""}>None</option>
+                  <div>
+                    <label style="font-size: 0.7rem; color: var(--otis-text-muted); display: block; margin-bottom: 3px;">Source</label>
+                    <select id="fav-form-input" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;">
                       ${allInputs
-          .map(
-            (inp) => `
-                        <option value="${this._escapeHtml(inp)}" ${inp.toLowerCase() === unjoinInput.toLowerCase() ? "selected" : ""}>
+                        .filter((inp) => inp.toLowerCase() !== "none")
+                        .map(
+                          (inp) => `
+                        <option value="${this._escapeHtml(inp)}" ${(this._favFormInput || activeInput) === inp ? "selected" : ""}>
                           ${this._escapeHtml(inp)}
                         </option>
                       `
-          )
-          .join("")}
+                        )
+                        .join("")}
                     </select>
                   </div>
-
-                  <div style="display: flex; flex-direction: column; gap: 4px;">
-                    <label style="font-size: 0.7rem; color: var(--otis-text-muted); font-weight: 600;">Default Speaker Zone:</label>
-                    <select id="studio-media-default-zone" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;">
-                      <option value="">-- Auto-Select First Zone --</option>
-                      ${zones
-          .map(
-            (z) => `
-                        <option value="${this._escapeHtml(z.entity_id)}" ${z.entity_id === (studioData.default_zone || selectedZone.entity_id) ? "selected" : ""}>
-                          ${this._escapeHtml(z.name)} (${this._escapeHtml(z.entity_id)})
-                        </option>
-                      `
-          )
-          .join("")}
-                    </select>
+                </div>
+                <div>
+                  <label style="font-size: 0.7rem; color: var(--otis-text-muted); display: block; margin-bottom: 3px;">Station / Playlist / Voice Command</label>
+                  <input type="text" id="fav-form-command" value="${this._escapeHtml(this._favFormCommand)}" placeholder="${supportsVoice ? 'e.g. play smooth jazz on Spotify' : 'e.g. Playlist or Station Name'}" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;" />
+                </div>
+                <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                  ${isAdmin
+                    ? `
+                      <label style="display: flex; align-items: center; gap: 6px; font-size: 0.73rem; color: var(--otis-text-muted); cursor: pointer;">
+                        <input type="checkbox" id="fav-form-shared" ${this._favFormShared ? "checked" : ""} style="cursor: pointer;" />
+                        <span>🏠 Share with household</span>
+                      </label>
+                    `
+                    : `<span></span>`}
+                  <div style="display: flex; gap: 6px;">
+                    <button type="button" class="btn-toolbar" id="btn-fav-form-cancel" style="padding: 5px 10px; font-size: 0.73rem;">Cancel</button>
+                    <button type="button" class="btn-toolbar" id="btn-fav-form-submit" style="background: var(--otis-primary); color: #fff; border-color: var(--otis-primary); font-weight: 700; padding: 5px 14px; font-size: 0.73rem;">
+                      ⭐ Save
+                    </button>
                   </div>
                 </div>
               </div>
             `
-        : ""
-      }`;
+            : ""}
 
-          const favoritesHtml = `
-            <!-- Per-User & Household Favorites Card -->
-            <div style="background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
-              <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-                <div>
-                  <div style="display: flex; align-items: center; gap: 6px;">
-                    <span style="font-size: 0.84rem; font-weight: 700; color: var(--otis-primary);">⭐ ${this._escapeHtml(userName)}'s Favorites &amp; Stations</span>
-                    <span style="font-size: 0.64rem; padding: 1px 6px; border-radius: 999px; background: rgba(168,85,247,0.18); border: 1px solid rgba(168,85,247,0.4); color: #c084fc; font-weight: 700;">
-                      Per-User Synced
-                    </span>
-                  </div>
-                  <div style="font-size: 0.71rem; color: var(--otis-text-muted);">1-click routes "${this._escapeHtml(selectedZone.name)}" to the saved input &amp; starts your station or playlist.</div>
-                </div>
-                <button type="button" class="btn-toolbar" id="btn-media-toggle-add-fav" style="background: rgba(14,165,233,0.18); border-color: rgba(56,189,248,0.45); color: var(--otis-primary); font-size: 0.74rem; padding: 5px 10px;">
-                  ${this._showAddFavoriteForm ? "✕ Close" : "+ Add Favorite"}
-                </button>
-              </div>
-
-              ${this._showAddFavoriteForm
-        ? `
-                <!-- Inline Add Favorite Form (Non-Admin Safe & Agnostic Provider Types) -->
-                <div style="background: rgba(0,0,0,0.28); border: 1px solid rgba(56,189,248,0.35); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px;">
-                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                    <div>
-                      <label style="font-size: 0.7rem; color: var(--otis-text-muted); display: block; margin-bottom: 3px;">Favorite Label *</label>
-                      <input type="text" id="fav-form-name" value="${this._escapeHtml(this._favFormName)}" placeholder="e.g. Smooth Jazz, NPR, 80s Rock" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;" />
-                    </div>
-                    <div>
-                      <label style="font-size: 0.7rem; color: var(--otis-text-muted); display: block; margin-bottom: 3px;">Matrix Input Source *</label>
-                      <select id="fav-form-input" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;">
-                        ${allInputs
-          .filter((inp) => inp.toLowerCase() !== "none")
-          .map(
-            (inp) => `
-                          <option value="${this._escapeHtml(inp)}" ${(this._favFormInput || activeInput) === inp ? "selected" : ""}>
-                            🔌 ${this._escapeHtml(inp)}
-                          </option>
-                        `
-          )
-          .join("")}
-                      </select>
-                    </div>
-                  </div>
-                  ${this._mediaBrowseOpen
-          ? `
-                    <div style="padding: 8px; border-radius: 8px; background: rgba(15, 23, 42, 0.55); border: 1px solid var(--otis-surface-border);">
-                      ${this._mediaBrowseLoading
+          ${favorites.length === 0
             ? `
-                        <div style="padding: 12px; text-align: center; color: var(--otis-text-muted); font-size: 0.74rem;">
-                          <span style="display: inline-block; animation: otis-spin 0.8s linear infinite; margin-right: 6px;">🔄</span>
-                          Loading ${this._escapeHtml(this._mediaBrowseType)}s...
-                        </div>
+              <div style="padding: 16px; text-align: center; border-radius: 10px; background: rgba(0,0,0,0.16); border: 1px dashed rgba(255,255,255,0.12); font-size: 0.76rem; color: var(--otis-text-muted);">
+                No favorites yet. Tap <strong>+ Add</strong> or <strong>⭐ Save</strong> while music is playing!
+              </div>
+            `
+            : `
+              <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px;">
+                ${favorites
+                  .map((fav) => {
+                    const canDelete = fav.scope === "user" || isAdmin;
+                    return `
+                      <div class="media-fav-card" style="position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 10px; border-radius: 10px; background: rgba(0,0,0,0.22); border: 1px solid var(--otis-surface-border);">
+                        <button type="button" class="btn-media-play-fav" data-fav-id="${this._escapeHtml(fav.id)}" data-zone-id="${this._escapeHtml(selectedZone.entity_id)}" title="Play ${this._escapeHtml(fav.name)} in ${this._escapeHtml(selectedZone.name)}" style="background: transparent; border: none; color: var(--otis-text); text-align: left; cursor: pointer; flex: 1; min-width: 0; padding: 0; display: flex; flex-direction: column; gap: 2px;">
+                          <div style="font-size: 0.78rem; font-weight: 700; color: var(--otis-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                            ▶️ ${this._escapeHtml(fav.name)}
+                          </div>
+                          <div style="font-size: 0.66rem; color: var(--otis-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                            ${this._escapeHtml(fav.input || "Auto")}${fav.scope === "shared" ? " • 🏠" : ""}
+                          </div>
+                        </button>
+                        ${canDelete
+                          ? `<button type="button" class="btn-media-delete-fav" data-fav-id="${this._escapeHtml(fav.id)}" data-fav-scope="${this._escapeHtml(fav.scope || "user")}" title="Remove favorite" style="background: transparent; border: none; color: var(--otis-text-muted); cursor: pointer; font-size: 0.75rem; padding: 2px 4px; border-radius: 4px;">✕</button>`
+                          : ""}
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+            `}
+        </div>
+      `
+      : "";
+
+    // --- 7. Collapsible Pro Audio & Matrix Settings Drawer (Collapsed by Default) ---
+    const proDrawerOpen = Boolean(this._showProAudioDrawer);
+    const proDrawerHtml = selectedZone
+      ? `
+        <div class="media-pro-drawer" style="background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 14px; overflow: hidden;">
+          <button type="button" id="btn-toggle-pro-audio-drawer" style="width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; background: transparent; border: none; color: var(--otis-text); cursor: pointer; text-align: left;">
+            <span style="font-size: 0.8rem; font-weight: 700; color: var(--otis-text-muted);">
+              🎛️ Pro Audio &amp; Matrix Settings
+            </span>
+            <span style="font-size: 0.72rem; color: var(--otis-text-muted);">
+              ${activeInput ? `${this._escapeHtml(activeInput)} • ` : ""}${hasProControls ? "DSP / EQ • " : ""}${proDrawerOpen ? "▲ Hide" : "▼ Expand"}
+            </span>
+          </button>
+
+          ${proDrawerOpen
+            ? `
+              <div style="padding: 0 16px 16px 16px; display: flex; flex-direction: column; gap: 14px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 14px;">
+                <!-- Matrix Input & Return Input -->
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;">
+                  <div style="display: flex; flex-direction: column; gap: 4px;">
+                    <label style="font-size: 0.72rem; color: var(--otis-text-muted); font-weight: 600;">Matrix Input Source (${this._escapeHtml(selectedZone.name)}):</label>
+                    <select id="media-studio-input-select" data-zone-id="${this._escapeHtml(selectedZone.entity_id)}" style="width: 100%; padding: 7px 10px; border-radius: 8px; background: rgba(0,0,0,0.3); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.78rem; font-weight: 600;">
+                      ${allInputs
+                        .map((inp) => {
+                          const mpId = effectiveMappings[inp];
+                          const mpName = mpId
+                            ? this._hass?.states?.[mpId]?.attributes?.friendly_name ||
+                              candidatePlayers.find((c) => c.entity_id === mpId)?.name ||
+                              mpId
+                            : "";
+                          return `
+                            <option value="${this._escapeHtml(inp)}" ${inp === activeInput ? "selected" : ""}>
+                              🔌 ${this._escapeHtml(inp)}${mpName ? ` ➔ ${this._escapeHtml(mpName)}` : ""}
+                            </option>
+                          `;
+                        })
+                        .join("")}
+                    </select>
+                  </div>
+
+                  <div style="display: flex; flex-direction: column; gap: 4px;">
+                    <label style="font-size: 0.72rem; color: var(--otis-text-muted); font-weight: 600;">↩️ Default / Return Input:</label>
+                    ${isAdmin
+                      ? `
+                        <select id="media-studio-default-return-input" style="width: 100%; padding: 7px 10px; border-radius: 8px; background: rgba(0,0,0,0.3); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.78rem; font-weight: 600;">
+                          <option value="None" ${unjoinInput.toLowerCase() === "none" ? "selected" : ""}>None (Off / Mute)</option>
+                          ${allInputs
+                            .filter((inp) => inp.toLowerCase() !== "none")
+                            .map(
+                              (inp) => `
+                            <option value="${this._escapeHtml(inp)}" ${inp.toLowerCase() === unjoinInput.toLowerCase() ? "selected" : ""}>
+                              🔌 ${this._escapeHtml(inp)}
+                            </option>
+                          `
+                            )
+                            .join("")}
+                        </select>
                       `
-            : this._mediaBrowseError
-              ? `
-                        <div style="padding: 8px; border-radius: 6px; background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.3); color: #fca5a5; font-size: 0.72rem;">
-                          ⚠️ ${this._escapeHtml(this._mediaBrowseError)}
-                        </div>
-                      `
-              : this._mediaBrowseItems.length === 0
-                ? `
-                        <div style="padding: 10px; text-align: center; color: var(--otis-text-muted); font-size: 0.72rem;">
-                          No items found for "${this._escapeHtml(this._mediaBrowseType)}".
-                        </div>
-                      `
-                : `
-                        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; max-height: 200px; overflow-y: auto; padding-right: 2px;">
-                          ${this._mediaBrowseItems
-                  .map(
-                    (item) => `
-                            <div class="fav-picker-item" data-id="${this._escapeHtml(item.id)}" data-name="${this._escapeHtml(item.name)}" data-type="${this._escapeHtml(item.media_type || this._mediaBrowseType)}" style="cursor: pointer; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); display: flex; flex-direction: column; gap: 2px; transition: background 0.15s ease;" title="Click to select ${this._escapeHtml(item.name)}">
-                              <span style="font-size: 0.74rem; font-weight: 600; color: var(--otis-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                                🎵 ${this._escapeHtml(item.name)}
-                              </span>
-                              ${item.artist
-                        ? `<span style="font-size: 0.64rem; color: var(--otis-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${this._escapeHtml(item.artist)}</span>`
-                        : ""
-                      }
+                      : `<span style="font-size: 0.76rem; padding: 7px 10px; border-radius: 8px; background: rgba(0,0,0,0.22); color: var(--otis-text);">🔌 ${this._escapeHtml(unjoinInput)}</span>`}
+                  </div>
+                </div>
+
+                <!-- Zone DSP Presets, Sound Modes, Max Volume & 5-Band EQ -->
+                ${hasProControls
+                  ? `
+                    <div style="display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06);">
+                      <div style="font-size: 0.76rem; font-weight: 700; color: var(--otis-primary);">
+                        🎚️ ${this._escapeHtml(selectedZone.name)} DSP, EQ &amp; Limits
+                      </div>
+                      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px;">
+                        ${dspPresets
+                          .map((dsp) => {
+                            const liveSt = this._hass?.states?.[dsp.entity_id];
+                            const curVal = liveSt?.state || dsp.state || "";
+                            const opts = liveSt?.attributes?.options || dsp.options || [];
+                            return `
+                              <div style="display: flex; flex-direction: column; gap: 4px;">
+                                <label style="font-size: 0.7rem; color: var(--otis-text-muted);">${this._escapeHtml(dsp.name)}</label>
+                                <select class="media-companion-select" data-entity-id="${this._escapeHtml(dsp.entity_id)}" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: rgba(0,0,0,0.28); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;">
+                                  ${opts.map((o) => `<option value="${this._escapeHtml(o)}" ${o === curVal ? "selected" : ""}>${this._escapeHtml(o)}</option>`).join("")}
+                                </select>
+                              </div>
+                            `;
+                          })
+                          .join("")}
+
+                        ${soundModeList.length > 0
+                          ? `
+                            <div style="display: flex; flex-direction: column; gap: 4px;">
+                              <label style="font-size: 0.7rem; color: var(--otis-text-muted);">DSP Sound Mode</label>
+                              <select class="media-sound-mode-select" data-entity-id="${this._escapeHtml(selectedZone.entity_id)}" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: rgba(0,0,0,0.28); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;">
+                                ${soundModeList.map((sm) => `<option value="${this._escapeHtml(sm)}" ${sm === compCtrl.sound_mode ? "selected" : ""}>${this._escapeHtml(sm)}</option>`).join("")}
+                              </select>
                             </div>
                           `
-                  )
-                  .join("")}
-                        </div>
-                      `
-          }
+                          : ""}
+
+                        ${maxVolEnt
+                          ? (() => {
+                              const liveSt = this._hass?.states?.[maxVolEnt.entity_id];
+                              const val = Number(liveSt?.state ?? maxVolEnt.state ?? 100);
+                              const minV = Number(liveSt?.attributes?.min ?? maxVolEnt.min ?? 0);
+                              const maxV = Number(liveSt?.attributes?.max ?? maxVolEnt.max ?? 100);
+                              const stepV = Number(liveSt?.attributes?.step ?? maxVolEnt.step ?? 1);
+                              return `
+                                <div style="display: flex; flex-direction: column; gap: 4px;">
+                                  <div style="display: flex; justify-content: space-between; font-size: 0.7rem; color: var(--otis-text-muted);">
+                                    <span>${this._escapeHtml(maxVolEnt.name)}</span>
+                                    <span class="companion-num-val" data-num-label="${this._escapeHtml(maxVolEnt.entity_id)}">${Number.isFinite(val) ? val : 100}%</span>
+                                  </div>
+                                  <input type="range" class="media-companion-number" data-entity-id="${this._escapeHtml(maxVolEnt.entity_id)}" min="${minV}" max="${maxV}" step="${stepV}" value="${Number.isFinite(val) ? val : 100}" style="width: 100%; accent-color: var(--otis-primary);" />
+                                </div>
+                              `;
+                            })()
+                          : ""}
+                      </div>
+
+                      ${eqBands.length > 0
+                        ? `
+                          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px;">
+                            ${eqBands
+                              .map((band) => {
+                                const liveSt = this._hass?.states?.[band.entity_id];
+                                const val = Number(liveSt?.state ?? band.state ?? 0);
+                                const minV = Number(liveSt?.attributes?.min ?? band.min ?? -12);
+                                const maxV = Number(liveSt?.attributes?.max ?? band.max ?? 12);
+                                const stepV = Number(liveSt?.attributes?.step ?? band.step ?? 0.5);
+                                const unit = liveSt?.attributes?.unit_of_measurement || band.unit_of_measurement || "dB";
+                                const shortLabel = String(band.name || "").replace(/^Matrix Amp \d+\s+/i, "").replace(new RegExp(`^${selectedZone.name}\\s+`, "i"), "");
+                                return `
+                                  <div style="padding: 6px 8px; border-radius: 8px; background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.06); display: flex; flex-direction: column; gap: 4px;">
+                                    <div style="display: flex; justify-content: space-between; font-size: 0.68rem; color: var(--otis-text-muted);">
+                                      <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${this._escapeHtml(shortLabel)}</span>
+                                      <span class="companion-num-val" data-num-label="${this._escapeHtml(band.entity_id)}" style="color: var(--otis-primary); font-weight: 700;">${Number.isFinite(val) ? val : 0}${this._escapeHtml(unit)}</span>
+                                    </div>
+                                    <input type="range" class="media-companion-number" data-entity-id="${this._escapeHtml(band.entity_id)}" data-unit="${this._escapeHtml(unit)}" min="${minV}" max="${maxV}" step="${stepV}" value="${Number.isFinite(val) ? val : 0}" style="width: 100%; accent-color: var(--otis-primary);" />
+                                  </div>
+                                `;
+                              })
+                              .join("")}
+                          </div>
+                        `
+                        : ""}
+
+                      ${toneSwitches.length > 0
+                        ? `
+                          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                            ${toneSwitches
+                              .map((sw) => {
+                                const liveSt = this._hass?.states?.[sw.entity_id];
+                                const isOn = (liveSt?.state || sw.state) === "on";
+                                return `
+                                  <button type="button" class="btn-toolbar btn-media-companion-switch" data-entity-id="${this._escapeHtml(sw.entity_id)}" data-is-on="${isOn ? "true" : "false"}" style="padding: 4px 10px; font-size: 0.72rem; ${isOn ? "background: rgba(16,185,129,0.22); border-color: #10b981; color: #34d399;" : ""}">
+                                    ${isOn ? "✓ " : ""}${this._escapeHtml(sw.name)}
+                                  </button>
+                                `;
+                              })
+                              .join("")}
+                          </div>
+                        `
+                        : ""}
                     </div>
                   `
-          : ""
-        }
-                  <div>
-                    <label style="font-size: 0.7rem; color: var(--otis-text-muted); display: block; margin-bottom: 3px;">Station / Playlist / Voice Command</label>
-                    <input type="text" id="fav-form-command" value="${this._escapeHtml(this._favFormCommand)}" placeholder="${supportsVoice ? 'e.g. play smooth jazz on Spotify, NPR News' : 'e.g. Playlist or Station URI / Name'}" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.76rem;" />
-                  </div>
-                  <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-                    ${isAdmin
-          ? `
-                      <label style="display: flex; align-items: center; gap: 6px; font-size: 0.73rem; color: var(--otis-text-muted); cursor: pointer;">
-                        <input type="checkbox" id="fav-form-shared" ${this._favFormShared ? "checked" : ""} style="cursor: pointer;" />
-                        <span>🏠 Share with all household users</span>
-                      </label>
-                    `
-          : `<span></span>`
-        }
-                    <div style="display: flex; gap: 6px;">
-                      <button type="button" class="btn-toolbar" id="btn-fav-form-cancel" style="padding: 5px 10px; font-size: 0.73rem;">Cancel</button>
-                      <button type="button" class="btn-toolbar" id="btn-fav-form-submit" style="background: var(--otis-primary); color: #fff; border-color: var(--otis-primary); font-weight: 700; padding: 5px 14px; font-size: 0.73rem;">
-                        ⭐ Save Favorite
-                      </button>
+                  : ""}
+
+                <!-- Admin: Physical Matrix Input-to-Player Mappings & Input Gains -->
+                ${isAdmin
+                  ? `
+                    <div style="display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06);">
+                      <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                        <span style="font-size: 0.76rem; font-weight: 700; color: var(--otis-primary);">
+                          🔗 Physical Matrix Input Wiring
+                        </span>
+                        <button type="button" class="btn-toolbar" id="btn-save-media-mappings" style="background: var(--otis-primary); color: #fff; border-color: var(--otis-primary); font-weight: 700; padding: 4px 12px; font-size: 0.72rem;">
+                          💾 Save Wiring
+                        </button>
+                      </div>
+                      <div style="display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; padding-right: 4px;">
+                        ${allInputs
+                          .filter((inp) => inp.toLowerCase() !== "none")
+                          .map((inpName) => {
+                            const mappedEid = effectiveMappings[inpName] || "";
+                            return `
+                              <div style="display: grid; grid-template-columns: minmax(110px, 1fr) 2fr; gap: 8px; align-items: center; background: rgba(0,0,0,0.22); padding: 6px 10px; border-radius: 8px;">
+                                <span style="font-size: 0.74rem; font-weight: 600; color: var(--otis-text);">🔌 ${this._escapeHtml(inpName)}</span>
+                                <select class="studio-media-mapping-select" data-input-name="${this._escapeHtml(inpName)}" style="width: 100%; padding: 5px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); font-size: 0.74rem;">
+                                  <option value="">-- Auto-Detect --</option>
+                                  ${candidatePlayers
+                                    .map(
+                                      (p) => `
+                                    <option value="${this._escapeHtml(p.entity_id)}" ${p.entity_id === mappedEid ? "selected" : ""}>
+                                      ${this._escapeHtml(p.name)} (${this._escapeHtml(p.entity_id)})
+                                    </option>
+                                  `
+                                    )
+                                    .join("")}
+                                </select>
+                              </div>
+                            `;
+                          })
+                          .join("")}
+                      </div>
+                      <input type="hidden" id="studio-media-unjoin-input" value="${this._escapeHtml(unjoinInput)}" />
+                      <input type="hidden" id="studio-media-default-zone" value="${this._escapeHtml(studioData.default_zone || selectedZone.entity_id)}" />
+
+                      ${inputGains.length > 0
+                        ? `
+                          <div style="display: flex; flex-direction: column; gap: 6px; padding-top: 6px;">
+                            <span style="font-size: 0.72rem; font-weight: 700; color: var(--otis-text-muted);">🎚️ Chassis Input Gains</span>
+                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px;">
+                              ${inputGains
+                                .map((ig) => {
+                                  const liveSt = this._hass?.states?.[ig.entity_id];
+                                  const val = Number(liveSt?.state ?? ig.state ?? 0);
+                                  const minV = Number(liveSt?.attributes?.min ?? ig.min ?? -12);
+                                  const maxV = Number(liveSt?.attributes?.max ?? ig.max ?? 12);
+                                  const stepV = Number(liveSt?.attributes?.step ?? ig.step ?? 1);
+                                  const unit = liveSt?.attributes?.unit_of_measurement || ig.unit_of_measurement || "dB";
+                                  return `
+                                    <div style="padding: 6px 8px; border-radius: 8px; background: rgba(0,0,0,0.2); display: flex; flex-direction: column; gap: 3px;">
+                                      <div style="display: flex; justify-content: space-between; font-size: 0.68rem; color: var(--otis-text-muted);">
+                                        <span>${this._escapeHtml(ig.source_label || ig.name)}</span>
+                                        <span class="companion-num-val" data-num-label="${this._escapeHtml(ig.entity_id)}" style="color: var(--otis-primary); font-weight: 700;">${Number.isFinite(val) ? val : 0}${this._escapeHtml(unit)}</span>
+                                      </div>
+                                      <input type="range" class="media-companion-number" data-entity-id="${this._escapeHtml(ig.entity_id)}" data-unit="${this._escapeHtml(unit)}" min="${minV}" max="${maxV}" step="${stepV}" value="${Number.isFinite(val) ? val : 0}" style="width: 100%; accent-color: var(--otis-primary);" />
+                                    </div>
+                                  `;
+                                })
+                                .join("")}
+                            </div>
+                          </div>
+                        `
+                        : ""}
                     </div>
-                  </div>
-                </div>
-              `
-        : ""
-      }
+                  `
+                  : ""}
+              </div>
+            `
+            : ""}
+        </div>
+      `
+      : "";
 
-              ${favorites.length === 0
-        ? `
-                <div style="padding: 16px; text-align: center; border-radius: 10px; background: rgba(0,0,0,0.16); border: 1px dashed rgba(255,255,255,0.12); font-size: 0.76rem; color: var(--otis-text-muted);">
-                  No favorites saved yet for ${this._escapeHtml(userName)}. Click <strong>+ Add Favorite</strong> or <strong>⭐ Save Track</strong> while music is playing!
-                </div>
-              `
-        : `
-                <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 8px;">
-                  ${favorites
-          .map((fav) => {
-            const canDelete = fav.scope === "user" || isAdmin;
-            return `
-                        <div class="media-fav-card" style="position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 10px; border-radius: 10px; background: rgba(0,0,0,0.22); border: 1px solid var(--otis-surface-border); transition: all 0.15s ease;">
-                          <button type="button" class="btn-media-play-fav" data-fav-id="${this._escapeHtml(fav.id)}" data-zone-id="${this._escapeHtml(selectedZone.entity_id)}" title="Play ${this._escapeHtml(fav.name)} on ${this._escapeHtml(selectedZone.name)} (Input: ${this._escapeHtml(fav.input || activeInput)})" style="background: transparent; border: none; color: var(--otis-text); text-align: left; cursor: pointer; flex: 1; min-width: 0; padding: 0; display: flex; flex-direction: column; gap: 2px;">
-                            <div style="font-size: 0.78rem; font-weight: 700; color: var(--otis-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                              ▶️ ${this._escapeHtml(fav.name)}
-                            </div>
-                            <div style="font-size: 0.66rem; color: var(--otis-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                              🔌 ${this._escapeHtml(fav.input || "Auto")}${fav.scope === "shared" ? " • 🏠 Shared" : ""}
-                            </div>
-                          </button>
-                          ${canDelete
-                ? `
-                            <button type="button" class="btn-media-delete-fav" data-fav-id="${this._escapeHtml(fav.id)}" data-fav-scope="${this._escapeHtml(fav.scope || "user")}" title="Remove favorite" style="background: transparent; border: none; color: var(--otis-text-muted); cursor: pointer; font-size: 0.75rem; padding: 2px 4px; border-radius: 4px;">
-                              ✕
-                            </button>
-                          `
-                : ""
-              }
-                        </div>
-                      `;
-          })
-          .join("")}
-                </div>
-              `
-      }
-            </div>`;
+    const isCompact = Boolean(this._config?.compact);
+    const compactTab = this._compactMediaTab || "favorites";
 
-          if (isCompact) {
-            return `
+    return `
+      <div class="media-studio-wrapper" style="display: flex; flex-direction: column; gap: 14px;">
+        ${roomPillsHtml}
+        ${browsePanelHtml}
+        ${activeMode === "watch"
+          ? watchModeHtml
+          : isCompact
+            ? `
               <div style="display: flex; flex-direction: column; gap: 10px;">
                 ${nowPlayingHtml}
                 <div class="compact-media-tabs"${this._config?.show_header === false ? ' style="grid-template-columns: repeat(3, 1fr) auto;"' : ""}>
@@ -1767,36 +1978,32 @@ export const tabsMixin = {
                     ★ Favorites${favorites.length ? ` (${favorites.length})` : ""}
                   </button>
                   <button type="button" class="compact-media-tab btn-compact-media-tab ${compactTab === "volumes" ? "active" : ""}" data-compact-tab="volumes">
-                    🎚️ Volumes (${mixerZones.length})
+                    🎚️ Rooms (${mixerZones.length})
                   </button>
-                  <button type="button" class="compact-media-tab btn-compact-media-tab ${compactTab === "routing" ? "active" : ""}" data-compact-tab="routing">
-                    🔗 Link &amp; Route
+                  <button type="button" class="compact-media-tab btn-compact-media-tab ${compactTab === "pro" ? "active" : ""}" data-compact-tab="pro">
+                    🎛️ Pro
                   </button>
                   ${this._config?.show_header === false
                     ? `<button type="button" class="compact-media-tab" id="btn-open-themes" title="Personalize Theme" style="padding: 6px 9px;">🎨</button>`
                     : ""}
                 </div>
                 <div class="compact-media-tab-panel">
-                  ${compactTab === "volumes" ? mixerHtml : compactTab === "routing" ? routingHtml : favoritesHtml}
+                  ${compactTab === "volumes" ? mixerAndJoinHtml : compactTab === "pro" ? proDrawerHtml : favoritesHtml}
                 </div>
               </div>
-            `;
-          }
-
-          return `
-            <!-- Main 2-Column Media Studio Grid -->
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; align-items: start;">
-              <div style="display: flex; flex-direction: column; gap: 14px;">
-                ${nowPlayingHtml}
-                ${mixerHtml}
+            `
+            : `
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; align-items: start;">
+                <div style="display: flex; flex-direction: column; gap: 14px;">
+                  ${nowPlayingHtml}
+                  ${mixerAndJoinHtml}
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 14px;">
+                  ${favoritesHtml}
+                </div>
               </div>
-              <div style="display: flex; flex-direction: column; gap: 14px;">
-                ${routingHtml}
-                ${favoritesHtml}
-              </div>
-            </div>
-          `;
-        })()}
+              ${proDrawerHtml}
+            `}
       </div>
     `;
   },
@@ -1964,7 +2171,7 @@ export const tabsMixin = {
                                    src="${this._escapeHtml(imgSrc)}" 
                                    alt="${this._escapeHtml(cam.name)}" 
                                    loading="lazy" 
-                                   onerror="this.style.display='none'; if (this.nextElementSibling) this.nextElementSibling.style.display='flex';" />`
+                                   data-img-fallback="sibling" />`
                 : ""
               }
                         <div class="camera-preview-fallback" style="display: ${imgSrc ? "none" : "flex"}; align-items: center; justify-content: center; height: 100%; min-height: 140px; background: #0f172a; color: var(--otis-text-muted);">
@@ -2013,6 +2220,1581 @@ export const tabsMixin = {
           })
           .join("")
       }
+        </div>
+      </div>
+    `;
+  },
+
+  _applianceGlyphKey(kind) {
+    const map = {
+      smoke_co: "detector", leak_sensor: "drop", gas_detector: "flame", oven: "flame",
+      thermostat: "dial", fan: "fan", air_purifier: "fan", humidifier: "drop", dehumidifier: "drop",
+      lock: "lock", garage: "garage", cover: "garage",
+      ev_charger: "bolt", smart_plug: "bolt", ups: "bolt",
+      access_point: "wifi", network_switch: "wifi", nas: "box", printer: "box",
+      washer: "drum", dryer: "drum", dishwasher: "drum",
+    };
+    return map[String(kind || "")] || "gear";
+  },
+
+  _applianceGlyphSvg(kind) {
+    // Theme-aware vector glyphs: stroke/fill come from CSS variables, animation from `.tone-*` classes.
+    const g = this._applianceGlyphKey(kind);
+    const shapes = {
+      detector: '<circle class="g-stroke" cx="24" cy="24" r="14"/><circle class="g-fill g-pulse" cx="24" cy="24" r="4.5"/><path class="g-stroke g-wave" d="M14 24a10 10 0 0 1 20 0M18 24a6 6 0 0 1 12 0"/>',
+      drop: '<path class="g-stroke g-fillsoft" d="M24 7c6 8 11 13 11 20a11 11 0 0 1-22 0c0-7 5-12 11-20z"/><path class="g-stroke g-wave" d="M18 29a6 6 0 0 0 6 6"/>',
+      flame: '<path class="g-stroke g-fillsoft g-flicker" d="M24 6c1 7 9 10 9 20a9 9 0 0 1-18 0c0-5 3-7 4-11 2 2 3 3 5-9z"/>',
+      dial: '<circle class="g-stroke" cx="24" cy="24" r="15"/><path class="g-stroke g-needle" d="M24 24l7-8"/><circle class="g-fill" cx="24" cy="24" r="2.5"/>',
+      fan: '<g class="g-spin"><path class="g-fillsoft g-stroke" d="M24 24c-1-9 3-14 8-13 3 1 3 6-2 9zM24 24c8-4 14-1 14 4 0 3-5 4-10 0zM24 24c1 9-3 14-8 13-3-1-3-6 2-9z"/></g><circle class="g-fill" cx="24" cy="24" r="2.5"/>',
+      lock: '<rect class="g-stroke g-fillsoft" x="12" y="21" width="24" height="18" rx="4"/><path class="g-stroke" d="M17 21v-5a7 7 0 0 1 14 0v5"/><circle class="g-fill" cx="24" cy="30" r="2.5"/>',
+      garage: '<path class="g-stroke" d="M8 40V18l16-9 16 9v22"/><path class="g-stroke g-fillsoft g-slide" d="M14 40V24h20v16M14 29h20M14 34h20"/>',
+      bolt: '<path class="g-stroke g-fillsoft g-pulse" d="M27 6L13 27h9l-2 15 14-21h-9z"/>',
+      wifi: '<path class="g-stroke g-wave" d="M8 19a23 23 0 0 1 32 0M13 26a16 16 0 0 1 22 0M18 33a8 8 0 0 1 12 0"/><circle class="g-fill" cx="24" cy="39" r="2.5"/>',
+      drum: '<rect class="g-stroke" x="9" y="7" width="30" height="34" rx="5"/><circle class="g-stroke g-fillsoft" cx="24" cy="26" r="9"/><path class="g-stroke g-wave g-spin" d="M18 26a6 6 0 0 1 12 0"/><circle class="g-fill" cx="15" cy="13" r="1.6"/>',
+      box: '<rect class="g-stroke g-fillsoft" x="9" y="12" width="30" height="24" rx="4"/><path class="g-stroke" d="M15 20h18M15 26h10"/><circle class="g-fill g-pulse" cx="33" cy="30" r="2"/>',
+      gear: '<circle class="g-stroke g-fillsoft" cx="24" cy="24" r="7"/><path class="g-stroke g-spin" d="M24 8v5M24 35v5M8 24h5M35 24h5M13 13l3.5 3.5M31.5 31.5L35 35M13 35l3.5-3.5M31.5 16.5L35 13"/>',
+    };
+    return `<svg class="appliance-glyph glyph-${g}" viewBox="0 0 48 48" aria-hidden="true">${shapes[g] || shapes.gear}</svg>`;
+  },
+
+  _renderApplianceCard(overrideCfg = null, cardKey = "single") {
+    const cfg = overrideCfg || this._config || {};
+    const emap = cfg.entities || {};
+    const detailsOpenMap = this._applianceDetailsOpenMap || {};
+    const isDetailsOpen = cardKey === "single"
+      ? Boolean(this._applianceDetailsOpen || detailsOpenMap[cardKey])
+      : Boolean(detailsOpenMap[cardKey]);
+    const states = this._hass?.states || {};
+    const getSt = (eid) => (eid && states[eid] ? states[eid] : null);
+    const fmtName = (eid, st) => {
+      const raw = st?.attributes?.friendly_name || (eid ? eid.split(".")[1].replace(/_/g, " ") : "");
+      return String(raw || eid || "");
+    };
+    const fmtVal = (st) => {
+      if (!st) return "—";
+      const val = String(st.state ?? "unknown");
+      const unit = st.attributes?.unit_of_measurement ? ` ${st.attributes.unit_of_measurement}` : "";
+      return `${val}${unit}`;
+    };
+
+    const statusEid = emap.status || null;
+    const statusSt = getSt(statusEid);
+    const statusRaw = String(statusSt?.state || "idle");
+    const extraStatusIds = Array.isArray(emap.extra_status) ? emap.extra_status : [];
+    const jobEid = extraStatusIds[0] || null;
+    const jobSt = getSt(jobEid);
+    const jobRaw = jobSt ? String(jobSt.state || "") : "";
+
+    const runningEid = emap.running || null;
+    const runningSt = getSt(runningEid);
+    const powerEid = emap.power || null;
+    const powerSt = getSt(powerEid);
+    const powerNum = powerSt ? Number(powerSt.state) : NaN;
+    const energyEid = emap.energy || null;
+    const energySt = getSt(energyEid);
+
+    const progressEid = emap.progress || null;
+    const progressSt = getSt(progressEid);
+    const rawPct = progressSt ? Number(progressSt.state) : NaN;
+    const hasPct = Number.isFinite(rawPct) && rawPct >= 0 && rawPct <= 100;
+
+    const isRunning =
+      runningSt?.state === "on" ||
+      ["run", "running", "drying", "washing", "cooling", "heating", "active", "cleaning", "charging"].includes(
+        statusRaw.toLowerCase()
+      ) ||
+      (jobRaw && !["none", "idle", "stop", "stopped", "off", "unknown", "unavailable", "finish", "finished"].includes(jobRaw.toLowerCase())) ||
+      (Number.isFinite(powerNum) && powerNum >= 15);
+
+    const etaEid = emap.eta || null;
+    const etaSt = getSt(etaEid);
+    let etaDisplay = "";
+    if (etaSt && etaSt.state && !["unknown", "unavailable", "none"].includes(String(etaSt.state).toLowerCase())) {
+      const parsedMs = Date.parse(etaSt.state);
+      if (Number.isFinite(parsedMs)) {
+        const diffMin = Math.round((parsedMs - Date.now()) / 60000);
+        const timeStr = new Date(parsedMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        if (diffMin > 0 && diffMin < 1440) {
+          const hrs = Math.floor(diffMin / 60);
+          const mins = diffMin % 60;
+          etaDisplay = hrs > 0 ? `${hrs}h ${mins}m left • ${timeStr}` : `${mins}m left • ${timeStr}`;
+        } else if (isRunning) {
+          etaDisplay = `Finishes ${timeStr}`;
+        }
+      } else {
+        etaDisplay = String(etaSt.state);
+      }
+    }
+
+    // Safety devices: any triggered safety/problem binary_sensor flips the whole card into alert tone.
+    const safetyClasses = ["smoke", "carbon_monoxide", "moisture", "gas", "safety", "heat", "problem", "tamper"];
+    const alertWords = ["alarm", "smoke", "detected", "leak", "wet", "danger", "emergency"];
+    const isAlert = [statusEid, ...extraStatusIds].some((eid) => {
+      const st = getSt(eid);
+      if (!st) return false;
+      const stateLow = String(st.state || "").toLowerCase();
+      if (String(eid).startsWith("binary_sensor.")) {
+        return stateLow === "on" && safetyClasses.includes(String(st.attributes?.device_class || ""));
+      }
+      return alertWords.some((w) => stateLow === w);
+    });
+    const isOffline = !isAlert && [statusSt, runningSt].every((st) => !st || ["unavailable", "unknown"].includes(String(st.state)));
+    const tone = isAlert ? "alert" : isRunning ? "run" : isOffline ? "offline" : "ok";
+    const category = String(cfg.device_category || "appliance").replace(/[^a-z_]/g, "");
+    const kindClass = String(cfg.appliance_kind || "appliance").replace(/[^a-z_]/g, "");
+
+    const radius = 27;
+    const circumference = 2 * Math.PI * radius;
+    const ringPct = hasPct ? rawPct : isRunning || isAlert ? 100 : 0;
+    const dashOffset = circumference * (1 - ringPct / 100);
+    const pctBadge = hasPct && (isRunning || rawPct > 0) ? `${Math.round(rawPct)}%` : "";
+
+    const controlIds = [
+      ...(Array.isArray(emap.controls) ? emap.controls : []),
+      ...(Array.isArray(emap.settings) ? emap.settings : []),
+    ];
+    const telemetryIds = Array.isArray(emap.telemetry) ? emap.telemetry : [];
+    const detailIds = [
+      ...extraStatusIds.slice(1),
+      ...telemetryIds,
+      ...(Array.isArray(emap.details) ? emap.details : []),
+    ].filter((eid) => Boolean(eid));
+
+    const fmtOption = (rawOpt) => {
+      const s = String(rawOpt ?? "").trim();
+      if (!s) return "";
+      // Preserve options that already have human spaces/mixed case (e.g. "Zero G", "TV")
+      if (/[A-Z]/.test(s) && !s.includes("_")) return s;
+      return s
+        .replace(/[_-]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .split(" ")
+        .map((w) => {
+          const low = w.toLowerCase();
+          if (["tv", "ac", "hd", "led", "uv", "eco", "auto"].includes(low) && low.length <= 2) {
+            return low.toUpperCase();
+          }
+          return w.charAt(0).toUpperCase() + w.slice(1);
+        })
+        .join(" ");
+    };
+    const rawCardTitle = String(cfg.title || "").replace(/^[^\w]+/, "").trim();
+    const cleanControlLabel = (rawLabel) => {
+      let lbl = String(rawLabel || "").trim();
+      if (!lbl) return lbl;
+      // Strip repeated device title / brand prefix tokens (e.g. "Super Sleep SleepNumber Super Sleep Amy Firmness" -> "Amy Firmness")
+      if (rawCardTitle) {
+        const escapedTitle = rawCardTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        lbl = lbl.replace(new RegExp(`^(?:${escapedTitle}\\s+)+`, "i"), "").trim();
+      }
+      lbl = lbl.replace(/^(?:sleep\s*number|sleepnumber)\s+/i, "").trim();
+      if (rawCardTitle) {
+        const escapedTitle = rawCardTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        lbl = lbl.replace(new RegExp(`^(?:${escapedTitle}\\s+)+`, "i"), "").trim();
+      }
+      return lbl || String(rawLabel || "").trim();
+    };
+
+    const controlsHtml = controlIds
+      .map((eid) => {
+        const st = getSt(eid);
+        const dom = String(eid).split(".")[0];
+        const label = cleanControlLabel(fmtName(eid, st));
+        const val = String(st?.state ?? "unknown");
+        if (dom === "select" || dom === "input_select") {
+          const opts = Array.isArray(st?.attributes?.options) ? st.attributes.options : [];
+          if (opts.length > 0 && opts.length <= 5) {
+            return `
+              <div class="appliance-control-row">
+                <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+                <div class="appliance-pill-group">
+                  ${opts
+                    .map(
+                      (opt) => `
+                    <button type="button" class="appliance-pill-btn appliance-select-pill ${String(opt) === val ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}" data-option="${this._escapeHtml(opt)}">
+                      ${this._escapeHtml(fmtOption(opt))}
+                    </button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`;
+          }
+          return `
+            <div class="appliance-control-row">
+              <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+              <select class="appliance-select-dropdown" data-entity-id="${this._escapeHtml(eid)}">
+                ${opts.map((opt) => `<option value="${this._escapeHtml(opt)}" ${String(opt) === val ? "selected" : ""}>${this._escapeHtml(fmtOption(opt))}</option>`).join("")}
+              </select>
+            </div>`;
+        }
+        if (dom === "switch" || dom === "input_boolean" || dom === "light") {
+          const isOn = val === "on";
+          return `
+            <div class="appliance-control-row">
+              <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+              <button type="button" class="appliance-pill-btn appliance-switch-toggle ${isOn ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}">
+                ${isOn ? "● ON" : "○ OFF"}
+              </button>
+            </div>`;
+        }
+        if (dom === "button" || dom === "input_button") {
+          return `
+            <div class="appliance-control-row">
+              <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+              <button type="button" class="appliance-pill-btn appliance-button-press" data-entity-id="${this._escapeHtml(eid)}">
+                ▶ Press
+              </button>
+            </div>`;
+        }
+        if (dom === "number" || dom === "input_number") {
+          const minV = Number.isFinite(Number(st?.attributes?.min)) ? Number(st.attributes.min) : 0;
+          const maxV = Number.isFinite(Number(st?.attributes?.max)) ? Number(st.attributes.max) : 100;
+          const stepV = Number.isFinite(Number(st?.attributes?.step)) ? Number(st.attributes.step) : 1;
+          const curV = Number.isFinite(Number(val)) ? Number(val) : minV;
+          return `
+            <div class="appliance-control-row">
+              <span class="appliance-control-label">${this._escapeHtml(label)}: <strong>${this._escapeHtml(fmtVal(st))}</strong></span>
+              <input type="range" class="appliance-number-slider" data-entity-id="${this._escapeHtml(eid)}" min="${minV}" max="${maxV}" step="${stepV}" value="${curV}" />
+            </div>`;
+        }
+        return "";
+      })
+      .join("");
+
+    const statusIsSafetyBinary =
+      String(statusEid || "").startsWith("binary_sensor.") && safetyClasses.includes(String(statusSt?.attributes?.device_class || ""));
+    const primaryLabel = statusIsSafetyBinary
+      ? isAlert ? "⚠ Alert" : isOffline ? "Offline" : "✓ All clear"
+      : jobRaw && !["none", "unknown", "unavailable"].includes(jobRaw.toLowerCase())
+        ? `${statusRaw} • ${jobRaw}`
+        : statusRaw;
+
+    return `
+      <div class="otis-appliance-card tone-${tone} cat-${category} kind-${kindClass}">
+        <div class="appliance-hero">
+          <div class="appliance-ring-wrap appliance-more-info" data-entity-id="${this._escapeHtml(progressEid || statusEid || "")}" title="Click for details">
+            <svg class="appliance-ring-svg" viewBox="0 0 68 68">
+              <circle class="appliance-ring-bg" cx="34" cy="34" r="${radius}"></circle>
+              <circle class="appliance-ring-fg ${isRunning ? "is-running" : ""}" cx="34" cy="34" r="${radius}" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}"></circle>
+            </svg>
+            <div class="appliance-ring-center">
+              ${this._applianceGlyphSvg(cfg.appliance_kind)}
+              ${pctBadge ? `<span class="appliance-pct">${this._escapeHtml(pctBadge)}</span>` : ""}
+            </div>
+          </div>
+          <div class="appliance-meta">
+            <div class="appliance-title-row">
+              <span class="appliance-title">${this._escapeHtml(cfg.title || "Appliance")}</span>
+              <span class="appliance-status-badge appliance-more-info ${isRunning ? "is-running" : ""} ${isAlert ? "is-alert" : ""}" data-entity-id="${this._escapeHtml(statusEid || runningEid || "")}">
+                ${this._escapeHtml(primaryLabel)}
+              </span>
+            </div>
+            <div class="appliance-chips">
+              ${etaDisplay ? `<span class="appliance-chip appliance-more-info" data-entity-id="${this._escapeHtml(etaEid)}">⏱️ ${this._escapeHtml(etaDisplay)}</span>` : ""}
+              ${powerSt ? `<span class="appliance-chip appliance-more-info" data-entity-id="${this._escapeHtml(powerEid)}">⚡ ${this._escapeHtml(fmtVal(powerSt))}</span>` : ""}
+              ${energySt ? `<span class="appliance-chip appliance-more-info" data-entity-id="${this._escapeHtml(energyEid)}">🔋 ${this._escapeHtml(fmtVal(energySt))}</span>` : ""}
+              ${runningSt && !powerSt ? `<span class="appliance-chip appliance-more-info" data-entity-id="${this._escapeHtml(runningEid)}">⏻ ${this._escapeHtml(runningSt.state)}</span>` : ""}
+            </div>
+          </div>
+        </div>
+        ${controlsHtml ? `<div class="appliance-controls">${controlsHtml}</div>` : ""}
+        ${detailIds.length > 0
+          ? `
+          <button type="button" class="appliance-details-toggle" data-appl-key="${this._escapeHtml(cardKey)}" ${cardKey === "single" ? 'id="btn-appliance-details-toggle"' : ""}>
+            <span>Details &amp; Diagnostics (${detailIds.length})</span>
+            <span>${isDetailsOpen ? "▴ Hide" : "▾ Show"}</span>
+          </button>
+          ${isDetailsOpen
+            ? `
+            <div class="appliance-details-grid">
+              ${detailIds
+                .map((eid) => {
+                  const st = getSt(eid);
+                  return `
+                  <div class="appliance-detail-row appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+                    <span class="appliance-detail-name" title="${this._escapeHtml(fmtName(eid, st))}">${this._escapeHtml(fmtName(eid, st))}</span>
+                    <span class="appliance-detail-val">${this._escapeHtml(fmtVal(st))}</span>
+                  </div>`;
+                })
+                .join("")}
+            </div>`
+            : ""}`
+          : ""}
+      </div>
+    `;
+  },
+
+  _roomGlyphSvg(kind, isActive = false) {
+    const activeCls = isActive ? "is-active" : "";
+    const shapes = {
+      light: '<path class="rg-stroke rg-fillsoft" d="M18 30c-4-3-6-7-6-11a12 12 0 1 1 24 0c0 4-2 8-6 11v4H18v-4z"/><line class="rg-stroke" x1="19" y1="38" x2="29" y2="38"/><line class="rg-stroke" x1="21" y1="42" x2="27" y2="42"/><path class="rg-accent rg-rays" d="M24 2v4M7 11l3 2M41 11l-3 2M4 22h4M40 22h4"/>',
+      media: '<rect class="rg-stroke rg-fillsoft" x="6" y="10" width="36" height="24" rx="4"/><line class="rg-stroke" x1="16" y1="40" x2="32" y2="40"/><line class="rg-stroke" x1="24" y1="34" x2="24" y2="40"/><path class="rg-accent rg-wave" d="M16 25v-6M21 27v-10M27 26v-8M32 24v-4"/>',
+      speaker: '<rect class="rg-stroke rg-fillsoft" x="12" y="6" width="24" height="36" rx="4"/><circle class="rg-stroke" cx="24" cy="15" r="3"/><circle class="rg-stroke rg-accent" cx="24" cy="29" r="7"/><circle class="rg-fill" cx="24" cy="29" r="2.2"/>',
+      climate: '<path class="rg-stroke rg-fillsoft" d="M28 28.5V12a4 4 0 0 0-8 0v16.5a8 8 0 1 0 8 0z"/><circle class="rg-accent rg-fill" cx="24" cy="34" r="4"/><line class="rg-accent" x1="24" y1="20" x2="24" y2="32"/>',
+      fan: '<circle class="rg-stroke" cx="24" cy="24" r="3"/><path class="rg-stroke rg-fillsoft rg-spin" d="M24 21c-2-7 1-13 5-13s6 5 2 10M27 24c7-2 13 1 13 5s-5 6-10 2M24 27c2 7-1 13-5 13s-6-5-2-10M21 24c-7 2-13-1-13-5s5-6 10-2"/>',
+      lock: '<rect class="rg-stroke rg-fillsoft" x="11" y="21" width="26" height="20" rx="4"/><path class="rg-stroke rg-shackle" d="M16 21v-5a8 8 0 0 1 16 0v5"/><circle class="rg-accent rg-fill" cx="24" cy="31" r="2.8"/>',
+      cover: '<rect class="rg-stroke rg-fillsoft" x="8" y="8" width="32" height="32" rx="3"/><line class="rg-stroke" x1="8" y1="16" x2="40" y2="16"/><line class="rg-accent" x1="8" y1="23" x2="40" y2="23"/><line class="rg-accent" x1="8" y1="30" x2="40" y2="30"/>',
+      camera: '<rect class="rg-stroke rg-fillsoft" x="6" y="14" width="26" height="20" rx="4"/><polygon class="rg-stroke rg-fillsoft" points="32,20 42,14 42,34 32,28"/><circle class="rg-accent rg-fill" cx="15" cy="24" r="3"/>',
+      shield: '<path class="rg-stroke rg-fillsoft" d="M24 6l15 6v11c0 10-6.5 16-15 19-8.5-3-15-9-15-19V12l15-6z"/><path class="rg-accent" d="M17 24l5 5 9-10"/>',
+      valve: '<line class="rg-stroke" x1="6" y1="28" x2="42" y2="28"/><rect class="rg-stroke rg-fillsoft" x="16" y="22" width="16" height="12" rx="2"/><line class="rg-accent" x1="24" y1="12" x2="24" y2="22"/><line class="rg-accent" x1="15" y1="12" x2="33" y2="12"/>',
+      plug: '<path class="rg-stroke rg-fillsoft" d="M15 18h18v7a9 9 0 0 1-18 0v-7z"/><line class="rg-stroke" x1="19" y1="10" x2="19" y2="18"/><line class="rg-stroke" x1="29" y1="10" x2="29" y2="18"/><line class="rg-accent" x1="24" y1="34" x2="24" y2="42"/>',
+      scene: '<polygon class="rg-stroke rg-fillsoft" points="24,6 28.5,17.5 41,19 31.5,27 34.5,39.5 24,33 13.5,39.5 16.5,27 7,19 19.5,17.5"/>',
+      sensor: '<circle class="rg-stroke rg-fillsoft" cx="24" cy="24" r="6"/><path class="rg-accent" d="M13 13a15.5 15.5 0 0 0 0 22M35 13a15.5 15.5 0 0 1 0 22"/>',
+    };
+    return `<svg class="room-glyph glyph-${this._escapeHtml(kind)} ${activeCls}" viewBox="0 0 48 48" aria-hidden="true">${shapes[kind] || shapes.plug}</svg>`;
+  },
+
+  _renderRoomView() {
+    const cfg = this._config || {};
+    const rd = cfg.room_data || {};
+    const states = this._hass?.states || {};
+    const getSt = (eid) => (eid && states[eid] ? states[eid] : null);
+    const fmtName = (eid, st) => {
+      const raw = st?.attributes?.friendly_name || (eid ? String(eid).split(".").slice(1).join(".").replace(/_/g, " ") : "");
+      return String(raw || eid || "");
+    };
+    const fmtVal = (st) => {
+      if (!st) return "—";
+      const val = String(st.state ?? "unknown");
+      const unit = st.attributes?.unit_of_measurement ? ` ${st.attributes.unit_of_measurement}` : "";
+      return `${val}${unit}`;
+    };
+
+    const lights = Array.isArray(rd.lights) ? rd.lights : [];
+    const media = rd.media && typeof rd.media === "object" ? rd.media : {};
+    const mediaPlayers = Array.isArray(media.players) ? media.players : [];
+    const mediaRemotes = Array.isArray(media.remotes) ? media.remotes : [];
+    const dspEntities = Array.isArray(media.dsp_entities) ? media.dsp_entities : [];
+    const dspByPlayer = media.dsp_by_player && typeof media.dsp_by_player === "object" ? media.dsp_by_player : {};
+    const climate = rd.climate && typeof rd.climate === "object" ? rd.climate : {};
+    const thermostats = Array.isArray(climate.thermostats) ? climate.thermostats : [];
+    const fans = Array.isArray(climate.fans) ? climate.fans : [];
+    const climateSensors = Array.isArray(climate.sensors) ? climate.sensors : [];
+    const security = rd.security && typeof rd.security === "object" ? rd.security : {};
+    const locks = Array.isArray(security.locks) ? security.locks : [];
+    const covers = Array.isArray(security.covers) ? security.covers : [];
+    const alarms = Array.isArray(security.alarms) ? security.alarms : [];
+    const valves = Array.isArray(security.valves) ? security.valves : [];
+    const secSensors = Array.isArray(security.sensors) ? security.sensors : [];
+    const cameras = Array.isArray(rd.cameras) ? rd.cameras : [];
+    const appliances = Array.isArray(rd.appliances) ? rd.appliances : [];
+    const controls = rd.controls && typeof rd.controls === "object" ? rd.controls : {};
+    const switches = Array.isArray(controls.switches) ? controls.switches : [];
+    const poolSpa = Array.isArray(controls.pool_spa) ? controls.pool_spa : [];
+    const miscAppliances = Array.isArray(controls.appliances_misc) ? controls.appliances_misc : [];
+    const presets = Array.isArray(controls.presets) ? controls.presets : [];
+    const extraControls = Array.isArray(controls.extra) ? controls.extra : [];
+    const sensorsObj = rd.sensors && typeof rd.sensors === "object" ? rd.sensors : {};
+    const telemetry = Array.isArray(sensorsObj.telemetry) ? sensorsObj.telemetry : [];
+    const statusSensors = Array.isArray(sensorsObj.status) ? sensorsObj.status : [];
+    const badges = Array.isArray(cfg.badges) ? cfg.badges : [];
+    const dspOpenMap = this._roomDspOpen || {};
+
+    // Quick summary pills for the slim header
+    const lightsOnCount = lights.filter((eid) => getSt(eid)?.state === "on").length;
+    const headerBadgesHtml = badges
+      .map((b) => {
+        const eid = typeof b === "string" ? b : b?.entity;
+        if (!eid) return "";
+        const st = getSt(eid);
+        if (!st) return "";
+        const dc = String(st.attributes?.device_class || "").toLowerCase();
+        const prefix = dc === "temperature" ? "🌡️" : dc === "humidity" ? "💧" : dc === "power" ? "⚡" : dc === "occupancy" || dc === "motion" ? "🚶" : "•";
+        return `<button type="button" class="room-header-pill appliance-more-info" data-entity-id="${this._escapeHtml(eid)}" title="${this._escapeHtml(fmtName(eid, st))}">
+          <span>${prefix}</span>
+          <span>${this._escapeHtml(fmtVal(st))}</span>
+        </button>`;
+      })
+      .join("");
+
+    const studioNavHtml = cfg.show_studio_nav
+      ? `<div class="room-studio-nav-bar">
+          ${[
+            ["home", "🏠 Home"],
+            ["floorplan", "🗺️ Floor Plan"],
+            ["media", "🎵 Media"],
+            ["security", "🛡️ Security"],
+            ["climate", "🌡️ Climate"],
+            ["energy", "⚡ Energy"],
+          ]
+            .map(
+              ([slug, label]) =>
+                `<button type="button" class="room-nav-pill" data-nav-path="/${this._escapeHtml(cfg.dashboard_url_path || "command-center")}/${this._escapeHtml(slug)}">${label}</button>`
+            )
+            .join("")}
+        </div>`
+      : "";
+
+    // 1. Lights cards (brightness + color temp sliders)
+    const renderLightCard = (eid) => {
+      const st = getSt(eid);
+      const isOn = st?.state === "on";
+      const dom = String(eid).split(".")[0];
+      const attrs = st?.attributes || {};
+      const modes = Array.isArray(attrs.supported_color_modes) ? attrs.supported_color_modes : [];
+      const hasBri =
+        dom === "light" &&
+        (Number.isFinite(Number(attrs.brightness)) ||
+          modes.some((m) => ["brightness", "color_temp", "hs", "rgb", "rgbw", "rgbww", "xy", "white"].includes(String(m))));
+      const briPct = Number.isFinite(Number(attrs.brightness))
+        ? Math.round((Number(attrs.brightness) / 255) * 100)
+        : isOn
+          ? 100
+          : 0;
+      const hasKelvin =
+        dom === "light" &&
+        (modes.includes("color_temp") || Number.isFinite(Number(attrs.color_temp_kelvin)));
+      const minK = Number.isFinite(Number(attrs.min_color_temp_kelvin)) ? Number(attrs.min_color_temp_kelvin) : 2200;
+      const maxK = Number.isFinite(Number(attrs.max_color_temp_kelvin)) ? Number(attrs.max_color_temp_kelvin) : 6500;
+      const curK = Number.isFinite(Number(attrs.color_temp_kelvin)) ? Number(attrs.color_temp_kelvin) : Math.round((minK + maxK) / 2);
+
+      return `
+        <div class="room-tile room-light-card ${isOn ? "is-on" : "is-off"}">
+          <div class="room-tile-head">
+            <button type="button" class="room-tile-icon-btn room-light-toggle" data-entity-id="${this._escapeHtml(eid)}" title="Toggle ${this._escapeHtml(fmtName(eid, st))}">
+              ${this._roomGlyphSvg("light", isOn)}
+            </button>
+            <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+              <div class="room-tile-sub">${isOn ? (hasBri ? `${briPct}% brightness` : "On") : "Off"}</div>
+            </div>
+            <button type="button" class="room-toggle-pill room-light-toggle ${isOn ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}">
+              ${isOn ? "ON" : "OFF"}
+            </button>
+          </div>
+          ${hasBri
+            ? `<div class="room-slider-row">
+                <span class="room-slider-lbl">☀️ ${briPct}%</span>
+                <input type="range" class="room-range room-light-brightness" data-entity-id="${this._escapeHtml(eid)}" min="1" max="100" step="1" value="${Math.max(1, briPct)}" />
+              </div>`
+            : ""}
+          ${hasKelvin && isOn
+            ? `<div class="room-slider-row">
+                <span class="room-slider-lbl">🌡️ ${curK}K</span>
+                <input type="range" class="room-range room-range-kelvin room-light-kelvin" data-entity-id="${this._escapeHtml(eid)}" min="${minK}" max="${maxK}" step="50" value="${curK}" />
+              </div>`
+            : ""}
+        </div>`;
+    };
+
+    // 2. Media / TV cards + Collapsible Pro Audio DSP Drawer
+    const assignedDsp = new Set();
+    const renderDspControl = (eid) => {
+      const st = getSt(eid);
+      const dom = String(eid).split(".")[0];
+      const label = fmtName(eid, st);
+      const val = String(st?.state ?? "unknown");
+      if (dom === "number" || dom === "input_number") {
+        const minV = Number.isFinite(Number(st?.attributes?.min)) ? Number(st.attributes.min) : -10;
+        const maxV = Number.isFinite(Number(st?.attributes?.max)) ? Number(st.attributes.max) : 10;
+        const stepV = Number.isFinite(Number(st?.attributes?.step)) ? Number(st.attributes.step) : 1;
+        const curV = Number.isFinite(Number(val)) ? Number(val) : minV;
+        return `
+          <div class="appliance-control-row">
+            <span class="appliance-control-label">${this._escapeHtml(label)}: <strong>${this._escapeHtml(fmtVal(st))}</strong></span>
+            <input type="range" class="appliance-number-slider" data-entity-id="${this._escapeHtml(eid)}" min="${minV}" max="${maxV}" step="${stepV}" value="${curV}" />
+          </div>`;
+      }
+      if (dom === "select" || dom === "input_select") {
+        const opts = Array.isArray(st?.attributes?.options) ? st.attributes.options : [];
+        return `
+          <div class="appliance-control-row">
+            <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+            <select class="appliance-select-dropdown" data-entity-id="${this._escapeHtml(eid)}">
+              ${opts.map((opt) => `<option value="${this._escapeHtml(opt)}" ${String(opt) === val ? "selected" : ""}>${this._escapeHtml(opt)}</option>`).join("")}
+            </select>
+          </div>`;
+      }
+      if (dom === "switch" || dom === "input_boolean") {
+        const isOn = val === "on";
+        return `
+          <div class="appliance-control-row">
+            <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+            <button type="button" class="appliance-pill-btn appliance-switch-toggle ${isOn ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}">
+              ${isOn ? "● ON" : "○ OFF"}
+            </button>
+          </div>`;
+      }
+      if (dom === "button" || dom === "input_button") {
+        return `
+          <div class="appliance-control-row">
+            <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+            <button type="button" class="appliance-pill-btn appliance-button-press" data-entity-id="${this._escapeHtml(eid)}">▶ Run</button>
+          </div>`;
+      }
+      return `
+        <div class="appliance-detail-row appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+          <span class="appliance-detail-name">${this._escapeHtml(label)}</span>
+          <span class="appliance-detail-val">${this._escapeHtml(fmtVal(st))}</span>
+        </div>`;
+    };
+
+    const renderMediaCard = (eid, isPrimary = false) => {
+      const st = getSt(eid);
+      const stateStr = String(st?.state || "off").toLowerCase();
+      const isPlaying = stateStr === "playing";
+      const isOn = !["off", "standby", "unavailable", "unknown"].includes(stateStr);
+      const attrs = st?.attributes || {};
+      const title = attrs.media_title || attrs.app_name || (isOn ? stateStr.charAt(0).toUpperCase() + stateStr.slice(1) : "Off");
+      const artist = attrs.media_artist || attrs.source || "";
+      const volPct = Number.isFinite(Number(attrs.volume_level)) ? Math.round(Number(attrs.volume_level) * 100) : null;
+      const isMuted = Boolean(attrs.is_volume_muted);
+      const sources = Array.isArray(attrs.source_list) ? attrs.source_list : [];
+      const curSource = String(attrs.source || "");
+      const isTv = /(tv|display|projector|theater|cinema|shield|apple_tv|roku)/i.test(String(eid));
+
+      const playerDsp = Array.isArray(dspByPlayer[eid]) ? [...dspByPlayer[eid]] : [];
+      playerDsp.forEach((d) => assignedDsp.add(d));
+      if (isPrimary) {
+        dspEntities.forEach((d) => {
+          if (!assignedDsp.has(d)) {
+            playerDsp.push(d);
+            assignedDsp.add(d);
+          }
+        });
+      }
+      const dspOpen = Boolean(dspOpenMap[eid]);
+
+      return `
+        <div class="room-tile room-media-card ${isPrimary ? "room-card-wide" : ""} ${isPlaying ? "is-playing" : isOn ? "is-on" : "is-off"}">
+          <div class="room-tile-head">
+            <div class="room-tile-icon-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              ${this._roomGlyphSvg(isTv ? "media" : "speaker", isPlaying || isOn)}
+            </div>
+            <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+              <div class="room-tile-sub">${this._escapeHtml(String(title))}${artist ? ` • ${this._escapeHtml(String(artist))}` : ""}</div>
+            </div>
+            <button type="button" class="room-toggle-pill room-media-cmd ${isOn ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}" data-cmd="${isOn ? "turn_off" : "turn_on"}">
+              ${isOn ? "⏻ ON" : "⏻ OFF"}
+            </button>
+          </div>
+          <div class="room-media-transport">
+            <button type="button" class="room-icon-chip room-media-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="media_previous_track" title="Previous">⏮</button>
+            <button type="button" class="room-icon-chip primary room-media-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="media_play_pause" title="Play / Pause">${isPlaying ? "⏸" : "▶"}</button>
+            <button type="button" class="room-icon-chip room-media-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="media_next_track" title="Next">⏭</button>
+            <button type="button" class="room-icon-chip room-media-cmd ${isMuted ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}" data-cmd="volume_mute" data-mute="${isMuted ? "false" : "true"}" title="Mute">${isMuted ? "🔇" : "🔊"}</button>
+            ${volPct !== null
+              ? `<input type="range" class="room-range room-media-vol" data-entity-id="${this._escapeHtml(eid)}" min="0" max="100" step="1" value="${volPct}" aria-label="Volume" />
+                 <span class="room-vol-val">${volPct}%</span>`
+              : ""}
+          </div>
+          ${sources.length > 0
+            ? `<div class="room-slider-row">
+                <span class="room-slider-lbl">Input</span>
+                <select class="room-select room-media-source" data-entity-id="${this._escapeHtml(eid)}">
+                  ${sources.map((s) => `<option value="${this._escapeHtml(s)}" ${String(s) === curSource ? "selected" : ""}>${this._escapeHtml(s)}</option>`).join("")}
+                </select>
+              </div>`
+            : ""}
+          ${playerDsp.length > 0
+            ? `<button type="button" class="appliance-details-toggle room-dsp-toggle" data-dsp-key="${this._escapeHtml(eid)}">
+                <span>🎛️ Pro Audio DSP (${playerDsp.length})</span>
+                <span>${dspOpen ? "▴ Hide" : "▾ Tune"}</span>
+              </button>
+              ${dspOpen ? `<div class="room-dsp-drawer">${playerDsp.map(renderDspControl).join("")}</div>` : ""}`
+            : ""}
+        </div>`;
+    };
+
+    // 3. Climate & Fan cards
+    const renderClimateCard = (eid) => {
+      const st = getSt(eid);
+      const attrs = st?.attributes || {};
+      const hvacMode = String(st?.state || "off").toLowerCase();
+      const isActive = hvacMode !== "off" && hvacMode !== "unavailable";
+      const curTemp = attrs.current_temperature;
+      const targetTemp = attrs.temperature;
+      const modes = Array.isArray(attrs.hvac_modes) ? attrs.hvac_modes : [];
+      const unit = this._hass?.config?.unit_system?.temperature || "°";
+      return `
+        <div class="room-tile room-climate-card ${isActive ? `is-on mode-${this._escapeHtml(hvacMode)}` : "is-off"}">
+          <div class="room-tile-head">
+            <div class="room-tile-icon-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              ${this._roomGlyphSvg("climate", isActive)}
+            </div>
+            <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+              <div class="room-tile-sub">${curTemp !== undefined && curTemp !== null && Number.isFinite(Number(curTemp)) ? `Now ${this._escapeHtml(String(curTemp))}${this._escapeHtml(unit)} • ` : ""}${this._escapeHtml(hvacMode)}</div>
+            </div>
+            ${targetTemp !== undefined && targetTemp !== null && Number.isFinite(Number(targetTemp))
+              ? `<div class="room-temp-stepper">
+                  <button type="button" class="room-step-btn room-climate-step" data-entity-id="${this._escapeHtml(eid)}" data-delta="-1" aria-label="Decrease">−</button>
+                  <span class="room-temp-target">${this._escapeHtml(String(targetTemp))}${this._escapeHtml(unit)}</span>
+                  <button type="button" class="room-step-btn room-climate-step" data-entity-id="${this._escapeHtml(eid)}" data-delta="1" aria-label="Increase">+</button>
+                </div>`
+              : attrs.target_temp_low != null && attrs.target_temp_high != null
+                ? `<span class="room-header-meta appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">${this._escapeHtml(String(attrs.target_temp_low))}–${this._escapeHtml(String(attrs.target_temp_high))}${this._escapeHtml(unit)}</span>`
+                : ""}
+          </div>
+          ${modes.length > 0
+            ? `<div class="appliance-pill-group">
+                ${modes
+                  .map(
+                    (m) =>
+                      `<button type="button" class="appliance-pill-btn room-climate-mode ${String(m) === hvacMode ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}" data-mode="${this._escapeHtml(m)}">${this._escapeHtml(String(m).replace(/_/g, " "))}</button>`
+                  )
+                  .join("")}
+              </div>`
+            : ""}
+        </div>`;
+    };
+
+    const renderFanCard = (eid) => {
+      const st = getSt(eid);
+      const isOn = st?.state === "on";
+      const dom = String(eid).split(".")[0];
+      const pct = Number.isFinite(Number(st?.attributes?.percentage)) ? Number(st.attributes.percentage) : null;
+      return `
+        <div class="room-tile room-fan-card ${isOn ? "is-on" : "is-off"}">
+          <div class="room-tile-head">
+            <button type="button" class="room-tile-icon-btn room-fan-toggle" data-entity-id="${this._escapeHtml(eid)}">
+              ${this._roomGlyphSvg("fan", isOn)}
+            </button>
+            <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+              <div class="room-tile-sub">${isOn ? (pct !== null ? `${pct}% speed` : "Running") : "Off"}</div>
+            </div>
+            <button type="button" class="room-toggle-pill room-fan-toggle ${isOn ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}">${isOn ? "ON" : "OFF"}</button>
+          </div>
+          ${dom === "fan" && pct !== null
+            ? `<div class="room-slider-row">
+                <span class="room-slider-lbl">🌀 ${pct}%</span>
+                <input type="range" class="room-range room-fan-pct" data-entity-id="${this._escapeHtml(eid)}" min="0" max="100" step="10" value="${pct}" />
+              </div>`
+            : ""}
+        </div>`;
+    };
+
+    // 4. Security, Locks, Covers, Valves & Alarms
+    const renderLockCard = (eid) => {
+      const st = getSt(eid);
+      const isLocked = st?.state === "locked";
+      return `
+        <div class="room-tile room-security-card ${isLocked ? "is-secure" : "is-alert"}">
+          <div class="room-tile-head">
+            <button type="button" class="room-tile-icon-btn room-lock-toggle" data-entity-id="${this._escapeHtml(eid)}" data-action="${isLocked ? "unlock" : "lock"}">
+              ${this._roomGlyphSvg("lock", isLocked)}
+            </button>
+            <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+              <div class="room-tile-sub">${isLocked ? "Locked" : this._escapeHtml(String(st?.state || "Unlocked"))}</div>
+            </div>
+            <button type="button" class="room-toggle-pill room-lock-toggle ${isLocked ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}" data-action="${isLocked ? "unlock" : "lock"}">
+              ${isLocked ? "Unlock" : "Lock"}
+            </button>
+          </div>
+        </div>`;
+    };
+
+    const renderCoverCard = (eid) => {
+      const st = getSt(eid);
+      const stateStr = String(st?.state || "closed").toLowerCase();
+      const isOpen = stateStr === "open" || stateStr === "opening";
+      const pos = st?.attributes?.current_position;
+      return `
+        <div class="room-tile room-security-card ${isOpen ? "is-on" : "is-off"}">
+          <div class="room-tile-head">
+            <div class="room-tile-icon-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              ${this._roomGlyphSvg("cover", isOpen)}
+            </div>
+            <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+              <div class="room-tile-sub">${this._escapeHtml(stateStr)}${Number.isFinite(Number(pos)) ? ` • ${Number(pos)}%` : ""}</div>
+            </div>
+          </div>
+          <div class="appliance-pill-group">
+            <button type="button" class="appliance-pill-btn room-cover-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="open_cover">▲ Open</button>
+            <button type="button" class="appliance-pill-btn room-cover-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="stop_cover">■ Stop</button>
+            <button type="button" class="appliance-pill-btn room-cover-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="close_cover">▼ Close</button>
+          </div>
+        </div>`;
+    };
+
+    const renderValveOrAlarmCard = (eid, kind) => {
+      const st = getSt(eid);
+      const stateStr = String(st?.state || "unknown").toLowerCase();
+      const isActive = !["off", "closed", "disarmed", "unavailable", "unknown"].includes(stateStr);
+      return `
+        <div class="room-tile room-security-card ${isActive ? "is-on" : "is-off"}">
+          <div class="room-tile-head">
+            <div class="room-tile-icon-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              ${this._roomGlyphSvg(kind, isActive)}
+            </div>
+            <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+              <div class="room-tile-sub">${this._escapeHtml(stateStr.replace(/_/g, " "))}</div>
+            </div>
+            ${kind === "valve"
+              ? `<button type="button" class="room-toggle-pill room-valve-cmd ${isActive ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}" data-cmd="${isActive ? "close_valve" : "open_valve"}">${isActive ? "Close" : "Open"}</button>`
+              : `<button type="button" class="room-toggle-pill appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">Inspect</button>`}
+          </div>
+        </div>`;
+    };
+
+    // 5. Cameras
+    const renderCameraCard = (eid) => {
+      const st = getSt(eid);
+      const pic = st?.attributes?.entity_picture || "";
+      const stateStr = String(st?.state || "idle");
+      return `
+        <div class="room-tile room-camera-card appliance-more-info" data-entity-id="${this._escapeHtml(eid)}" title="Open live stream">
+          <div class="room-camera-frame">
+            ${pic
+              ? `<img class="room-camera-img" src="${this._escapeHtml(pic)}" alt="${this._escapeHtml(fmtName(eid, st))}" loading="lazy" />`
+              : `<div class="room-camera-placeholder">${this._roomGlyphSvg("camera", true)}</div>`}
+            <span class="room-camera-badge">${this._escapeHtml(stateStr)}</span>
+          </div>
+          <div class="room-camera-footer">
+            <span class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</span>
+            <span class="room-tile-sub">Live ▸</span>
+          </div>
+        </div>`;
+    };
+
+    // 6. Generic Toggle / Scene / Remote / Control card
+    const renderControlCard = (eid, glyph = "plug") => {
+      const st = getSt(eid);
+      const dom = String(eid).split(".")[0];
+      const stateStr = String(st?.state || "off").toLowerCase();
+      const isOn = ["on", "playing", "cleaning", "heating", "open"].includes(stateStr);
+      const isSceneOrScript = dom === "scene" || dom === "script";
+      const btnCls = isSceneOrScript ? "room-scene-activate" : "room-entity-toggle";
+      return `
+        <div class="room-tile room-control-card ${isOn ? "is-on" : "is-off"}">
+          <div class="room-tile-head">
+            <button type="button" class="room-tile-icon-btn ${btnCls}" data-entity-id="${this._escapeHtml(eid)}">
+              ${this._roomGlyphSvg(isSceneOrScript ? "scene" : glyph, isOn)}
+            </button>
+            <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+              <div class="room-tile-sub">${this._escapeHtml(stateStr.replace(/_/g, " "))}</div>
+            </div>
+            <button type="button" class="room-toggle-pill ${btnCls} ${isOn ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}">
+              ${isSceneOrScript ? "▶ Run" : isOn ? "ON" : "OFF"}
+            </button>
+          </div>
+        </div>`;
+    };
+
+    // 7. Sensor / Telemetry chip
+    const renderSensorChip = (eid) => {
+      const st = getSt(eid);
+      const isActive = st?.state === "on" || st?.state === "detected";
+      return `
+        <button type="button" class="room-sensor-chip appliance-more-info ${isActive ? "is-active" : ""}" data-entity-id="${this._escapeHtml(eid)}">
+          <span class="room-sensor-dot"></span>
+          <span class="room-sensor-name">${this._escapeHtml(fmtName(eid, st))}</span>
+          <strong class="room-sensor-val">${this._escapeHtml(fmtVal(st))}</strong>
+        </button>`;
+    };
+
+    const section = (title, icon, contentHtml, extraClass = "") =>
+      contentHtml
+        ? `<section class="room-section ${extraClass}">
+            <div class="room-section-head"><span>${icon}</span><span>${this._escapeHtml(title)}</span></div>
+            <div class="otis-room-grid">${contentHtml}</div>
+          </section>`
+        : "";
+
+    const appliancesHtml = appliances
+      .map((appCfg, idx) => this._renderApplianceCard(appCfg, `room_appl_${idx}`))
+      .join("");
+    const lightsHtml = lights.map(renderLightCard).join("");
+    const mediaHtml = [
+      ...mediaPlayers.map((eid, idx) => renderMediaCard(eid, idx === 0)),
+      ...mediaRemotes.map((eid) => renderControlCard(eid, "media")),
+    ].join("");
+    const climateHtml = [
+      ...thermostats.map(renderClimateCard),
+      ...fans.map(renderFanCard),
+    ].join("");
+    const securityHtml = [
+      ...locks.map(renderLockCard),
+      ...covers.map(renderCoverCard),
+      ...alarms.map((eid) => renderValveOrAlarmCard(eid, "shield")),
+      ...valves.map((eid) => renderValveOrAlarmCard(eid, "valve")),
+    ].join("");
+    const camerasHtml = cameras.map(renderCameraCard).join("");
+    const controlsHtml = [
+      ...switches.map((eid) => renderControlCard(eid, "plug")),
+      ...poolSpa.map((eid) => renderControlCard(eid, "climate")),
+      ...miscAppliances.map((eid) => renderControlCard(eid, "plug")),
+      ...presets.map((eid) => renderControlCard(eid, "scene")),
+      ...extraControls.map((eid) => renderControlCard(eid, "plug")),
+    ].join("");
+
+    const allSensors = [...climateSensors, ...secSensors, ...telemetry, ...statusSensors];
+    const sensorsHtml = allSensors.length > 0
+      ? `<section class="room-section room-section-sensors">
+          <div class="room-section-head"><span>📊</span><span>Sensors &amp; Telemetry</span></div>
+          <div class="room-sensor-grid">${allSensors.map(renderSensorChip).join("")}</div>
+        </section>`
+      : "";
+
+    // Restyled Overview views may also carry weather, calendars, and people entities
+    const rdWeather = Array.isArray(rd.weather) ? rd.weather : [];
+    const rdCalendars = Array.isArray(rd.calendars) ? rd.calendars : [];
+    const rdPeople = Array.isArray(rd.people) ? rd.people : [];
+    const overviewGlanceHtml =
+      rdWeather.length > 0 || rdCalendars.length > 0 || rdPeople.length > 0
+        ? this._renderGlanceAndPeopleSection(rdWeather[0] || null, rdCalendars, rdPeople)
+        : "";
+
+    // Restyled dashboard navigation shortcuts (rendered as sleek Otis nav cards instead of stock HA buttons)
+    const navShortcuts = Array.isArray(rd.nav_shortcuts) ? rd.nav_shortcuts : [];
+    const navShortcutsHtml =
+      navShortcuts.length > 0
+        ? `<section class="room-section">
+            <div class="room-section-head"><span>🧭</span><span>Views &amp; Shortcuts</span></div>
+            <div class="home-nav-grid">
+              ${navShortcuts
+                .map((sc) => {
+                  const scName = this._escapeHtml(String(sc?.name || "View"));
+                  const scPath = this._escapeHtml(String(sc?.path || ""));
+                  const scIcon = String(sc?.icon || "").trim();
+                  const iconHtml = scIcon.startsWith("mdi:")
+                    ? `<ha-icon icon="${this._escapeHtml(scIcon)}" style="--mdc-icon-size: 18px; color: var(--otis-primary, #38bdf8);"></ha-icon>`
+                    : `<span class="home-nav-icon">${this._escapeHtml(scIcon || "🧭")}</span>`;
+                  return `<button type="button" class="home-nav-card" data-nav-path="${scPath}">
+                    ${iconHtml}
+                    <span class="home-nav-label">${scName}</span>
+                    <span class="home-nav-arrow">▸</span>
+                  </button>`;
+                })
+                .join("")}
+            </div>
+          </section>`
+        : "";
+
+    const bodyHtml =
+      navShortcutsHtml +
+      overviewGlanceHtml +
+      section("Devices & Appliances", "⚙️", appliancesHtml) +
+      section("Lighting", "💡", lightsHtml) +
+      section("Media & Audio", "🎵", mediaHtml) +
+      section("Climate & Comfort", "🌡️", climateHtml) +
+      section("Security & Access", "🛡️", securityHtml) +
+      section("Cameras", "📷", camerasHtml) +
+      section("Controls & Presets", "⚡", controlsHtml) +
+      sensorsHtml;
+
+    return `
+      <div class="otis-room-canvas">
+        <div class="otis-room-header">
+          <div class="room-header-left">
+            ${cfg.show_back !== false
+              ? `<button type="button" class="btn-toolbar" id="btn-back-dashboard" title="Return to Dashboard">← Back</button>`
+              : ""}
+            <div class="room-header-title-wrap">
+              <span class="room-header-title">${this._escapeHtml(cfg.title || "📍 Room View")}</span>
+              ${lights.length > 0 ? `<span class="room-header-meta">💡 ${lightsOnCount}/${lights.length} on</span>` : ""}
+            </div>
+          </div>
+          <div class="room-header-right">
+            ${headerBadgesHtml ? `<div class="room-header-badges">${headerBadgesHtml}</div>` : ""}
+            <button type="button" class="icon-btn" id="btn-open-themes" title="Dynamic AI Theme Studio">🎨 Themes</button>
+          </div>
+        </div>
+        ${studioNavHtml}
+        <div class="otis-room-body">
+          ${bodyHtml || `<div class="room-empty-state">No active controls found for this room.</div>`}
+        </div>
+      </div>
+    `;
+  },
+
+  _renderHomeOverview() {
+    const cfg = this._config || {};
+    const hd = cfg.home_data || {};
+    const states = this._hass?.states || {};
+    const getSt = (eid) => (eid && states[eid] ? states[eid] : null);
+    const dashPath = String(cfg.dashboard_url_path || "command-center");
+    const studios = Array.isArray(hd.studios) ? hd.studios : [];
+    const people = Array.isArray(hd.people) ? hd.people : [];
+    const rooms = Array.isArray(hd.rooms) ? hd.rooms : [];
+    const weatherEid = hd.weather_entity || null;
+    const calEids = Array.isArray(hd.calendar_entities) ? hd.calendar_entities : [];
+    const houseModeEid = hd.house_mode_entity || null;
+    const focus = String(
+      this._userRules?.primary_content_focus || cfg.content_focus || "balanced"
+    ).toLowerCase();
+    const calViewMode = String(this._userRules?.calendar_view || "listDay").toLowerCase();
+    const presenceEnabled =
+      this._userRules?.presence_room_cards !== undefined
+        ? Boolean(this._userRules.presence_room_cards)
+        : Boolean(hd.presence_enabled);
+
+    // Global live stats for slim header
+    const allLights = [];
+    for (const r of rooms) {
+      for (const l of Array.isArray(r.lights) ? r.lights : []) {
+        if (!allLights.includes(l)) allLights.push(l);
+      }
+    }
+    const lightsOnTotal = allLights.filter((eid) => getSt(eid)?.state === "on").length;
+    const peopleHomeCount = people.filter((eid) => String(getSt(eid)?.state || "").toLowerCase() === "home").length;
+
+    const houseModeSt = getSt(houseModeEid);
+    const houseModeOpts = Array.isArray(houseModeSt?.attributes?.options) ? houseModeSt.attributes.options : [];
+    const houseModeHtml =
+      houseModeEid && houseModeSt && houseModeOpts.length > 0
+        ? `<select class="home-house-mode-select" data-entity-id="${this._escapeHtml(houseModeEid)}" aria-label="House Mode">
+            ${houseModeOpts
+              .map(
+                (opt) =>
+                  `<option value="${this._escapeHtml(opt)}" ${String(opt) === String(houseModeSt.state) ? "selected" : ""}>🏠 ${this._escapeHtml(opt)}</option>`
+              )
+              .join("")}
+          </select>`
+        : "";
+
+    // 1. Studios Launchpad
+    const studioGlyph = (key) => {
+      if (key === "floorplan") return "scene";
+      if (key === "energy") return "plug";
+      if (key === "media") return "media";
+      if (key === "security") return "shield";
+      if (key === "climate") return "climate";
+      return "sensor";
+    };
+    const studiosSection =
+      studios.length > 0
+        ? `<section class="room-section">
+            <div class="room-section-head"><span>✨</span><span>Studios</span></div>
+            <div class="home-studios-grid">
+              ${studios
+                .map(
+                  (st) => `
+                <button type="button" class="home-studio-card home-nav-card" data-nav-path="/${this._escapeHtml(dashPath)}/${this._escapeHtml(st.path || st.key)}">
+                  <span class="home-studio-icon">${this._roomGlyphSvg(studioGlyph(st.key), true)}</span>
+                  <span class="home-studio-name">${this._escapeHtml(st.name || st.key)}</span>
+                  <span class="home-studio-arrow">▸</span>
+                </button>`
+                )
+                .join("")}
+            </div>
+          </section>`
+        : "";
+
+    // 2. Glance & People Row
+    const wSt = getSt(weatherEid);
+    const wAttrs = wSt?.attributes || {};
+    const wTemp = wAttrs.temperature;
+    const wUnit = wAttrs.temperature_unit || this._hass?.config?.unit_system?.temperature || "°F";
+    const wCond = wSt ? String(wSt.state || "").replace(/-/g, " ") : "";
+    const wHum = wAttrs.humidity;
+    const calEvents = calEids
+      .map((cid) => {
+        const cst = getSt(cid);
+        const msg = cst?.attributes?.message;
+        const start = cst?.attributes?.start_time;
+        if (!msg) return null;
+        return { eid: cid, message: String(msg), start: start ? String(start) : "" };
+      })
+      .filter(Boolean);
+
+    const renderMonthGrid = () => {
+      const now = new Date();
+      const year = now.getFullYear();
+      const month = now.getMonth();
+      const todayDate = now.getDate();
+      const monthLabel = now.toLocaleString(undefined, { month: "long", year: "numeric" });
+      const firstDay = new Date(year, month, 1).getDay();
+      const daysInMonth = new Date(year, month + 1, 0).getDate();
+      const eventDays = new Set();
+      for (const ev of calEvents) {
+        if (!ev.start) continue;
+        const d = new Date(ev.start);
+        if (!Number.isNaN(d.getTime()) && d.getFullYear() === year && d.getMonth() === month) {
+          eventDays.add(d.getDate());
+        }
+      }
+      const headers = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+        .map((d) => `<span class="home-cal-dow">${d}</span>`)
+        .join("");
+      const cells = [];
+      for (let i = 0; i < firstDay; i++) {
+        cells.push(`<span class="home-cal-day is-empty"></span>`);
+      }
+      for (let day = 1; day <= daysInMonth; day++) {
+        const isToday = day === todayDate;
+        const hasEv = eventDays.has(day);
+        cells.push(
+          `<span class="home-cal-day ${isToday ? "is-today" : ""} ${hasEv ? "has-event" : ""}">${day}${hasEv ? `<span class="home-cal-day-dot"></span>` : ""}</span>`
+        );
+      }
+      return `<div class="home-cal-month appliance-more-info" data-entity-id="${this._escapeHtml(calEids[0] || "")}">
+        <div class="home-cal-month-head">📅 ${this._escapeHtml(monthLabel)}</div>
+        <div class="home-cal-month-grid">${headers}${cells.join("")}</div>
+      </div>`;
+    };
+
+    const calendarBlockHtml =
+      calEids.length === 0
+        ? ""
+        : `${calViewMode === "month" ? renderMonthGrid() : ""}${
+            calEvents.length > 0
+              ? `<div class="home-cal-list">
+                  ${calEvents
+                    .map(
+                      (ev) => `
+                    <div class="home-cal-item appliance-more-info" data-entity-id="${this._escapeHtml(ev.eid)}">
+                      <span class="home-cal-dot"></span>
+                      <span class="home-cal-msg">${this._escapeHtml(ev.message)}</span>
+                      ${ev.start ? `<span class="home-cal-time">${this._escapeHtml(ev.start.slice(0, 16).replace("T", " "))}</span>` : ""}
+                    </div>`
+                    )
+                    .join("")}
+                </div>`
+              : calViewMode !== "month"
+                ? `<div class="room-tile-sub appliance-more-info" data-entity-id="${this._escapeHtml(calEids[0])}" style="cursor:pointer;">📅 No upcoming events • Tap to open calendar</div>`
+                : ""
+          }`;
+
+    const weatherScheduleCard =
+      wSt || calEids.length > 0
+        ? `<div class="room-tile home-glance-card">
+            ${wSt
+              ? `<div class="home-weather-row appliance-more-info" data-entity-id="${this._escapeHtml(weatherEid)}">
+                  <div class="room-tile-icon-btn">${this._roomGlyphSvg("climate", true)}</div>
+                  <div class="home-weather-main">
+                    <div class="home-weather-temp">${Number.isFinite(Number(wTemp)) ? `${this._escapeHtml(String(wTemp))}${this._escapeHtml(String(wUnit))}` : "—"}</div>
+                    <div class="room-tile-sub">${this._escapeHtml(wCond)}${Number.isFinite(Number(wHum)) ? ` • 💧 ${Number(wHum)}%` : ""}</div>
+                  </div>
+                </div>`
+              : ""}
+            ${calendarBlockHtml}
+          </div>`
+        : "";
+
+    const peopleCard =
+      people.length > 0
+        ? `<div class="room-tile home-people-card">
+            <div class="home-card-eyebrow">👥 People &amp; Pets (${peopleHomeCount}/${people.length} home)</div>
+            <div class="home-people-grid">
+              ${people
+                .map((eid) => {
+                  const pst = getSt(eid);
+                  const stateLow = String(pst?.state || "unknown").toLowerCase();
+                  const isHome = stateLow === "home";
+                  const pic = pst?.attributes?.entity_picture || "";
+                  const pname = pst?.attributes?.friendly_name || String(eid).split(".")[1]?.replace(/_/g, " ") || eid;
+                  const initials = String(pname).trim().slice(0, 2).toUpperCase();
+                  return `
+                    <button type="button" class="home-person-pill appliance-more-info ${isHome ? "is-home" : ""}" data-entity-id="${this._escapeHtml(eid)}">
+                      <span class="home-person-avatar">
+                        ${pic ? `<img src="${this._escapeHtml(pic)}" alt="${this._escapeHtml(pname)}" />` : `<span>${this._escapeHtml(initials)}</span>`}
+                        <span class="home-person-dot"></span>
+                      </span>
+                      <span class="home-person-meta">
+                        <span class="home-person-name">${this._escapeHtml(pname)}</span>
+                        <span class="home-person-state">${this._escapeHtml(String(pst?.state || "unknown").replace(/_/g, " "))}</span>
+                      </span>
+                    </button>`;
+                })
+                .join("")}
+            </div>
+          </div>`
+        : "";
+
+    const glanceSection =
+      weatherScheduleCard || peopleCard
+        ? `<section class="room-section">
+            <div class="home-glance-grid">${weatherScheduleCard}${peopleCard}</div>
+          </section>`
+        : "";
+
+    // 3. Room Summary Card builder (shared by Active Rooms & All Rooms)
+    const renderRoomSummaryCard = (room) => {
+      const rLights = Array.isArray(room.lights) ? room.lights : [];
+      const rLightsOn = rLights.filter((eid) => getSt(eid)?.state === "on").length;
+      const rMedia = Array.isArray(room.media_players) ? room.media_players : [];
+      const playingMedia = rMedia.find((eid) => getSt(eid)?.state === "playing");
+      const presSt = getSt(room.presence_entity);
+      const isOccupied = presSt?.state === "on";
+      const tempSt = getSt(room.temp_entity);
+      const tempVal =
+        tempSt && Number.isFinite(Number(tempSt.state))
+          ? `${tempSt.state}${tempSt.attributes?.unit_of_measurement || "°"}`
+          : "";
+      const isActive = isOccupied || rLightsOn > 0 || Boolean(playingMedia);
+
+      return `
+        <div class="room-tile home-room-card ${isActive ? "is-on" : "is-off"}">
+          <div class="room-tile-head">
+            <button type="button" class="room-tile-icon-btn home-nav-card" data-nav-path="${this._escapeHtml(room.path || `/${dashPath}/area_${room.slug}`)}" title="Open ${this._escapeHtml(room.name)}">
+              ${this._roomGlyphSvg(rLightsOn > 0 ? "light" : playingMedia ? "media" : "sensor", isActive)}
+            </button>
+            <div class="room-tile-info home-nav-card" data-nav-path="${this._escapeHtml(room.path || `/${dashPath}/area_${room.slug}`)}">
+              <div class="room-tile-name">${this._escapeHtml(room.name || room.id)}</div>
+              <div class="room-tile-sub">
+                ${isOccupied ? "● Occupied" : "Clear"}${tempVal ? ` • ${this._escapeHtml(tempVal)}` : ""}${playingMedia ? " • 🎵 Playing" : ""}
+              </div>
+            </div>
+            ${rLights.length > 0
+              ? `<button type="button" class="room-toggle-pill home-room-lights-toggle ${rLightsOn > 0 ? "active" : ""}" data-light-eids="${this._escapeHtml(rLights.join(","))}" data-action="${rLightsOn > 0 ? "turn_off" : "turn_on"}" title="Toggle room lights">
+                  💡 ${rLightsOn}/${rLights.length}
+                </button>`
+              : `<button type="button" class="room-toggle-pill home-nav-card" data-nav-path="${this._escapeHtml(room.path || `/${dashPath}/area_${room.slug}`)}">Open ▸</button>`}
+          </div>
+        </div>`;
+    };
+
+    const activeRooms = presenceEnabled
+      ? rooms.filter((r) => {
+          const presOn = getSt(r.presence_entity)?.state === "on";
+          const lightsOn = (r.lights || []).some((eid) => getSt(eid)?.state === "on");
+          const mediaOn = (r.media_players || []).some((eid) => getSt(eid)?.state === "playing");
+          return presOn || lightsOn || mediaOn;
+        })
+      : [];
+
+    const activeRoomsSection =
+      activeRooms.length > 0
+        ? `<section class="room-section">
+            <div class="room-section-head"><span>🟢</span><span>Active Rooms (${activeRooms.length})</span></div>
+            <div class="otis-room-grid">${activeRooms.map(renderRoomSummaryCard).join("")}</div>
+          </section>`
+        : "";
+
+    const allRoomsSection =
+      rooms.length > 0
+        ? `<section class="room-section">
+            <div class="room-section-head"><span>🏠</span><span>Rooms (${rooms.length})</span></div>
+            <div class="otis-room-grid">${rooms.map(renderRoomSummaryCard).join("")}</div>
+          </section>`
+        : "";
+
+    let orderedBody = "";
+    if (focus === "glance_first") {
+      orderedBody = glanceSection + activeRoomsSection + studiosSection + allRoomsSection;
+    } else if (focus === "studios_first") {
+      orderedBody = studiosSection + activeRoomsSection + allRoomsSection + glanceSection;
+    } else {
+      orderedBody = studiosSection + glanceSection + activeRoomsSection + allRoomsSection;
+    }
+
+    return `
+      <div class="otis-room-canvas otis-home-canvas">
+        <div class="otis-room-header">
+          <div class="room-header-left">
+            <div class="room-header-title-wrap">
+              <span class="room-header-title">${this._escapeHtml(cfg.title || "🏠 Command Center")}</span>
+              ${allLights.length > 0 ? `<span class="room-header-meta">💡 ${lightsOnTotal}/${allLights.length} on</span>` : ""}
+              ${people.length > 0 ? `<span class="room-header-meta">👥 ${peopleHomeCount}/${people.length} home</span>` : ""}
+            </div>
+          </div>
+          <div class="room-header-right">
+            ${houseModeHtml}
+            <button type="button" class="icon-btn" id="btn-open-themes" title="Dynamic AI Theme Studio">🎨 Themes</button>
+          </div>
+        </div>
+        <div class="otis-room-body">
+          ${orderedBody || `<div class="room-empty-state">No rooms or studios discovered yet.</div>`}
+        </div>
+      </div>
+    `;
+  },
+
+  _renderGlanceAndPeopleSection(weatherEid, calEids = [], people = []) {
+    const states = this._hass?.states || {};
+    const getSt = (eid) => (eid && states[eid] ? states[eid] : null);
+    const wSt = getSt(weatherEid);
+    const wAttrs = wSt?.attributes || {};
+    const wTemp = wAttrs.temperature;
+    const wUnit = wAttrs.temperature_unit || this._hass?.config?.unit_system?.temperature || "°F";
+    const wCond = wSt ? String(wSt.state || "").replace(/-/g, " ") : "";
+    const wHum = wAttrs.humidity;
+    const calEvents = (calEids || [])
+      .map((cid) => {
+        const cst = getSt(cid);
+        const msg = cst?.attributes?.message;
+        const start = cst?.attributes?.start_time;
+        if (!msg) return null;
+        return { eid: cid, message: String(msg), start: start ? String(start) : "" };
+      })
+      .filter(Boolean);
+    const weatherCard =
+      wSt || calEids.length > 0
+        ? `<div class="room-tile home-glance-card">
+            ${wSt
+              ? `<div class="home-weather-row appliance-more-info" data-entity-id="${this._escapeHtml(weatherEid)}">
+                  <div class="room-tile-icon-btn">${this._roomGlyphSvg("climate", true)}</div>
+                  <div class="home-weather-main">
+                    <div class="home-weather-temp">${Number.isFinite(Number(wTemp)) ? `${this._escapeHtml(String(wTemp))}${this._escapeHtml(String(wUnit))}` : "—"}</div>
+                    <div class="room-tile-sub">${this._escapeHtml(wCond)}${Number.isFinite(Number(wHum)) ? ` • 💧 ${Number(wHum)}%` : ""}</div>
+                  </div>
+                </div>`
+              : ""}
+            ${calEvents.length > 0
+              ? `<div class="home-cal-list">${calEvents
+                  .map(
+                    (ev) => `<div class="home-cal-item appliance-more-info" data-entity-id="${this._escapeHtml(ev.eid)}"><span class="home-cal-dot"></span><span class="home-cal-msg">${this._escapeHtml(ev.message)}</span></div>`
+                  )
+                  .join("")}</div>`
+              : ""}
+          </div>`
+        : "";
+    const peopleHomeCount = people.filter((eid) => String(getSt(eid)?.state || "").toLowerCase() === "home").length;
+    const peopleCard =
+      people.length > 0
+        ? `<div class="room-tile home-people-card">
+            <div class="home-card-eyebrow">👥 People &amp; Pets (${peopleHomeCount}/${people.length} home)</div>
+            <div class="home-people-grid">
+              ${people
+                .map((eid) => {
+                  const pst = getSt(eid);
+                  const isHome = String(pst?.state || "").toLowerCase() === "home";
+                  const pic = pst?.attributes?.entity_picture || "";
+                  const pname = pst?.attributes?.friendly_name || String(eid).split(".")[1]?.replace(/_/g, " ") || eid;
+                  return `<button type="button" class="home-person-pill appliance-more-info ${isHome ? "is-home" : ""}" data-entity-id="${this._escapeHtml(eid)}">
+                    <span class="home-person-avatar">${pic ? `<img src="${this._escapeHtml(pic)}" alt="${this._escapeHtml(pname)}" />` : `<span>${this._escapeHtml(String(pname).slice(0, 2).toUpperCase())}</span>`}<span class="home-person-dot"></span></span>
+                    <span class="home-person-meta"><span class="home-person-name">${this._escapeHtml(pname)}</span><span class="home-person-state">${this._escapeHtml(String(pst?.state || "unknown").replace(/_/g, " "))}</span></span>
+                  </button>`;
+                })
+                .join("")}
+            </div>
+          </div>`
+        : "";
+    if (!weatherCard && !peopleCard) return "";
+    return `<section class="room-section"><div class="home-glance-grid">${weatherCard}${peopleCard}</div></section>`;
+  },
+
+  _renderStudioCanvas(mode) {
+    const cfg = this._config || {};
+    const sd = cfg.studio_data || {};
+    const states = this._hass?.states || {};
+    const getSt = (eid) => (eid && states[eid] ? states[eid] : null);
+    const fmtName = (eid, st) => String(st?.attributes?.friendly_name || (eid ? String(eid).split(".").slice(1).join(".").replace(/_/g, " ") : "") || eid || "");
+    const fmtVal = (st) => {
+      if (!st) return "—";
+      const unit = st.attributes?.unit_of_measurement ? ` ${st.attributes.unit_of_measurement}` : "";
+      return `${st.state ?? "unknown"}${unit}`;
+    };
+    const dashPath = String(cfg.dashboard_url_path || "command-center");
+
+    const studioNavBar = `
+      <div class="room-studio-nav-bar">
+        ${[
+          ["home", "🏠 Overview"],
+          ["floorplan", "🗺️ Floor Plan"],
+          ["energy", "⚡ Energy"],
+          ["media", "🎵 Media"],
+          ["security", "🛡️ Security"],
+          ["climate", "🌡️ Climate"],
+        ]
+          .map(
+            ([slug, label]) =>
+              `<button type="button" class="room-nav-pill ${slug === mode ? "active" : ""}" data-nav-path="/${this._escapeHtml(dashPath)}/${this._escapeHtml(slug)}">${label}</button>`
+          )
+          .join("")}
+      </div>`;
+
+    const sensorChip = (eid) => {
+      const st = getSt(eid);
+      const active = st?.state === "on" || st?.state === "detected";
+      return `<button type="button" class="room-sensor-chip appliance-more-info ${active ? "is-active" : ""}" data-entity-id="${this._escapeHtml(eid)}">
+        <span class="room-sensor-dot"></span>
+        <span class="room-sensor-name">${this._escapeHtml(fmtName(eid, st))}</span>
+        <strong class="room-sensor-val">${this._escapeHtml(fmtVal(st))}</strong>
+      </button>`;
+    };
+
+    const toggleCard = (eid, glyph = "plug") => {
+      const st = getSt(eid);
+      const attrs = st?.attributes || {};
+      const dom = String(eid).split(".")[0];
+      const stateLow = String(st?.state || "off").toLowerCase();
+      const isOn = !["off", "closed", "idle", "unavailable", "unknown"].includes(stateLow);
+      const isToggleable = ["switch", "light", "fan", "input_boolean"].includes(dom);
+      const isButton = ["button", "input_button"].includes(dom);
+      const isSelect = ["select", "input_select"].includes(dom) && Array.isArray(attrs.options) && attrs.options.length > 0;
+      const isNumber = ["number", "input_number"].includes(dom) && Number.isFinite(Number(st?.state));
+
+      const fmtSelectOption = (rawOpt) => {
+        const s = String(rawOpt ?? "").trim();
+        if (!s) return "";
+        if (/[A-Z]/.test(s) && !s.includes("_")) return s;
+        return s
+          .replace(/[_-]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .split(" ")
+          .map((w) => (["tv", "ac", "hd", "uv"].includes(w.toLowerCase()) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)))
+          .join(" ");
+      };
+
+      let extraControlHtml = "";
+      if (isSelect) {
+        const curVal = String(st?.state ?? "");
+        extraControlHtml = `<div style="margin-top: 6px;">
+          <select class="appliance-select-dropdown" data-entity-id="${this._escapeHtml(eid)}" style="width: 100%; background: rgba(15,23,42,0.75); color: #e2e8f0; border: 1px solid rgba(148,163,184,0.3); border-radius: 8px; padding: 5px 8px; font-size: 0.78rem;">
+            ${attrs.options
+              .map(
+                (opt) =>
+                  `<option value="${this._escapeHtml(String(opt))}" ${String(opt) === curVal ? "selected" : ""}>${this._escapeHtml(fmtSelectOption(opt))}</option>`
+              )
+              .join("")}
+          </select>
+        </div>`;
+      } else if (isNumber) {
+        const minV = Number.isFinite(Number(attrs.min)) ? Number(attrs.min) : 0;
+        const maxV = Number.isFinite(Number(attrs.max)) ? Number(attrs.max) : 100;
+        const stepV = Number.isFinite(Number(attrs.step)) && Number(attrs.step) > 0 ? Number(attrs.step) : 1;
+        const curNum = Number(st?.state);
+        extraControlHtml = `<div style="margin-top: 6px; display: flex; align-items: center; gap: 8px;">
+          <input type="range" class="appliance-number-slider" data-entity-id="${this._escapeHtml(eid)}" min="${minV}" max="${maxV}" step="${stepV}" value="${curNum}" style="flex: 1; accent-color: var(--primary-color, #38bdf8);" />
+        </div>`;
+      }
+
+      return `<div class="room-tile ${isOn ? "is-on" : "is-off"}">
+        <div class="room-tile-head">
+          <button type="button" class="room-tile-icon-btn ${isToggleable ? "room-entity-toggle" : isButton ? "appliance-button-press" : "appliance-more-info"}" data-entity-id="${this._escapeHtml(eid)}">${this._roomGlyphSvg(glyph, isOn)}</button>
+          <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+            <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+            <div class="room-tile-sub">${this._escapeHtml(fmtVal(st))}</div>
+          </div>
+          ${isToggleable
+            ? `<button type="button" class="room-toggle-pill room-entity-toggle ${isOn ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}">${isOn ? "ON" : "OFF"}</button>`
+            : isButton
+              ? `<button type="button" class="room-toggle-pill appliance-button-press" data-entity-id="${this._escapeHtml(eid)}">Press</button>`
+              : `<button type="button" class="room-toggle-pill appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">Inspect</button>`}
+        </div>
+        ${extraControlHtml}
+      </div>`;
+    };
+
+    const thermostatCard = (eid) => {
+      const st = getSt(eid);
+      const attrs = st?.attributes || {};
+      const hvacMode = String(st?.state || "off").toLowerCase();
+      const isActive = hvacMode !== "off" && hvacMode !== "unavailable";
+      const curTemp = attrs.current_temperature;
+      const targetTemp = attrs.temperature;
+      const modes = Array.isArray(attrs.hvac_modes) ? attrs.hvac_modes : [];
+      const unit = this._hass?.config?.unit_system?.temperature || "°";
+      return `<div class="room-tile room-climate-card ${isActive ? `is-on mode-${this._escapeHtml(hvacMode)}` : "is-off"}">
+        <div class="room-tile-head">
+          <div class="room-tile-icon-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">${this._roomGlyphSvg("climate", isActive)}</div>
+          <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+            <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+            <div class="room-tile-sub">${curTemp !== undefined && curTemp !== null && Number.isFinite(Number(curTemp)) ? `Now ${this._escapeHtml(String(curTemp))}${this._escapeHtml(unit)} • ` : ""}${this._escapeHtml(hvacMode)}</div>
+          </div>
+          ${targetTemp !== undefined && targetTemp !== null && Number.isFinite(Number(targetTemp))
+            ? `<div class="room-temp-stepper">
+                <button type="button" class="room-step-btn room-climate-step" data-entity-id="${this._escapeHtml(eid)}" data-delta="-1">−</button>
+                <span class="room-temp-target">${this._escapeHtml(String(targetTemp))}${this._escapeHtml(unit)}</span>
+                <button type="button" class="room-step-btn room-climate-step" data-entity-id="${this._escapeHtml(eid)}" data-delta="1">+</button>
+              </div>`
+            : attrs.target_temp_low != null && attrs.target_temp_high != null
+              ? `<span class="room-header-meta appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">${this._escapeHtml(String(attrs.target_temp_low))}–${this._escapeHtml(String(attrs.target_temp_high))}${this._escapeHtml(unit)}</span>`
+              : ""}
+        </div>
+        ${modes.length > 0
+          ? `<div class="appliance-pill-group">${modes
+              .map(
+                (m) => `<button type="button" class="appliance-pill-btn room-climate-mode ${String(m) === hvacMode ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}" data-mode="${this._escapeHtml(m)}">${this._escapeHtml(String(m).replace(/_/g, " "))}</button>`
+              )
+              .join("")}</div>`
+          : ""}
+      </div>`;
+    };
+
+    let headerMetaHtml = "";
+    let bodyHtml = "";
+
+    if (mode === "energy") {
+      const tariff = sd.tariff || {};
+      const solar = sd.solar || {};
+      const energyApps = Array.isArray(sd.energy_appliances) ? sd.energy_appliances : [];
+      const powerSensors = Array.isArray(sd.power_sensors) ? sd.power_sensors : [];
+      const loads = Array.isArray(sd.controllable_loads) ? sd.controllable_loads : [];
+      const batteries = Array.isArray(sd.batteries_ups) ? sd.batteries_ups : [];
+      const meters = Array.isArray(sd.energy_meters) ? sd.energy_meters : [];
+      headerMetaHtml = `
+        <span class="room-header-meta">⚡ ${this._escapeHtml(String(sd.total_power_w ?? 0))} W</span>
+        <span class="room-header-meta">${this._escapeHtml(String(tariff.period || "standard").toUpperCase())}</span>
+        ${sd.has_solar ? `<span class="room-header-meta">☀️ ${this._escapeHtml(String(solar.production_w ?? 0))} W</span>` : ""}
+      `;
+      bodyHtml = `
+        <section class="room-section">
+          <div class="room-section-head"><span>⚡</span><span>Dynamic Load Shedding &amp; Rate Controls</span></div>
+          <div class="otis-room-grid">
+            <div class="room-tile is-on">
+              <div class="room-tile-head">
+                <div class="room-tile-icon-btn">${this._roomGlyphSvg("plug", true)}</div>
+                <div class="room-tile-info">
+                  <div class="room-tile-name">Shed Non-Essential Loads</div>
+                  <div class="room-tile-sub">${this._escapeHtml(String(tariff.peak_window_description || "Time-Of-Use"))} • ${this._escapeHtml(String(tariff.hours_until_change ?? 0))}h to change</div>
+                </div>
+                <button type="button" class="room-toggle-pill active studio-service-btn" data-domain="otis_ai" data-service="load_shed" data-tier="1">Shed Tier 1</button>
+              </div>
+            </div>
+            <div class="room-tile">
+              <div class="room-tile-head">
+                <div class="room-tile-icon-btn">${this._roomGlyphSvg("scene", true)}</div>
+                <div class="room-tile-info">
+                  <div class="room-tile-name">Restore Shedded Loads</div>
+                  <div class="room-tile-sub">Return shedded circuits to normal operation</div>
+                </div>
+                <button type="button" class="room-toggle-pill studio-service-btn" data-domain="otis_ai" data-service="restore_shed_loads">Restore</button>
+              </div>
+            </div>
+          </div>
+        </section>
+        ${energyApps.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🔋</span><span>Power, UPS &amp; Energy Devices</span></div><div class="otis-room-grid">${energyApps.map((ac, idx) => this._renderApplianceCard(ac, `energy_appl_${idx}`)).join("")}</div></section>` : ""}
+        ${loads.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🎛️</span><span>High-Draw Controllable Circuits</span></div><div class="otis-room-grid">${loads.map((e) => (e.startsWith("climate.") ? thermostatCard(e) : toggleCard(e, "plug"))).join("")}</div></section>` : ""}
+        ${powerSensors.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🔌</span><span>Live Power Monitoring Circuits</span></div><div class="room-sensor-grid">${powerSensors.map(sensorChip).join("")}</div></section>` : ""}
+        ${batteries.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🔋</span><span>Battery Storage &amp; UPS Status</span></div><div class="room-sensor-grid">${batteries.map(sensorChip).join("")}</div></section>` : ""}
+        ${meters.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>📊</span><span>Cumulative Energy Meters</span></div><div class="room-sensor-grid">${meters.map(sensorChip).join("")}</div></section>` : ""}
+      `;
+    } else if (mode === "security") {
+      const alarms = Array.isArray(sd.alarms) ? sd.alarms : [];
+      const locks = Array.isArray(sd.locks) ? sd.locks : [];
+      const garages = Array.isArray(sd.garages) ? sd.garages : [];
+      const cameras = Array.isArray(sd.cameras) ? sd.cameras : [];
+      const contacts = Array.isArray(sd.contacts) ? sd.contacts : [];
+      const persons = Array.isArray(sd.persons) ? sd.persons : [];
+      const beds = Array.isArray(sd.beds) ? sd.beds : [];
+      const secApps = Array.isArray(sd.security_appliances) ? sd.security_appliances : [];
+      const lockedCnt = locks.filter((e) => getSt(e)?.state === "locked").length;
+      headerMetaHtml = locks.length > 0 ? `<span class="room-header-meta">🔒 ${lockedCnt}/${locks.length} locked</span>` : "";
+
+      const alarmCards = alarms
+        .map((eid) => {
+          const st = getSt(eid);
+          const stateLow = String(st?.state || "disarmed").toLowerCase();
+          const armed = stateLow !== "disarmed";
+          return `<div class="room-tile room-security-card ${armed ? "is-secure" : "is-off"}">
+            <div class="room-tile-head">
+              <div class="room-tile-icon-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">${this._roomGlyphSvg("shield", armed)}</div>
+              <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+                <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+                <div class="room-tile-sub">${this._escapeHtml(stateLow.replace(/_/g, " "))}</div>
+              </div>
+            </div>
+            <div class="appliance-pill-group">
+              <button type="button" class="appliance-pill-btn studio-alarm-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="alarm_arm_home">Arm Home</button>
+              <button type="button" class="appliance-pill-btn studio-alarm-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="alarm_arm_away">Arm Away</button>
+              <button type="button" class="appliance-pill-btn studio-alarm-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="alarm_disarm">Disarm</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+
+      const lockCards = locks
+        .map((eid) => {
+          const st = getSt(eid);
+          const isLocked = st?.state === "locked";
+          return `<div class="room-tile room-security-card ${isLocked ? "is-secure" : "is-alert"}">
+            <div class="room-tile-head">
+              <button type="button" class="room-tile-icon-btn room-lock-toggle" data-entity-id="${this._escapeHtml(eid)}" data-action="${isLocked ? "unlock" : "lock"}">${this._roomGlyphSvg("lock", isLocked)}</button>
+              <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+                <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+                <div class="room-tile-sub">${isLocked ? "Locked" : this._escapeHtml(String(st?.state || "Unlocked"))}</div>
+              </div>
+              <button type="button" class="room-toggle-pill room-lock-toggle ${isLocked ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}" data-action="${isLocked ? "unlock" : "lock"}">${isLocked ? "Unlock" : "Lock"}</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+
+      const garageCards = garages
+        .map((eid) => {
+          const st = getSt(eid);
+          const isOpen = String(st?.state || "").toLowerCase() === "open";
+          return `<div class="room-tile room-security-card ${isOpen ? "is-alert" : "is-secure"}">
+            <div class="room-tile-head">
+              <div class="room-tile-icon-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">${this._roomGlyphSvg("cover", isOpen)}</div>
+              <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+                <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+                <div class="room-tile-sub">${this._escapeHtml(String(st?.state || "closed"))}</div>
+              </div>
+            </div>
+            <div class="appliance-pill-group">
+              <button type="button" class="appliance-pill-btn room-cover-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="open_cover">▲ Open</button>
+              <button type="button" class="appliance-pill-btn room-cover-cmd" data-entity-id="${this._escapeHtml(eid)}" data-cmd="close_cover">▼ Close</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+
+      const camCards = cameras
+        .map((eid) => {
+          const st = getSt(eid);
+          const pic = st?.attributes?.entity_picture || "";
+          return `<div class="room-tile room-camera-card appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+            <div class="room-camera-frame">${pic ? `<img class="room-camera-img" src="${this._escapeHtml(pic)}" alt="${this._escapeHtml(fmtName(eid, st))}" loading="lazy" />` : `<div class="room-camera-placeholder">${this._roomGlyphSvg("camera", true)}</div>`}<span class="room-camera-badge">${this._escapeHtml(String(st?.state || "idle"))}</span></div>
+            <div class="room-camera-footer"><span class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</span><span class="room-tile-sub">Live ▸</span></div>
+          </div>`;
+        })
+        .join("");
+
+      const sentinelRow = [sd.voice_switch, sd.sentinel_sensor].filter(Boolean);
+      bodyHtml = `
+        ${sentinelRow.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🛡️</span><span>Perimeter Sentinel</span></div><div class="otis-room-grid">${sentinelRow.map((e) => toggleCard(e, "shield")).join("")}</div></section>` : ""}
+        ${alarmCards || lockCards || garageCards ? `<section class="room-section"><div class="room-section-head"><span>🔒</span><span>Alarms, Locks &amp; Garage Doors</span></div><div class="otis-room-grid">${alarmCards}${lockCards}${garageCards}</div></section>` : ""}
+        ${secApps.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🚨</span><span>Safety &amp; Life-Safety Devices</span></div><div class="otis-room-grid">${secApps.map((ac, idx) => this._renderApplianceCard(ac, `sec_appl_${idx}`)).join("")}</div></section>` : ""}
+        ${camCards ? `<section class="room-section"><div class="room-section-head"><span>📷</span><span>Live Perimeter Cameras</span></div><div class="otis-room-grid">${camCards}</div></section>` : ""}
+        ${contacts.length > 0 || persons.length > 0 || beds.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🚪</span><span>Perimeter Contacts &amp; Presence</span></div><div class="room-sensor-grid">${[...contacts, ...persons, ...beds].map(sensorChip).join("")}</div></section>` : ""}
+      `;
+    } else if (mode === "climate") {
+      const hvac = Array.isArray(sd.hvac_climates) ? sd.hvac_climates : [];
+      const fans = Array.isArray(sd.fans) ? sd.fans : [];
+      const poolClim = Array.isArray(sd.pool_climates) ? sd.pool_climates : [];
+      const spaClim = Array.isArray(sd.spa_climates) ? sd.spa_climates : [];
+      const poolApps = Array.isArray(sd.pool_appliances) ? sd.pool_appliances : [];
+      const poolCtrls = Array.isArray(sd.pool_controls) ? sd.pool_controls : [];
+      const spaCtrls = Array.isArray(sd.spa_controls) ? sd.spa_controls : [];
+      const chem = Array.isArray(sd.pool_chemistry) ? sd.pool_chemistry : [];
+      const poolTel = Array.isArray(sd.pool_telemetry) ? sd.pool_telemetry : [];
+      const sleepCtrls = Array.isArray(sd.sleep_controls) ? sd.sleep_controls : [];
+      const sleepApps = Array.isArray(sd.sleep_appliances) ? sd.sleep_appliances : [];
+      headerMetaHtml = hvac.length > 0 ? `<span class="room-header-meta">🌡️ ${hvac.length} HVAC zones</span>` : "";
+
+      const sleepSectionHtml =
+        sleepApps.length > 0
+          ? `<section class="room-section"><div class="room-section-head"><span>🛏️</span><span>Sleep Comfort</span></div><div class="otis-room-grid">${sleepApps
+              .map((ac, idx) => this._renderApplianceCard(ac, `sleep_appl_${idx}`))
+              .join("")}</div></section>`
+          : sleepCtrls.length > 0
+            ? `<section class="room-section"><div class="room-section-head"><span>🛏️</span><span>Sleep Comfort</span></div><div class="otis-room-grid">${sleepCtrls
+                .map((e) => toggleCard(e, "climate"))
+                .join("")}</div></section>`
+            : "";
+
+      bodyHtml = `
+        ${hvac.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🌡️</span><span>HVAC Thermostats</span></div><div class="otis-room-grid">${hvac.map(thermostatCard).join("")}</div></section>` : ""}
+        ${fans.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🌀</span><span>Ceiling &amp; Ventilation Fans</span></div><div class="otis-room-grid">${fans.map((e) => toggleCard(e, "fan")).join("")}</div></section>` : ""}
+        ${poolClim.length > 0 || spaClim.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🏊</span><span>Pool &amp; Spa Heaters</span></div><div class="otis-room-grid">${[...poolClim, ...spaClim].map(thermostatCard).join("")}</div></section>` : ""}
+        ${poolApps.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🏊</span><span>Pool &amp; Spa Systems</span></div><div class="otis-room-grid">${poolApps.map((ac, idx) => this._renderApplianceCard(ac, `pool_appl_${idx}`)).join("")}</div></section>` : ""}
+        ${poolCtrls.length > 0 || spaCtrls.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>💧</span><span>Pool &amp; Spa Equipment</span></div><div class="otis-room-grid">${[...poolCtrls, ...spaCtrls].map((e) => toggleCard(e, "climate")).join("")}</div></section>` : ""}
+        ${chem.length > 0 || poolTel.length > 0 ? `<section class="room-section"><div class="room-section-head"><span>🧪</span><span>Water Chemistry &amp; Telemetry</span></div><div class="room-sensor-grid">${[...chem, ...poolTel].map(sensorChip).join("")}</div></section>` : ""}
+        ${sleepSectionHtml}
+      `;
+    }
+
+    return `
+      <div class="otis-room-canvas otis-studio-canvas">
+        <div class="otis-room-header">
+          <div class="room-header-left">
+            ${cfg.show_back !== false
+              ? `<button type="button" class="btn-toolbar" id="btn-back-dashboard" title="Return to Dashboard">← Back</button>`
+              : ""}
+            <div class="room-header-title-wrap">
+              <span class="room-header-title">${this._escapeHtml(cfg.title || "Studio")}</span>
+              ${headerMetaHtml}
+            </div>
+          </div>
+          <div class="room-header-right">
+            <button type="button" class="icon-btn" id="btn-open-themes" title="Dynamic AI Theme Studio">🎨 Themes</button>
+          </div>
+        </div>
+        ${studioNavBar}
+        <div class="otis-room-body">
+          ${bodyHtml || `<div class="room-empty-state">No entities discovered for this studio yet.</div>`}
         </div>
       </div>
     `;

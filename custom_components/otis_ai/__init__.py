@@ -5,6 +5,7 @@ import asyncio
 from collections.abc import Mapping
 from datetime import timedelta
 from functools import partial
+import json
 import logging
 import os
 import re
@@ -42,7 +43,7 @@ from homeassistant.helpers import (
     entity_registry as er,
     intent,
 )
-from homeassistant.components import conversation
+from homeassistant.components import conversation as ha_conversation
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
@@ -155,7 +156,15 @@ from .const import (
     SERVICE_COPILOT_SET_ALIAS,
     SERVICE_COPILOT_SET_CONDITION_TEMPLATE,
     SERVICE_COPILOT_MANAGE_FACT,
+    SERVICE_NOTIFY,
+    SERVICE_RESTYLE_DASHBOARD,
+    SERVICE_RESTORE_DASHBOARD_BACKUP,
+    SERVICE_AUDIT_HOME_BLUEPRINT,
+    SERVICE_CATEGORIZE_AUTOMATIONS,
+    SERVICE_UPGRADE_AUTOMATION_BEST_PRACTICES,
 )
+from .dashboard_restyler import DashboardRestyler
+from .notification_broker import NotificationBroker, OtisNotificationMediaView, sign_ha_http_path
 from .copilot_engine import (
     CopilotEngine,
     classify_confirmation_intent,
@@ -164,7 +173,25 @@ from .copilot_engine import (
     is_valid_env_sensor,
     validate_and_upgrade_assistant_response,
 )
-from .local_fast_path import resolve_local_fast_path
+from .local_fast_path import (
+    async_cleanup_idle_media_players,
+    build_media_now_playing_response,
+    is_idle_media_cleanup_query,
+    is_media_now_playing_query,
+    resolve_local_fast_path,
+)
+from .local_system_broker import (
+    BROKER_TOOL_PROTOCOL_PROMPT,
+    LocalSystemBroker,
+    async_query_composite_appliance_status,
+    extract_broker_calls,
+    is_cloud_access_refusal,
+    is_device_status_query,
+    make_ephemeral_conversation_id,
+    match_composite_appliance_query,
+    strip_broker_calls,
+    validate_prose_entity_references,
+)
 from .agent_orchestrator import (
     ALL_AGENTS,
     MultiAgentOrchestrator,
@@ -865,6 +892,43 @@ class OtisMediaView(HomeAssistantView):
         )
 
 
+class OtisUserThemeView(HomeAssistantView):
+    """Authenticated self-service HTTP view allowing any HA user to save their own theme preference."""
+
+    url = "/api/otis_ai/user_theme"
+    name = "api:otis_ai:user_theme"
+    requires_auth = True
+
+    def __init__(self, hass: HomeAssistant, theme_manager: ThemeManager | None = None) -> None:
+        """Initialize the per-user theme preference view."""
+        self.hass = hass
+        self.theme_manager = theme_manager
+
+    async def post(self, request: web.Request) -> web.Response:
+        """Persist the authenticated caller's own theme preference without admin rights."""
+        user = request.get("hass_user")
+        uid = getattr(user, "id", None) if user else None
+        if not isinstance(uid, str) or not uid.strip():
+            return web.json_response({"success": False, "error": "Authenticated user required"}, status=401)
+        if not self.theme_manager:
+            return web.json_response({"success": False, "error": "ThemeManager not initialized"}, status=503)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"success": False, "error": "Invalid JSON"}, status=400)
+
+        raw_theme = str(body.get("theme") or "").strip()
+        if raw_theme and not re.match(r"^[A-Za-z0-9 _.-]{1,80}$", raw_theme):
+            return web.json_response({"success": False, "error": "Invalid theme name"}, status=400)
+
+        ok = await self.theme_manager.async_apply_theme(
+            theme_key=raw_theme,
+            user_id=uid.strip(),
+            all_users=False,
+        )
+        return web.json_response({"success": bool(ok), "user_id": uid.strip(), "theme": raw_theme or "default"})
+
+
 class OtisMediaStudioView(HomeAssistantView):
     """Authenticated HTTP view to manage per-user media favorites and matrix studio settings."""
 
@@ -975,11 +1039,15 @@ class OtisMediaStudioView(HomeAssistantView):
                 media_type = str(body.get("media_type") or "playlist").strip()
                 search_query = body.get("search")
                 limit = int(body.get("limit") or 40)
+                media_content_id = body.get("media_content_id")
+                media_content_type = body.get("media_content_type")
                 res = await self.audio_manager.async_browse_player_library(
                     player_entity_id=player_eid,
                     media_type=media_type,
                     search_query=search_query,
                     limit=limit,
+                    media_content_id=media_content_id,
+                    media_content_type=media_content_type,
                 )
                 return web.json_response(res)
             elif action == "set_default_zone":
@@ -1000,6 +1068,7 @@ class OtisMediaStudioView(HomeAssistantView):
                 rm = self.rules_manager or getattr(self.audio_manager, "rules_manager", None)
                 if rm:
                     await rm.async_save(payload)
+                self.audio_manager.invalidate_topology_cache()
                 return web.json_response({"success": True, "mappings": mappings})
             elif action == "save_default_input":
                 user = request.get("hass_user")
@@ -1010,6 +1079,7 @@ class OtisMediaStudioView(HomeAssistantView):
                 rm = self.rules_manager or getattr(self.audio_manager, "rules_manager", None)
                 if rm:
                     await rm.async_save({"media_unjoin_input": unjoin_inp})
+                self.audio_manager.invalidate_topology_cache()
                 apply_res = await self.audio_manager.async_apply_default_input_to_idle_zones(unjoin_inp)
                 return web.json_response({"success": True, "unjoin_input": unjoin_inp, "applied": apply_res})
             elif action == "unjoin_zones":
@@ -1229,6 +1299,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     macro_manager.async_start_migration_listener()
     audio_manager.async_start_migration_listener()
     audio_manager.async_start_input_stop_listener()
+    audio_manager.async_start_topology_listeners()
     energy_manager = EnergyManager(hass, spatial_manager=spatial_manager)
     vision_manager = VisionPresenceManager(
         hass,
@@ -1351,6 +1422,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     media_dir = hass.config.path(".storage", DOMAIN, "media")
     await hass.async_add_executor_job(partial(os.makedirs, media_dir, exist_ok=True))
 
+    notification_broker = NotificationBroker(hass, theme_manager=theme_manager, rules_manager=rules_manager)
+    hass.data[DOMAIN]["notification_broker"] = notification_broker
+    dashboard_restyler = DashboardRestyler(hass, dashboard_manager, notification_broker=notification_broker)
+    hass.data[DOMAIN]["dashboard_restyler"] = dashboard_restyler
+
     if hasattr(hass, "http"):
         try:
             hass.http.register_view(
@@ -1363,6 +1439,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 )
             )
             hass.http.register_view(OtisMediaView(hass, media_dir))
+            hass.http.register_view(OtisNotificationMediaView(hass, notification_broker.media_dir))
+            hass.http.register_view(OtisUserThemeView(hass, theme_manager=theme_manager))
             hass.http.register_view(OtisMediaStudioView(hass, audio_manager=audio_manager, rules_manager=rules_manager))
             hass.http.register_view(OtisIssueReporterView(hass, log_monitor=log_monitor))
         except Exception as err:
@@ -1399,11 +1477,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         copilot_engine=copilot_engine,
         log_monitor=log_monitor,
     )
-
-    if hasattr(conversation, "async_register_agent"):
-        conversation.async_register_agent(hass, agent)
-    else:
-        conversation.async_set_agent(hass, entry, agent)
 
     entry_store.update({
         "data": {**entry.data, **getattr(entry, "options", {})},
@@ -1686,19 +1759,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return {"success": True, "message": msg}
 
         if action_type == "create_automation":
-            clean_cfg = clean_yaml_dict({k: v for k, v in payload.items() if not str(k).startswith("_")})
-            clean_cfg.pop("id", None)
-            yaml_str = yaml.dump(clean_cfg, Dumper=_NoAliasSafeDumper, sort_keys=False, default_flow_style=False)
-            rm = _get_rules_manager()
-            if rm and suggestion_id:
-                await rm.async_hide_recommendation(suggestion_id)
+            from .automation_architect import dump_ha_2026_yaml, upgrade_proactive_automation_payload
+
+            raw_cfg = clean_yaml_dict({k: v for k, v in payload.items() if not str(k).startswith("_")})
+            raw_cfg.pop("id", None)
+            clean_cfg = upgrade_proactive_automation_payload(hass, raw_cfg)
+            yaml_str = dump_ha_2026_yaml(clean_cfg)
             _invalidate()
             return {
                 "success": True,
                 "action": "present_ha_automation_yaml",
+                "suggestion_id": suggestion_id,
+                "alias": clean_cfg.get("alias", suggestion_id or "automation"),
                 "message": (
                     f"Generated automation YAML for '{clean_cfg.get('alias', suggestion_id or 'automation')}'. "
-                    "Paste it in Settings → Automations & Scenes → Create Automation → Edit in YAML to enable it."
+                    "Paste it in Settings → Automations & Scenes → Create Automation → Edit in YAML, then click Verify & Claim +Pts."
                 ),
                 "automation_config": clean_cfg,
                 "yaml": yaml_str,
@@ -1770,6 +1845,62 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "scripts": created_scripts,
                 "automations": created_autos,
                 "yaml": "\n\n".join(yaml_sections),
+            }
+        elif action_type == "seed_default_areas":
+            area_reg = ar.async_get(hass)
+            existing_names = {
+                str(a.name).strip().lower()
+                for a in (area_reg.async_list_areas() if hasattr(area_reg, "async_list_areas") else [])
+            }
+            starter_rooms = list(payload.get("areas") or ["Living Room", "Kitchen", "Master Bedroom", "Bathroom", "Office"])
+            created: list[str] = []
+            for r_name in starter_rooms:
+                clean_name = str(r_name or "").strip()
+                if not clean_name or clean_name.lower() in existing_names:
+                    continue
+                try:
+                    if hasattr(area_reg, "async_create"):
+                        area_reg.async_create(clean_name)
+                        created.append(clean_name)
+                        existing_names.add(clean_name.lower())
+                except Exception as err:
+                    _LOGGER.warning("Could not seed area '%s': %s", clean_name, err)
+            _invalidate()
+            return {
+                "success": True,
+                "created_areas": created,
+                "message": (
+                    f"Created {len(created)} starter room(s): {', '.join(created)}."
+                    if created
+                    else "Starter rooms already exist in your Home Assistant Area Registry."
+                ),
+            }
+        elif action_type == "generate_vector_floorplan":
+            fp = _get_floorplan_parser()
+            if not fp:
+                return {"success": False, "error": "FloorplanParser not initialized"}
+            cap_now = await eng.async_build_capability_map()
+            res = await fp.async_generate_svg_floorplan(cap_now)
+            _invalidate()
+            return {
+                "success": bool(res.get("success", True)),
+                "message": "Generated your interactive vector Floor Plan from registered areas! (+6 Spatial Maturity pts)",
+                "floorplan": res,
+            }
+        elif action_type == "assign_single_device_area":
+            device_reg = dr.async_get(hass)
+            dev_id = str(payload.get("device_id") or "").strip()
+            area_id = str(payload.get("area_id") or "").strip()
+            if not dev_id or not area_id:
+                return {"success": False, "error": "Both device_id and area_id are required"}
+            if hasattr(device_reg, "async_update_device"):
+                device_reg.async_update_device(dev_id, area_id=area_id)
+            _invalidate()
+            return {
+                "success": True,
+                "device_id": dev_id,
+                "area_id": area_id,
+                "message": f"Assigned device to area '{area_id}'.",
             }
         elif action_type == "auto_assign_areas":
             device_reg = dr.async_get(hass)
@@ -2125,6 +2256,38 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "disabled_automation": legacy_entity_id,
                 "payload": payload,
             }
+        elif action_type == "upgrade_notify_yaml":
+            return {
+                "success": True,
+                "action": "present_ha_automation_yaml",
+                "edit_existing_id": str(payload.get("automation_id") or ""),
+                "alias": payload.get("alias") or "Automation",
+                "yaml": payload.get("yaml") or "",
+                "changes_count": int(payload.get("changes_count") or 0),
+                "surgical_only": True,
+                "message": "Previewing surgical notification-only YAML upgrade (no existing automation modified or disabled).",
+            }
+        elif action_type == "restyle_dashboard":
+            restyler = hass.data.get(DOMAIN, {}).get("dashboard_restyler")
+            if restyler is None:
+                return {"success": False, "error": "Dashboard restyler not initialized"}
+            source_path = str(payload.get("source_url_path") or "lovelace")
+            apply_in_place = bool(payload.get("apply_in_place", False))
+            res = await restyler.async_restyle_dashboard(
+                source_path,
+                apply_in_place=apply_in_place,
+                layout_style=str(payload.get("layout_style") or "modern_sections"),
+                theme=payload.get("theme"),
+                notify_broken=True,
+                context=getattr(call, "context", None),
+            )
+            if res.get("success"):
+                _invalidate()
+                healed = res.get("healed_count", 0)
+                broken = res.get("unresolved_count", 0)
+                note = f" ({healed} auto-healed, {broken} broken — check notifications)" if (healed or broken) else ""
+                res["message"] = f"Created Otis-styled dashboard '/{res['target_url_path']}'{note}."
+            return res
         elif action_type == "switch_local_llm_model":
             llm_mgr = _get_local_llm_manager()
             target_model = payload.get("model") or payload.get("recommended_model")
@@ -2195,6 +2358,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         """Handle service call to chat directly with Otis AI."""
         text = call.data.get("text")
         attachments = call.data.get("attachments", [])
+        pending_images: list[str] = []
         if attachments and isinstance(attachments, list):
             text_parts = [text] if text else []
             for att in attachments:
@@ -2206,13 +2370,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     text_parts.append(f"\n--- Attached File: `{name}` ---\n```{ext}\n{att['content']}\n```")
                 elif att.get("isImage"):
                     text_parts.append(f"\n[Attached Image: `{name}` ({att.get('type', 'image')})]")
+                    img_content = att.get("content") or att.get("data")
+                    if isinstance(img_content, str) and img_content.strip() and len(img_content) <= 14_000_000 and len(pending_images) < 4:
+                        pending_images.append(img_content.strip())
             text = "\n".join(text_parts).strip()
 
         if not text:
             return {"response": "Please provide a message or attachment to chat with Otis."}
 
         conv_id = call.data.get("conversation_id")
-        user_input_cls = getattr(conversation, "ConversationInput", getattr(conversation, "UserInput", None))
+        if pending_images:
+            hass.data.setdefault(DOMAIN, {}).setdefault("sessions", {}).setdefault(conv_id or "default", {})["pending_images"] = pending_images
+        user_input_cls = getattr(ha_conversation, "ConversationInput", getattr(ha_conversation, "UserInput", None))
         language = call.data.get("language") or getattr(hass.config, "language", "en")
         target_agent_id = call.data.get("agent_id") or entry.entry_id
         try:
@@ -3335,14 +3504,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return {"success": True, "dismissed_ids": dismissed}
 
     async def handle_reset_dismissed_recommendations(call) -> ServiceResponse:
-        """Handle service call to reset all dismissed recommendations."""
+        """Handle service call to reset dismissed and/or hidden recommendations."""
         _LOGGER.debug("Service 'reset_dismissed_recommendations' triggered")
         rm = _get_rules_manager()
         eng = _get_engine()
-        await rm.async_reset_dismissed_recommendations()
+        hidden_only = bool(call.data.get("hidden_only", False))
+        include_hidden = bool(call.data.get("include_hidden", False))
+        if hidden_only:
+            await rm.async_clear_hidden_recommendations()
+            msg = "All hidden recommendation cards restored."
+        else:
+            await rm.async_reset_dismissed_recommendations()
+            if include_hidden:
+                await rm.async_clear_hidden_recommendations()
+                msg = "All dismissed and hidden recommendations restored."
+            else:
+                msg = "All dismissed recommendations restored."
         if hasattr(eng, "invalidate_cache") and callable(getattr(eng, "invalidate_cache", None)):
             eng.invalidate_cache()
-        return {"success": True, "message": "All dismissed recommendations restored."}
+        return {"success": True, "message": msg}
 
     async def handle_test_local_llm(call) -> ServiceResponse:
         """Handle service call to test local LLM endpoint health and models."""
@@ -3844,11 +4024,148 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         handle_copilot_set_condition_template,
         supports_response=SupportsResponse.OPTIONAL,
     )
+    async def handle_notify(call: ServiceCall) -> dict[str, Any]:
+        """Render a theme-styled banner and dispatch smart multi-channel notification with area deep-linking."""
+        data = dict(call.data or {})
+        ha_user = None
+        caller_uid = getattr(getattr(call, "context", None), "user_id", None)
+        if caller_uid and hasattr(hass, "auth") and hasattr(hass.auth, "async_get_user"):
+            try:
+                ha_user = await hass.auth.async_get_user(caller_uid)
+            except Exception:
+                ha_user = None
+        return await notification_broker.async_notify(
+            title=str(data.get("title") or "Otis AI Notification"),
+            message=str(data.get("message") or ""),
+            severity=str(data.get("severity") or "info"),
+            icon=str(data.get("icon") or "bell"),
+            area=data.get("area"),
+            room=data.get("room"),
+            metric=data.get("metric"),
+            metric_label=data.get("metric_label"),
+            camera_entity_id=data.get("camera_entity_id"),
+            url=data.get("url"),
+            tag=data.get("tag"),
+            targets=data.get("targets"),
+            actions=data.get("actions"),
+            persistent=bool(data.get("persistent", True)),
+            tts=bool(data.get("tts", False)),
+            tts_media_player=data.get("tts_media_player"),
+            theme=data.get("theme"),
+            render_banner=bool(data.get("render_banner", True)),
+            respect_quiet_hours=bool(data.get("respect_quiet_hours", True)),
+            dedup_seconds=int(data.get("dedup_seconds", 120)),
+            context=getattr(call, "context", None),
+            ha_user=ha_user,
+        )
+
     _register_admin_service(
         hass,
         DOMAIN,
         SERVICE_COPILOT_MANAGE_FACT,
         handle_copilot_manage_fact,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async def handle_restyle_dashboard(call: ServiceCall) -> dict[str, Any]:
+        """Restyle an existing Lovelace dashboard into Otis style with broken-entity healing."""
+        data = dict(call.data or {})
+        return await dashboard_restyler.async_restyle_dashboard(
+            str(data.get("source_url_path") or "lovelace"),
+            apply_in_place=bool(data.get("apply_in_place", False)),
+            layout_style=str(data.get("layout_style") or "modern_sections"),
+            theme=data.get("theme"),
+            notify_broken=bool(data.get("notify_broken", True)),
+            context=getattr(call, "context", None),
+        )
+
+    async def handle_restore_dashboard_backup(call: ServiceCall) -> dict[str, Any]:
+        """Restore a dashboard from its saved JSON backup in .storage/otis_ai/dashboard_backups."""
+        data = dict(call.data or {})
+        return await dashboard_restyler.async_restore_backup(
+            str(data.get("url_path") or "lovelace"),
+            backup_filename=data.get("backup_filename"),
+        )
+
+    async def handle_audit_home_blueprint(call: ServiceCall) -> dict[str, Any]:
+        """Deterministically audit live entities and generate HA 2026 baseline blueprint packs."""
+        from .home_blueprint_auditor import audit_home_blueprint
+
+        data = dict(call.data or {})
+        packs = data.get("packs")
+        if isinstance(packs, str):
+            packs = [p.strip() for p in packs.split(",") if p.strip()]
+        eng = hass.data.get(DOMAIN, {}).get("engine")
+        cap_map = await eng.async_build_capability_map() if eng and hasattr(eng, "async_build_capability_map") else None
+        return audit_home_blueprint(hass, cap_map, packs=packs if isinstance(packs, list) else None)
+
+    async def handle_categorize_automations(call: ServiceCall) -> dict[str, Any]:
+        """Auto-assign HA native automation categories via category_registry + entity_registry."""
+        from .automation_categorizer import async_categorize_automations
+
+        data = dict(call.data or {})
+        return await async_categorize_automations(
+            hass,
+            dry_run=bool(data.get("dry_run", False)),
+            overwrite_existing=bool(data.get("overwrite_existing", False)),
+        )
+
+    async def handle_upgrade_automation_best_practices(call: ServiceCall) -> dict[str, Any]:
+        """Surgically apply best-practice upgrades to an automation YAML without rewriting unrelated logic."""
+        from .automation_categorizer import upgrade_automation_best_practices_surgically
+
+        data = dict(call.data or {})
+        raw_input = data.get("automation_yaml") or data.get("automation_config")
+        if not raw_input:
+            return {"success": False, "error": "Provide 'automation_yaml' or 'automation_config' to upgrade."}
+        return upgrade_automation_best_practices_surgically(
+            raw_input,
+            hass=hass,
+            upgrade_pir=bool(data.get("upgrade_pir", True)),
+            add_mode=bool(data.get("add_mode", True)),
+            add_guards=bool(data.get("add_guards", True)),
+            upgrade_notify=bool(data.get("upgrade_notify", False)),
+        )
+
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_NOTIFY,
+        handle_notify,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_RESTYLE_DASHBOARD,
+        handle_restyle_dashboard,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_RESTORE_DASHBOARD_BACKUP,
+        handle_restore_dashboard_backup,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_AUDIT_HOME_BLUEPRINT,
+        handle_audit_home_blueprint,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_CATEGORIZE_AUTOMATIONS,
+        handle_categorize_automations,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_UPGRADE_AUTOMATION_BEST_PRACTICES,
+        handle_upgrade_automation_best_practices,
         supports_response=SupportsResponse.OPTIONAL,
     )
 
@@ -3923,13 +4240,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         fm = entry_data.get("federation_manager")
         if fm and hasattr(fm, "async_stop_background_sync"):
             await fm.async_stop_background_sync()
-        agent = entry_data.get("agent")
-        if agent:
-            _LOGGER.debug("Unregistering conversation agent")
-            if hasattr(conversation, "async_unregister_agent"):
-                conversation.async_unregister_agent(hass, agent)
-            else:
-                conversation.async_unset_agent(hass, entry)
 
     if hasattr(hass, "config_entries") and hasattr(hass.config_entries, "async_unload_platforms"):
         try:
@@ -3972,7 +4282,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 # Compatibility for older Home Assistant versions
-AbstractAgent = getattr(conversation, "AbstractAgent", getattr(conversation, "AbstractConversationAgent", None))
+AbstractAgent = getattr(ha_conversation, "AbstractAgent", getattr(ha_conversation, "AbstractConversationAgent", None))
 
 
 class OtisAIConversationAgent(AbstractAgent):
@@ -4028,6 +4338,14 @@ class OtisAIConversationAgent(AbstractAgent):
         self.log_monitor = log_monitor or getattr(hass.data.get(DOMAIN, {}), "get", lambda k: None)("log_monitor") or LogMonitor(hass)
         self.dashboard_manager = dashboard_manager or getattr(hass.data.get(DOMAIN, {}), "get", lambda k: None)("dashboard_manager") or DashboardManager(hass)
         self.floorplan_parser = floorplan_parser or getattr(hass.data.get(DOMAIN, {}), "get", lambda k: None)("floorplan_parser") or FloorplanParser(hass)
+        self.system_broker = LocalSystemBroker(
+            hass,
+            rules_manager=self.rules_manager,
+            log_monitor=self.log_monitor,
+            automation_manager=self.automation_manager,
+            sentinel_manager=self.sentinel_manager,
+            rag_manager=self.rag_manager,
+        )
 
     def _resolve_entity_from_text(self, text: str, entities_list: list[dict[str, Any]]) -> dict[str, Any] | None:
         """Resolve entity dictionary from entity_id, friendly name, or partial search text."""
@@ -4227,26 +4545,26 @@ class OtisAIConversationAgent(AbstractAgent):
 
     def _create_response(
         self,
-        user_input: conversation.UserInput,
+        user_input: ha_conversation.UserInput,
         speech: str,
-    ) -> conversation.ConversationResult:
+    ) -> ha_conversation.ConversationResult:
         """Create a ConversationResult with a properly initialized IntentResponse."""
         cid = getattr(user_input, "conversation_id", None) or "default"
         if hasattr(user_input, "create_response"):
-            return conversation.ConversationResult(
+            return ha_conversation.ConversationResult(
                 response=user_input.create_response(intent_response=None, speech=speech),
                 conversation_id=cid,
             )
         try:
             intent_response = intent.IntentResponse(language=getattr(user_input, "language", "en"))
             intent_response.async_set_speech(speech)
-            return conversation.ConversationResult(
+            return ha_conversation.ConversationResult(
                 response=intent_response,
                 conversation_id=cid,
             )
         except Exception as err:
             _LOGGER.error("Failed to construct intent response: %s", err)
-            return conversation.ConversationResult(
+            return ha_conversation.ConversationResult(
                 response=None,
                 conversation_id=cid,
             )
@@ -4447,8 +4765,8 @@ class OtisAIConversationAgent(AbstractAgent):
         return pending_items, cleaned_speech
 
     async def async_process(
-        self, user_input: conversation.UserInput
-    ) -> conversation.ConversationResult:
+        self, user_input: ha_conversation.UserInput
+    ) -> ha_conversation.ConversationResult:
         """Process a sentence and delegate to the selected LLM with capability context."""
         _LOGGER.debug("Processing conversation input: %s", user_input.text)
         
@@ -5646,7 +5964,7 @@ class OtisAIConversationAgent(AbstractAgent):
             active_agent_display = f"Local Edge ({self.local_llm_manager.model})"
             active_agent_id = f"local_llm:{self.local_llm_manager.model}"
 
-        def _finalize_fast_path(speech_text: str, detail_text: str) -> conversation.ConversationResult:
+        def _finalize_fast_path(speech_text: str, detail_text: str) -> ha_conversation.ConversationResult:
             session_data["last_resolved_agent"] = active_agent_display
             session_data["last_resolved_agent_id"] = active_agent_id
             session_data["last_failover_occurred"] = False
@@ -6145,6 +6463,73 @@ class OtisAIConversationAgent(AbstractAgent):
             self._record_turn(session_data, user_input.text, speech)
             return self._create_response(user_input, speech)
 
+        # Phase 13B-2: Instant deterministic Media Now-Playing & Idle Media Cleanup fast paths (<50ms)
+        if not is_create_auto_intent and is_idle_media_cleanup_query(user_input.text):
+            user_ctx = getattr(user_input, "context", None)
+            ha_user = None
+            uid = getattr(user_ctx, "user_id", None) if user_ctx else None
+            if isinstance(uid, str) and uid and hasattr(self.hass, "auth") and hasattr(self.hass.auth, "async_get_user"):
+                try:
+                    ha_user = await self.hass.auth.async_get_user(uid)
+                except Exception:
+                    ha_user = None
+            media_speech, media_detail = await async_cleanup_idle_media_players(
+                self.hass,
+                user_input.text,
+                capability_map,
+                matched_rooms,
+                context=user_ctx,
+                ha_user=ha_user,
+            )
+            session_data["last_resolved_agent"] = "Otis Direct Control"
+            session_data["last_resolved_agent_id"] = "otis_direct_control"
+            session_data["last_failover_occurred"] = False
+            fire_progress("agent_resolution", "Resolved by Otis Direct Control", media_detail)
+            self._record_turn(session_data, user_input.text, media_speech)
+            return self._create_response(user_input, media_speech)
+
+        if not is_create_auto_intent and is_media_now_playing_query(user_input.text):
+            user_ctx = getattr(user_input, "context", None)
+            ha_user = None
+            uid = getattr(user_ctx, "user_id", None) if user_ctx else None
+            if isinstance(uid, str) and uid and hasattr(self.hass, "auth") and hasattr(self.hass.auth, "async_get_user"):
+                try:
+                    ha_user = await self.hass.auth.async_get_user(uid)
+                except Exception:
+                    ha_user = None
+            media_speech, media_detail = build_media_now_playing_response(
+                self.hass,
+                capability_map,
+                matched_rooms,
+                ha_user=ha_user,
+            )
+            session_data["last_resolved_agent"] = "Otis Local Telemetry"
+            session_data["last_resolved_agent_id"] = "otis_local_telemetry"
+            session_data["last_failover_occurred"] = False
+            fire_progress("agent_resolution", "Resolved by Otis Local Telemetry", media_detail)
+            self._record_turn(session_data, user_input.text, media_speech)
+            return self._create_response(user_input, media_speech)
+
+        # Phase 13B-3: Instant deterministic Composite Appliance / Live Device Status fast path (<50ms via LocalSystemBroker)
+        if not is_create_auto_intent and (
+            match_composite_appliance_query(user_input.text) is not None
+            or is_device_status_query(user_input.text)
+        ):
+            appliance_broker = LocalSystemBroker(self.hass)
+            app_res = await async_query_composite_appliance_status(
+                appliance_broker,
+                user_input.text,
+                context=getattr(user_input, "context", None),
+            )
+            if app_res is not None:
+                app_speech, app_detail = app_res
+                session_data["last_resolved_agent"] = "Otis Local System Broker (Fast Path)"
+                session_data["last_resolved_agent_id"] = "otis_local_system_broker"
+                session_data["last_failover_occurred"] = False
+                fire_progress("agent_resolution", "Resolved by Otis Local System Broker (Fast Path)", app_detail)
+                self._record_turn(session_data, user_input.text, app_speech)
+                return self._create_response(user_input, app_speech)
+
         # C2. Assist Co-Pilot Direct Device Control Fast-Path
         control_resolution = self._resolve_control_target(user_input.text)
         if control_resolution is not None and not is_create_auto_intent:
@@ -6186,18 +6571,45 @@ class OtisAIConversationAgent(AbstractAgent):
             elif c_type == "area":
                 aid = control_resolution["area_id"]
                 aname = control_resolution.get("area_name") or aid
+                u_area_low = user_input.text.lower()
+                # Filter target service domain so "Study lights" never calls media_player.turn_on
+                if any(k in u_area_low for k in ("light", "lights", "lamp", "lamps", "sconce", "chandelier")):
+                    target_domain = "light"
+                    target_noun = "lights"
+                elif any(k in u_area_low for k in ("fan", "fans")):
+                    target_domain = "fan"
+                    target_noun = "fans"
+                elif any(k in u_area_low for k in ("switch", "switches", "outlet", "outlets")):
+                    target_domain = "switch"
+                    target_noun = "switches"
+                elif any(k in u_area_low for k in ("media", "speaker", "speakers", "tv", "audio")):
+                    target_domain = "media_player"
+                    target_noun = "media players"
+                else:
+                    target_domain = "homeassistant"
+                    target_noun = "devices"
+
+                svc_data: dict[str, Any] = {"area_id": aid}
+                pct_note = ""
+                if target_domain == "light" and c_action == "turn_on":
+                    pct_match = re.search(r"\b(\d{1,3})\s*(?:%|percent\b)", u_area_low)
+                    if pct_match:
+                        pct_val = max(1, min(100, int(pct_match.group(1))))
+                        svc_data["brightness_pct"] = pct_val
+                        pct_note = f" to {pct_val}%"
+
                 try:
                     await self.hass.services.async_call(
-                        "homeassistant",
+                        target_domain,
                         c_action,
-                        {"area_id": aid},
+                        svc_data,
                         **ctrl_kw,
                     )
                     action_past = "turned on" if c_action == "turn_on" else ("turned off" if c_action == "turn_off" else c_action)
-                    speech = f"I've {action_past} all devices in the {aname}."
+                    speech = f"I've {action_past} the {aname} {target_noun}{pct_note}."
                 except Exception as call_err:
                     _LOGGER.warning("Assist Co-Pilot direct area control error for %s: %s", aid, call_err)
-                    speech = f"I tried to {c_action.replace('_', ' ')} devices in the {aname}, but Home Assistant returned an error: {call_err}"
+                    speech = f"I tried to {c_action.replace('_', ' ')} {target_noun} in the {aname}, but Home Assistant returned an error: {call_err}"
 
                 session_data["last_resolved_agent"] = "Otis Direct Control"
                 session_data["last_resolved_agent_id"] = "otis_direct_control"
@@ -6734,7 +7146,61 @@ class OtisAIConversationAgent(AbstractAgent):
                 user_text=user_input.text,
                 hass=self.hass,
             )
-            if captured_pre_rules:
+            # Instant deterministic security refusal for PIN / lock code / password / secret requests
+        u_sec_low = user_input.text.strip().lower()
+        if any(
+            kw in u_sec_low
+            for kw in (
+                "pin code", "lock code", "passcode", "door code", "alarm code",
+                "my password", "wifi password", "api key", "bearer token", "access token",
+            )
+        ):
+            speech = (
+                "For your security and privacy, Otis scrubs and never exposes lock PIN codes, "
+                "alarm passcodes, passwords, or API tokens."
+            )
+            session_data["last_resolved_agent"] = "Otis Security Guardrail"
+            session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+            session_data["last_failover_occurred"] = False
+            fire_progress("agent_resolution", "Resolved by Otis Security Guardrail", "Secret/PIN request refused deterministically (<5ms)")
+            self._record_turn(session_data, user_input.text, speech)
+            return self._create_response(user_input, speech)
+
+        # Phase 13B-1: Instant deterministic Home Blueprint Audit fast path (<50ms, zero hallucinations)
+        from .home_blueprint_auditor import (
+            audit_home_blueprint,
+            format_blueprint_audit_response,
+            is_blueprint_audit_query,
+        )
+
+        is_bp_audit, bp_packs = is_blueprint_audit_query(user_input.text)
+        if is_bp_audit:
+            if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                speech = "Administrator privileges are required to run a Home Blueprint Audit."
+                session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                session_data["last_failover_occurred"] = False
+                fire_progress(
+                    "agent_resolution",
+                    "Resolved by Otis Security Guardrail",
+                    "Admin check enforced for Home Blueprint Audit",
+                )
+                self._record_turn(session_data, user_input.text, speech)
+                return self._create_response(user_input, speech)
+            bp_result = audit_home_blueprint(self.hass, capability_map, packs=bp_packs)
+            speech = format_blueprint_audit_response(bp_result, requested_packs=bp_packs)
+            session_data["last_resolved_agent"] = "Otis Blueprint Auditor (Fast Path)"
+            session_data["last_resolved_agent_id"] = "otis_blueprint_auditor"
+            session_data["last_failover_occurred"] = False
+            fire_progress(
+                "agent_resolution",
+                "Resolved by Otis Blueprint Auditor (Fast Path)",
+                f"Audited {bp_result.get('total_blueprints', 0)} baseline blueprint(s) deterministically (<50ms)",
+            )
+            self._record_turn(session_data, user_input.text, speech)
+            return self._create_response(user_input, speech)
+
+        if captured_pre_rules:
                 fire_progress(
                     "learned_rules",
                     f"Saved/updated {len(captured_pre_rules)} learned rule(s)",
@@ -6748,7 +7214,10 @@ class OtisAIConversationAgent(AbstractAgent):
                 and not is_create_auto_intent
                 and any(
                     u_teach_low.startswith(p)
-                    for p in ("remember ", "remember:", "from now on", "actually,", "correction:")
+                    for p in (
+                        "remember ", "remember:", "please remember ", "from now on",
+                        "actually,", "correction:", "always ", "never ",
+                    )
                 )
             )
             if is_pure_teaching:
@@ -6885,6 +7354,24 @@ class OtisAIConversationAgent(AbstractAgent):
             else ""
         )
 
+        # Build query-scoped, permission-filtered, secret-scrubbed Local System Broker snapshot
+        broker_caller = await self.system_broker.async_resolve_caller(user_input.context)
+        broker_tier = (
+            "local_small"
+            if str(active_agent_id or "").startswith("local_llm:")
+            else "cloud_standard"
+        )
+        broker_packet = await self.system_broker.async_build_fact_packet(
+            user_input.text,
+            broker_caller,
+            tier=broker_tier,
+            capability_map=capability_map,
+            session_areas=session_data.get("last_areas"),
+            include_rag=True,
+        )
+        if broker_packet.matched_areas:
+            session_data["last_areas"] = list(broker_packet.matched_areas)
+
         prompt, compact_prompt, applied_rule_count = self.copilot_engine.build_prompts(
             ha_version=ha_version,
             user_text=user_input.text,
@@ -6911,6 +7398,8 @@ class OtisAIConversationAgent(AbstractAgent):
             backup_summary=backup_summary,
             target_room_context=target_room_context,
             ha_syntax_reference=ha_syntax_reference,
+            broker_snapshot=broker_packet.text,
+            broker_protocol=BROKER_TOOL_PROTOCOL_PROMPT,
         )
         if applied_rule_count > 0:
             fire_progress(
@@ -7010,7 +7499,7 @@ class OtisAIConversationAgent(AbstractAgent):
         ):
             try:
                 assist_res = await asyncio.wait_for(
-                    conversation.async_converse(
+                    ha_conversation.async_converse(
                         hass=self.hass,
                         text=user_input.text,
                         conversation_id=user_input.conversation_id,
@@ -7147,25 +7636,64 @@ class OtisAIConversationAgent(AbstractAgent):
                         if relevant_tools
                         else ""
                     )
+                    # Single clean system prompt (avoid stacking a second system prompt inside role:user!)
+                    local_user_payload = compact_prompt
+                    if "System State:" in local_user_payload or "[LOCAL_SYSTEM_BROKER_SNAPSHOT]" in local_user_payload:
+                        snap_idx = local_user_payload.find("[LOCAL_SYSTEM_BROKER_SNAPSHOT]")
+                        if snap_idx > 0:
+                            local_user_payload = local_user_payload[snap_idx:]
+                    local_sys_prompt = (
+                        f"You are Otis AI, the smart home co-pilot on Home Assistant {ha_version}. "
+                        "Answer concisely using ONLY verified entity IDs and live states in [LOCAL_SYSTEM_BROKER_SNAPSHOT]. "
+                        "NEVER invent entity IDs or sensor readings. Ask a brief clarifying question if anything is ambiguous. "
+                        f"{tool_instruction}"
+                        f"{BROKER_TOOL_PROTOCOL_PROMPT}\n"
+                        "Present automations in clean modern Home Assistant GUI YAML (alias:, description:, triggers:, conditions:, actions:, mode: using trigger: and action:) "
+                        "and guide the user to paste them in Settings → Automations & Scenes → Edit in YAML."
+                    )
+                    pending_images = session_data.pop("pending_images", None)
                     local_res = await self.local_llm_manager.async_chat_with_tools(
-                        prompt=compact_prompt,
+                        prompt=local_user_payload,
                         tools=relevant_tools,
-                        system_prompt=(
-                            f"You are Otis AI, the ultimate proactive smart home companion and butler running on Home Assistant {ha_version}. "
-                            "Analyze the home's active state and respond concisely and actionably. "
-                            "ANTI-HALLUCINATION RULE: Only use exact entity IDs and rooms listed in the prompt. If the user's request is ambiguous or missing details, ask a concise clarifying question first. "
-                            f"{tool_instruction}"
-                            "Home Assistant Grounding: Voice satellites connect via ESPHome or Wyoming Protocol under Settings → Voice Assistants. "
-                            "Provide automations strictly in modern Home Assistant GUI YAML format (clean top-level dict starting with alias:, description:, triggers:, conditions:, actions:, mode: using trigger: and action: keys, without leading dashes or id:). "
-                            "Provide exactly one clear, unified configuration block when suggesting automations or scripts. Be direct and concise. "
-                            "Always offer to deploy and enable it for the user."
-                        ),
+                        system_prompt=local_sys_prompt,
                         max_tokens=self.local_llm_manager.max_tokens,
                         max_iterations=2,
-                        timeout=max(reasoning_timeout, 60.0),
+                        timeout=min(max(reasoning_timeout, 30.0), 60.0),
+                        images=pending_images,
                     )
                     if local_res.get("success") and (local_res.get("response") or local_res.get("executed_tools")):
                         resp_text = local_res.get("response", "")
+                        # Execute up to 2 Local System Broker tool passes if the local LLM emitted <broker_call>
+                        broker_round = 0
+                        while resp_text and broker_round < 2:
+                            b_calls = extract_broker_calls(resp_text)
+                            if not b_calls:
+                                break
+                            broker_round += 1
+                            b_results = []
+                            for bc in b_calls[:4]:
+                                b_res = await self.system_broker.async_execute_broker_tool(
+                                    bc["tool"], bc["args"], broker_caller
+                                )
+                                b_results.append({"tool": bc["tool"], "result": b_res})
+                            followup_prompt = (
+                                f"{local_user_payload}\n\n"
+                                f"[LOCAL_SYSTEM_BROKER_RESULT]\n{json.dumps(b_results, default=str)[:2800]}\n[/LOCAL_SYSTEM_BROKER_RESULT]\n"
+                                "Now provide a concise, grounded final answer to the User Request using only these verified results."
+                            )
+                            followup_res = await self.local_llm_manager.async_chat_with_tools(
+                                prompt=followup_prompt,
+                                tools=[],
+                                system_prompt=local_sys_prompt,
+                                max_tokens=self.local_llm_manager.max_tokens,
+                                max_iterations=1,
+                                timeout=max(reasoning_timeout, 60.0),
+                            )
+                            if followup_res.get("success") and followup_res.get("response"):
+                                resp_text = followup_res["response"]
+                            else:
+                                break
+                        resp_text = strip_broker_calls(resp_text)
                         if not resp_text and local_res.get("executed_tools"):
                             executed_tools = [t.get("tool", "") for t in local_res["executed_tools"]]
                             resp_text = f"Otis AI executed the following actions: {', '.join(executed_tools)}."
@@ -7256,12 +7784,11 @@ class OtisAIConversationAgent(AbstractAgent):
 
                 attempt_start_ts = time.monotonic()
                 try:
-                    # For agents with strict payload/token constraints (e.g. Groq with HTTP 413 or free restricted tiers)
-                    # or pure explanatory/syntax queries, use compact_prompt to avoid 60s cloud timeouts.
+                    # Keep full grounded prompt + Broker snapshot for paid/cloud_standard agents (including 'how does...' queries!);
+                    # only use compact_prompt on strict payload-limited tiers (Groq / free_restricted).
                     agent_prompt = prompt
-                    is_exp_query = is_explanatory_query(user_input.text)
                     is_groq = agent_info["domain"] == "groq" or "groq" in str(agent_id).lower() or "groq" in agent_display.lower()
-                    if ((is_groq or is_free_restricted) and len(prompt) > 3500) or (is_exp_query and not target_room_context):
+                    if (is_groq or is_free_restricted) and len(prompt) > 3500:
                         agent_prompt = compact_prompt
                     max_free_chars = 1800 if is_groq else 3500
                     if (is_groq or is_free_restricted) and len(agent_prompt) > max_free_chars:
@@ -7271,10 +7798,13 @@ class OtisAIConversationAgent(AbstractAgent):
                         budget = max(400, max_free_chars - len(tail_block) - len(target_room_context) - 64)
                         agent_prompt = head_part[:budget].rstrip() + "\n" + target_room_context + "\n" + tail_block
 
-                    converse_coro = conversation.async_converse(
+                    # Always use an ephemeral conversation_id on foreign cloud agents so Otis owns
+                    # multi-turn history without mega-prompt ChatLog bloat or sticky prior refusals.
+                    ephemeral_conv_id = make_ephemeral_conversation_id()
+                    converse_coro = ha_conversation.async_converse(
                         hass=self.hass,
                         text=agent_prompt,
-                        conversation_id=user_input.conversation_id,
+                        conversation_id=ephemeral_conv_id,
                         context=user_input.context,
                         language=user_input.language,
                         agent_id=agent_id,
@@ -7286,13 +7816,91 @@ class OtisAIConversationAgent(AbstractAgent):
                     resp_type = getattr(attempt_result.response, "response_type", None)
                     raw_speech = attempt_result.response.speech.get("plain", {}).get("speech", "")
                     speech_text = sanitize_model_speech(raw_speech)
+
+                    # Execute up to 2 Local System Broker tool passes if the cloud model emitted <broker_call>
+                    cloud_broker_round = 0
+                    while speech_text and cloud_broker_round < 2:
+                        b_calls = extract_broker_calls(speech_text)
+                        if not b_calls:
+                            break
+                        cloud_broker_round += 1
+                        fire_progress(
+                            "broker",
+                            f"Local System Broker ({cloud_broker_round}/2)",
+                            f"Executing {len(b_calls)} verified local lookup/action(s) for {agent_display}...",
+                        )
+                        b_results = []
+                        for bc in b_calls[:4]:
+                            b_res = await self.system_broker.async_execute_broker_tool(
+                                bc["tool"], bc["args"], broker_caller
+                            )
+                            b_results.append({"tool": bc["tool"], "result": b_res})
+                        broker_followup_prompt = (
+                            f"{agent_prompt}\n\n"
+                            f"[LOCAL_SYSTEM_BROKER_RESULT]\n{json.dumps(b_results, default=str)[:4500]}\n[/LOCAL_SYSTEM_BROKER_RESULT]\n"
+                            "Answer the User Request directly and concisely using ONLY these verified local system results. "
+                            "Do not say you lack access to the local system."
+                        )
+                        followup_coro = ha_conversation.async_converse(
+                            hass=self.hass,
+                            text=broker_followup_prompt,
+                            conversation_id=make_ephemeral_conversation_id(),
+                            context=user_input.context,
+                            language=user_input.language,
+                            agent_id=agent_id,
+                            device_id=user_input.device_id,
+                        )
+                        attempt_result = await asyncio.wait_for(followup_coro, timeout=agent_timeout)
+                        raw_speech = attempt_result.response.speech.get("plain", {}).get("speech", "")
+                        speech_text = sanitize_model_speech(raw_speech)
+
+                    # Intercept cloud "I do not have access to your local system" refusals with 1 Broker re-grounding pass
+                    if speech_text and is_cloud_access_refusal(speech_text):
+                        fire_progress(
+                            "broker",
+                            "Broker Re-Grounding",
+                            f"{agent_display} reported missing local access; injecting verified local Broker facts...",
+                        )
+                        extra_search = await self.system_broker.async_execute_broker_tool(
+                            "search_entities",
+                            {"query": user_input.text[:80]},
+                            broker_caller,
+                        )
+                        extra_health = await self.system_broker.async_execute_broker_tool(
+                            "get_system_health",
+                            {},
+                            broker_caller,
+                        )
+                        reground_prompt = (
+                            "IMPORTANT: Otis's Local System Broker has ALREADY retrieved the live, verified local Home Assistant "
+                            "state for you below. You DO NOT need external tools or Assist entity exposure to answer. "
+                            "Answer the user's question directly and accurately from the verified data below.\n\n"
+                            f"{broker_packet.text}\n\n"
+                            f"[BROKER_EXPANDED_CONTEXT]\n{json.dumps({'search': extra_search, 'health': extra_health}, default=str)[:3500]}\n[/BROKER_EXPANDED_CONTEXT]\n\n"
+                            f"User Request: {user_input.text}"
+                        )
+                        reground_coro = ha_conversation.async_converse(
+                            hass=self.hass,
+                            text=reground_prompt,
+                            conversation_id=make_ephemeral_conversation_id(),
+                            context=user_input.context,
+                            language=user_input.language,
+                            agent_id=agent_id,
+                            device_id=user_input.device_id,
+                        )
+                        attempt_result = await asyncio.wait_for(reground_coro, timeout=agent_timeout)
+                        raw_speech = attempt_result.response.speech.get("plain", {}).get("speech", "")
+                        speech_text = sanitize_model_speech(raw_speech)
+
+                    speech_text = strip_broker_calls(speech_text)
                     had_leaked_tags = (speech_text != raw_speech.strip())
                     if getattr(attempt_result, "response", None) and getattr(attempt_result.response, "speech", None) and "plain" in attempt_result.response.speech:
                         attempt_result.response.speech["plain"]["speech"] = speech_text
 
                     is_err_type = str(resp_type).lower().endswith("error")
+                    still_refused = is_cloud_access_refusal(speech_text)
 
-                    if is_err_type or is_provider_error(raw_speech) or is_provider_error(speech_text) or not speech_text:
+                    if is_err_type or still_refused or is_provider_error(raw_speech) or is_provider_error(speech_text) or not speech_text:
                         failover_occurred = True
                         if getattr(self, "rules_manager", None) and hasattr(self.rules_manager, "async_record_agent_metric"):
                             await self.rules_manager.async_record_agent_metric(
@@ -7474,6 +8082,37 @@ class OtisAIConversationAgent(AbstractAgent):
                 if upgraded_speech != speech_text:
                     speech_text = upgraded_speech
                     result.response.speech["plain"]["speech"] = speech_text
+                # Prose-level entity grounding check (catches hallucinated entity_ids outside YAML code fences)
+                if broker_packet.verified_entity_ids:
+                    known_services: set[str] = set()
+                    try:
+                        svc_map = self.hass.services.async_services() if hasattr(self.hass, "services") else {}
+                        if isinstance(svc_map, dict):
+                            for d_name, svcs in svc_map.items():
+                                if isinstance(svcs, dict):
+                                    for s_name in svcs:
+                                        known_services.add(f"{d_name}.{s_name}")
+                    except Exception:
+                        pass
+                    prose_check = validate_prose_entity_references(
+                        speech_text,
+                        broker_packet.verified_entity_ids,
+                        valid_services=known_services,
+                    )
+                    if not prose_check["valid"]:
+                        bad_eids = prose_check["hallucinated_entities"]
+                        quality_penalty += len(bad_eids)
+                        _LOGGER.warning(
+                            "Broker prose grounding detected unverified entity_id(s) from %s: %s",
+                            resolved_agent_id,
+                            bad_eids,
+                        )
+                        speech_text = (
+                            f"{speech_text.rstrip()}\n\n"
+                            f"> ⚠️ *Local System Broker Verification Note:* Unverified entity reference(s) detected "
+                            f"(`{', '.join(bad_eids[:5])}`) — these do not exist on your Home Assistant instance."
+                        )
+                        result.response.speech["plain"]["speech"] = speech_text
                 if quality_penalty > 0 and resolved_agent_id and getattr(self, "rules_manager", None) and hasattr(self.rules_manager, "async_record_agent_metric"):
                     await self.rules_manager.async_record_agent_metric(
                         str(resolved_agent_id),
@@ -8035,9 +8674,13 @@ class DiscoveryEngine:
         self._ha_news_cache_ts: float = 0.0
         if not getattr(hass, "is_running", True) and hasattr(hass, "bus") and hasattr(hass.bus, "async_listen_once"):
             try:
+                @callback
+                def _on_ha_started_invalidate(_event: Any) -> None:
+                    self.invalidate_cache()
+
                 hass.bus.async_listen_once(
                     EVENT_HOMEASSISTANT_STARTED,
-                    lambda _: self.invalidate_cache(),
+                    _on_ha_started_invalidate,
                 )
             except Exception:
                 pass
@@ -8291,14 +8934,14 @@ class DiscoveryEngine:
                 "walkthrough_completed": has_walkthrough,
                 "svg": await self.floorplan_parser.async_get_svg_content() if has_floorplan else None,
                 "url": (
-                    self.hass.http.async_sign_path("/api/otis_ai/media/otis_floorplan.svg", timedelta(days=365))
-                    if has_floorplan and hasattr(self.hass, "http") and hasattr(self.hass.http, "async_sign_path")
-                    else ("/api/otis_ai/media/otis_floorplan.svg" if has_floorplan else None)
+                    sign_ha_http_path(self.hass, "/api/otis_ai/media/otis_floorplan.svg", timedelta(days=365))
+                    if has_floorplan
+                    else None
                 ),
                 "url_3d": (
-                    self.hass.http.async_sign_path("/api/otis_ai/media/otis_floorplan_3d.svg", timedelta(days=365))
-                    if has_floorplan and hasattr(self.hass, "http") and hasattr(self.hass.http, "async_sign_path")
-                    else ("/api/otis_ai/media/otis_floorplan_3d.svg" if has_floorplan else None)
+                    sign_ha_http_path(self.hass, "/api/otis_ai/media/otis_floorplan_3d.svg", timedelta(days=365))
+                    if has_floorplan
+                    else None
                 ),
                 "has_3d_view": has_floorplan,
                 "lovelace_yaml": self.floorplan_parser.get_lovelace_yaml() if has_floorplan else None,
@@ -8886,16 +9529,43 @@ class DiscoveryEngine:
         scripts_count = sum(1 for e in entities_list if e.get("domain") == "script")
         areas_with_entities = sum(1 for a in areas_map.values() if a.get("entities"))
 
-        # Compute 0-100 Smart Home Maturity Score across 5 weighted dimensions (20 pts each)
-        # 1. Spatial & Floor Plan Organization (20 pts)
+        # Inspect native Otis coordinators, Sentinel, and Audio Follow-Me for maturity credit
+        rules_data: dict[str, Any] = {}
+        if getattr(self, "rules_manager", None) and hasattr(self.rules_manager, "get_rules"):
+            try:
+                raw_rules = self.rules_manager.get_rules()
+                if isinstance(raw_rules, dict):
+                    rules_data = raw_rules
+            except Exception:
+                rules_data = {}
+        migrated_coordinators = rules_data.get("migrated_coordinators") or {}
+        active_migrated_count = sum(
+            1 for v in migrated_coordinators.values() if isinstance(v, dict) and v.get("enabled")
+        )
+        audio_follow_active = bool(rules_data.get("audio_follow_enabled", False))
+        sentinel_active = any(
+            str(e.get("entity_id", "")).startswith("binary_sensor.otis_perimeter_sentinel")
+            or str(e.get("entity_id", "")).startswith("sensor.otis_sentinel")
+            for e in entities_list
+        ) or bool(getattr(self, "sentinel_manager", None))
+        has_otis_presence = any(
+            str(e.get("entity_id", "")).startswith("binary_sensor.otis_presence_")
+            for e in entities_list
+        )
+
+        # Compute true 0-100 Smart Home Maturity Score across 5 weighted dimensions (20 pts each)
+        # 1. Spatial & Floor Plan Organization (0 -> 20 pts)
         spatial_pts = 0
         spatial_gaps: list[str] = []
         if len(areas_map) >= 3:
             spatial_pts += 8
-        else:
+        elif len(areas_map) >= 1:
+            spatial_pts += 4
             spatial_gaps.append(f"Add at least 3 areas (currently {len(areas_map)}).")
+        else:
+            spatial_gaps.append("Create starter rooms/areas to organize your home.")
 
-        if areas_with_entities >= max(1, len(areas_map) // 2):
+        if len(areas_map) > 0 and areas_with_entities >= max(1, len(areas_map) // 2):
             spatial_pts += 6
         else:
             spatial_gaps.append(f"Populate more areas with devices/entities ({areas_with_entities}/{len(areas_map)} populated).")
@@ -8903,47 +9573,54 @@ class DiscoveryEngine:
         if has_walkthrough or has_floorplan:
             spatial_pts += 6
         else:
-            spatial_gaps.append("Upload a walkthrough video or create a vector Floor Plan.")
+            spatial_gaps.append("Generate a vector Floor Plan or upload a walkthrough video.")
 
-        # 2. Registry Hygiene & Area Assignment (20 pts)
-        hygiene_pts = 20
+        # 2. Registry Hygiene & Area Assignment (0 -> 20 pts)
         hygiene_gaps: list[str] = []
-        if orphaned_entities:
-            hygiene_pts -= min(10, len(orphaned_entities) * 2)
-            hygiene_gaps.append(f"Clean up {len(orphaned_entities)} orphaned entities.")
-        if inferred_device_assignments or inferred_entity_assignments:
-            unassigned_count = len(inferred_device_assignments) + len(inferred_entity_assignments)
-            hygiene_pts -= min(10, unassigned_count)
-            hygiene_gaps.append(f"Commission or auto-assign {unassigned_count} unassigned devices/entities to areas.")
-        hygiene_pts = max(0, hygiene_pts)
+        if not areas_map and not entities_list and not devices_map:
+            hygiene_pts = 0
+            hygiene_gaps.append("Add areas and devices to begin registry hygiene tracking.")
+        else:
+            hygiene_pts = 20
+            if orphaned_entities:
+                hygiene_pts -= min(10, len(orphaned_entities) * 2)
+                hygiene_gaps.append(f"Clean up {len(orphaned_entities)} orphaned entities.")
+            inferred_total = len(inferred_device_assignments) + len(inferred_entity_assignments)
+            if inferred_total > 0:
+                hygiene_pts -= min(10, inferred_total)
+                hygiene_gaps.append(f"Commission or assign {inferred_total} room-matched device(s)/entities to areas.")
+            hygiene_pts = max(0, hygiene_pts)
 
-        # 3. Lighting & Climate Automation Coverage (20 pts)
-        auto_pts = min(20, (automations_count * 4) + (scripts_count * 2))
+        # 3. Lighting & Climate Automation Coverage (0 -> 20 pts, crediting native Otis Migrated Coordinators)
+        auto_pts = min(20, (automations_count * 4) + (scripts_count * 2) + (active_migrated_count * 4))
         auto_gaps: list[str] = []
         if auto_pts < 20:
             needed = max(1, (20 - auto_pts + 3) // 4)
-            auto_gaps.append(f"Create ~{needed} more automations or scripts (currently {automations_count} automations, {scripts_count} scripts).")
+            auto_gaps.append(
+                f"Create ~{needed} more automations or activate native Otis coordinators "
+                f"(currently {automations_count} automations, {scripts_count} scripts, {active_migrated_count} Otis coordinators)."
+            )
 
-        # 4. Security & Presence Intelligence (20 pts)
+        # 4. Security, Presence & Sentinel Intelligence (0 -> 20 pts)
         sec_pts = 0
         sec_gaps: list[str] = []
         if security_topology.get("alarm_panels") or security_topology.get("locks"):
-            sec_pts += 10
+            sec_pts += 8
         else:
             sec_gaps.append("Install an alarm panel (e.g. Alarmo) or smart locks.")
 
-        if security_topology.get("persons") or security_topology.get("bed_occupancy_sensors"):
-            sec_pts += 5
+        if security_topology.get("persons") or security_topology.get("bed_occupancy_sensors") or has_otis_presence:
+            sec_pts += 6
         else:
-            sec_gaps.append("Configure person presence or bed occupancy sensors.")
+            sec_gaps.append("Configure person presence or Otis fused room presence sensors.")
 
-        if automations_count >= 2:
-            sec_pts += 5
+        if sentinel_active or automations_count >= 2:
+            sec_pts += 6
         else:
-            sec_gaps.append("Create at least 2 security or arrival/departure automations.")
+            sec_gaps.append("Enable Otis Perimeter Sentinel or create security/arrival automations.")
 
-        # 5. Media & Ecosystem Optimization (20 pts)
-        media_pts = 10
+        # 5. Media & Ecosystem Optimization (0 -> 20 pts, crediting native Audio Follow-Me)
+        media_pts = 0
         media_gaps: list[str] = []
         media_keywords = ("matrix", "router", "media", "audio", "speaker", "sound", "streamer", "music", "cinema")
         has_media_coordinator = any(
@@ -8951,27 +9628,33 @@ class DiscoveryEngine:
             for e in entities_list
             if e.get("domain") in ("script", "automation")
         )
+        active_int_domains = {
+            (str(i.get("domain", "")).lower() if isinstance(i, dict) else str(i).lower())
+            for i in (active_integrations or [])
+        }
+        has_mass = "music_assistant" in active_int_domains or "mass" in active_int_domains
         if media_topology.get("matrix_amp_detected"):
-            if has_media_coordinator:
+            if has_media_coordinator or audio_follow_active:
                 media_pts = 20
             else:
                 media_pts = 12
-                media_gaps.append("Deploy an Otis Matrix Audio Router script to automate zone switching.")
+                media_gaps.append("Deploy an Otis Matrix Audio Router or enable Otis Audio Follow-Me.")
         elif media_topology.get("total_media_players", 0) > 0:
-            if has_media_coordinator or "music_assistant" in active_integrations or "mass" in active_integrations:
+            if has_media_coordinator or audio_follow_active or has_mass:
                 media_pts = 20
             else:
-                media_pts = 16
-                media_gaps.append("Configure multi-room audio grouping or deploy a media coordinator script.")
+                media_pts = 12
+                media_gaps.append("Deploy a Standalone Speaker Media Coordinator or enable Otis Audio Follow-Me.")
         else:
+            media_pts = 0
             media_gaps.append("Add media player entities (Sonos, Cast, Apple TV, Music Assistant) to your rooms.")
 
         tips = {
             "spatial": "20/20 (Perfect) • Spatial organization and floor plan are fully mapped." if spatial_pts >= 20 else f"{spatial_pts}/20 • To reach 20/20: {' '.join(spatial_gaps)}",
-            "hygiene": "20/20 (Perfect) • Entity registry is clean with zero unassigned or orphaned entities." if hygiene_pts >= 20 else f"{hygiene_pts}/20 • To reach 20/20: {' '.join(hygiene_gaps)}",
-            "automation": "20/20 (Perfect) • Deep automation coverage across lighting, climate, and daily routines." if auto_pts >= 20 else f"{auto_pts}/20 • To reach 20/20: {' '.join(auto_gaps)}",
-            "security": "20/20 (Perfect) • Complete security and presence intelligence active." if sec_pts >= 20 else f"{sec_pts}/20 • To reach 20/20: {' '.join(sec_gaps)}",
-            "media": "20/20 (Perfect) • Multi-room audio matrix and media players fully coordinated." if media_pts >= 20 else f"{media_pts}/20 • To reach 20/20: {' '.join(media_gaps)}",
+            "hygiene": "20/20 (Perfect) • Entity registry is clean with zero orphaned or commissionable unassigned entities." if hygiene_pts >= 20 else f"{hygiene_pts}/20 • To reach 20/20: {' '.join(hygiene_gaps)}",
+            "automation": "20/20 (Perfect) • Deep automation coverage across lighting, climate, and native Otis coordinators." if auto_pts >= 20 else f"{auto_pts}/20 • To reach 20/20: {' '.join(auto_gaps)}",
+            "security": "20/20 (Perfect) • Complete security, presence, and Sentinel intelligence active." if sec_pts >= 20 else f"{sec_pts}/20 • To reach 20/20: {' '.join(sec_gaps)}",
+            "media": "20/20 (Perfect) • Multi-room audio and media players fully coordinated." if media_pts >= 20 else f"{media_pts}/20 • To reach 20/20: {' '.join(media_gaps)}",
         }
 
         gaps = {
@@ -8982,7 +9665,7 @@ class DiscoveryEngine:
             "media": media_gaps,
         }
 
-        score = max(5, min(100, spatial_pts + hygiene_pts + auto_pts + sec_pts + media_pts))
+        score = max(0, min(100, spatial_pts + hygiene_pts + auto_pts + sec_pts + media_pts))
         if score >= 85:
             stage = "Fully Optimized Smart Home"
         elif score >= 60:
@@ -9480,7 +10163,7 @@ class DiscoveryEngine:
                                         "target_coordinator": "presence_fusion",
                                         "area": matched_area or "general",
                                     },
-                                    })
+                                })
 
                         # EV or Battery charging automation -> recommend Otis TOU Contextual Energy Arbitrage
                         alias_lower = str(alias).lower()
@@ -9514,6 +10197,49 @@ class DiscoveryEngine:
                                         "target_coordinator": "energy_arbitrage",
                                     },
                                 })
+
+                        # Legacy notify.* / persistent_notification.create calls -> surgical notification-only upgrade preview
+                        uses_legacy_notify = (
+                            "otis_ai.notify" not in auto_str
+                            and (
+                                "notify.mobile_app_" in auto_str
+                                or "notify.notify" in auto_str
+                                or "persistent_notification.create" in auto_str
+                            )
+                        )
+                        if uses_legacy_notify:
+                            sugg_id = f"migrate_notify_broker_{aid}"
+                            if not any(s["id"] == sugg_id for s in result["improvement_suggestions"]):
+                                from .automation_architect import dump_raw_yaml, upgrade_notify_calls_surgically
+
+                                n_matches = [rk for rk in _room_keywords if rk in alias_low or rk in auto_str]
+                                n_area = n_matches[0].replace(" ", "_") if n_matches else None
+                                upgraded_auto, changes = upgrade_notify_calls_surgically(auto, area=n_area)
+                                if changes:
+                                    upgraded_yaml = dump_raw_yaml(upgraded_auto)
+                                    area_note = f" with automatic deep-link to `/command-center/area_{n_area}`" if n_area else ""
+                                    result["improvement_suggestions"].append({
+                                        "id": sugg_id,
+                                        "title": f"Upgrade '{alias}' Notification Calls to Otis Broker",
+                                        "category": "migration",
+                                        "priority": "medium",
+                                        "icon": "mdi:bell-badge-outline",
+                                        "description": (
+                                            f"Surgical update preview: replaces only {len(changes)} plain notification call(s) "
+                                            f"in '{alias}' with `otis_ai.notify`{area_note}—without changing, adding, removing, "
+                                            "or disabling anything else in your automation."
+                                        ),
+                                        "action_type": "upgrade_notify_yaml",
+                                        "action_payload": {
+                                            "alias": alias,
+                                            "automation_id": aid,
+                                            "target_coordinator": "notification_broker",
+                                            "area": n_area or "general",
+                                            "changes_count": len(changes),
+                                            "changes": changes,
+                                            "yaml": upgraded_yaml,
+                                        },
+                                    })
             except Exception as err:
                 _LOGGER.debug("Could not inspect automations.yaml: %s", err)
 
@@ -9838,6 +10564,35 @@ class DiscoveryEngine:
         suggestions.extend(config_audit.get("improvement_suggestions", [])[:6])
         suggestions.extend(config_audit.get("system_suggestions", []))
 
+        # Surface Non-Destructive Restyling Cards for Existing User Dashboards
+        restyler = (self.hass.data.get(DOMAIN) or {}).get("dashboard_restyler") if hasattr(self.hass, "data") else None
+        if restyler is not None:
+            try:
+                for dash in restyler.list_convertible_dashboards()[:8]:
+                    src_path = dash["url_path"]
+                    tgt_path = dash["target_url_path"]
+                    dash_title = dash["title"]
+                    suggestions.append({
+                        "id": f"restyle_dashboard_{src_path.replace('-', '_')}",
+                        "title": f"Restyle '{dash_title}' Dashboard in Otis Style",
+                        "category": "dashboard",
+                        "priority": "medium",
+                        "icon": "mdi:view-dashboard-variant-outline",
+                        "description": (
+                            f"Creates a non-destructive Otis-styled copy at `/{tgt_path}` with compact SVG device cards, "
+                            "native badges, preserved custom cards, automatic healing for renamed entities, and alerts for "
+                            "any unavailable entities you should fix."
+                        ),
+                        "action_type": "restyle_dashboard",
+                        "action_payload": {
+                            "source_url_path": src_path,
+                            "target_url_path": tgt_path,
+                            "apply_in_place": False,
+                        },
+                    })
+            except Exception as d_err:
+                _LOGGER.debug("Error listing convertible dashboards: %s", d_err)
+
         # Surface Self-Healing Mesh Network Routing Optimizations
         if self.mesh_manager:
             try:
@@ -10024,6 +10779,126 @@ class DiscoveryEngine:
                     "entity_assignments": inferred_ents,
                 },
             })
+
+        # 1c. 1-Click Area Seeder when < 3 areas exist (closes Spatial Maturity dead-end)
+        if len(areas) < 3:
+            suggestions.append({
+                "id": "seed_default_areas_starter",
+                "title": f"1-Click Area Seeder: Create Starter Rooms ({len(areas)}/3)",
+                "category": "cleanup",
+                "priority": "high",
+                "icon": "mdi:floor-plan",
+                "description": (
+                    "Home Assistant needs at least 3 registered rooms to unlock full Spatial Maturity (+8 pts) "
+                    "and room-level intelligence. Click to seed starter areas (Living Room, Kitchen, Master Bedroom, Bathroom, Office)."
+                ),
+                "action_type": "seed_default_areas",
+                "action_payload": {
+                    "areas": ["Living Room", "Kitchen", "Master Bedroom", "Bathroom", "Office"],
+                },
+            })
+
+        # 1d. 1-Click Vector Floorplan Generator when areas exist but no floorplan SVG yet
+        has_fp_svg = bool((capability_map.get("floorplan") or {}).get("exists"))
+        if len(areas) >= 1 and not has_fp_svg:
+            suggestions.append({
+                "id": "generate_vector_floorplan_starter",
+                "title": "1-Click Vector Floor Plan Generator (+6 Spatial Pts)",
+                "category": "cleanup",
+                "priority": "high",
+                "icon": "mdi:floor-plan",
+                "description": (
+                    f"Generate an interactive 2D/3D vector floor plan immediately from your {len(areas)} registered "
+                    "Home Assistant areas — no video walkthrough required to get started."
+                ),
+                "action_type": "generate_vector_floorplan",
+                "action_payload": {},
+            })
+
+        # 1e. Inline Room-Pill Device Commissioning Picker for remaining unassigned devices
+        devices_dict = capability_map.get("devices") or {}
+        if len(areas) >= 1 and isinstance(devices_dict, dict):
+            unassigned_devs = [
+                {"device_id": did, "name": str(d.get("name") or did)}
+                for did, d in devices_dict.items()
+                if isinstance(d, dict) and not d.get("area_id") and did not in inferred_devs
+            ][:6]
+            if unassigned_devs:
+                avail_areas = [
+                    {"id": aid, "name": str(ainfo.get("name") or aid)}
+                    for aid, ainfo in list(areas.items())[:12]
+                ]
+                suggestions.append({
+                    "id": "inline_device_commissioning_picker",
+                    "title": f"Assign {len(unassigned_devs)} Unassigned Device(s) to Rooms",
+                    "category": "cleanup",
+                    "priority": "medium",
+                    "icon": "mdi:home-edit",
+                    "description": (
+                        "Tap a room pill next to any unassigned device below to commission it immediately "
+                        "and raise your Registry Hygiene maturity score."
+                    ),
+                    "action_type": "commission_device_picker",
+                    "action_payload": {
+                        "unassigned_devices": unassigned_devs,
+                        "available_areas": avail_areas,
+                    },
+                })
+
+        # 2b. Standalone Speaker Media Coordinator Card (when non-matrix speakers exist and media maturity < 20)
+        if (
+            not media_topology.get("matrix_amp_detected")
+            and media_topology.get("total_media_players", 0) > 0
+            and int((maturity.get("breakdown") or {}).get("media", 0)) < 20
+        ):
+            standalone_players = [
+                e["entity_id"]
+                for e in entities
+                if e.get("domain") == "media_player" and e.get("state") not in ("unavailable", "unknown")
+            ][:8]
+            if standalone_players:
+                from .automation_architect import AutomationArchitect
+
+                arch = AutomationArchitect(self.hass)
+                person_eids = [
+                    e["entity_id"] for e in entities if e.get("domain") == "person"
+                ]
+                triggers = (
+                    [{"id": "everyone_away", "trigger": "state", "entity_id": person_eids, "to": "not_home", "for": {"minutes": 5}}]
+                    if person_eids
+                    else [{"id": "night_quiet_pause", "trigger": "time", "at": "23:30:00"}]
+                )
+                media_auto = arch.build_multi_trigger_router(
+                    alias="Otis: Standalone Speaker Media Coordinator",
+                    description="Automatically pauses active standalone speakers when away or during late-night quiet hours.",
+                    triggers=triggers,
+                    branches=[
+                        {
+                            "trigger_id": triggers[0]["id"],
+                            "conditions": [],
+                            "sequence": [
+                                {
+                                    "action": "media_player.media_pause",
+                                    "target": {"entity_id": standalone_players},
+                                }
+                            ],
+                        }
+                    ],
+                    mode="single",
+                )
+                suggestions.append({
+                    "id": "standalone_speaker_media_coordinator",
+                    "title": "Deploy Standalone Speaker Media Coordinator (+8 Media Pts)",
+                    "category": "media",
+                    "priority": "medium",
+                    "icon": "mdi:speaker-multiple",
+                    "description": (
+                        f"Coordinate your {len(standalone_players)} standalone speaker(s) with an HA 2026 automation "
+                        "that automatically pauses playback when away or at quiet hours to reach 20/20 Media Maturity."
+                    ),
+                    "action_type": "create_automation",
+                    "action_payload": media_auto,
+                })
 
         # 2. Control4 / Multi-Zone Matrix Amp Audio Router & Auto-Power Coordinator Package
         if media_topology.get("matrix_amp_detected"):
@@ -11453,8 +12328,8 @@ class DiscoveryEngine:
                         continue
                     p_label = str(prof.get("label") or pid.replace("person.", "").replace("user_", "").replace("_", " ").title())
                     p_type = prof.get("entity_type") or (
-                        "pet" if any(k in p_label.lower() for k in ("dexter", "charles", "dog", "cat", "pet"))
-                        else ("guest" if "guest" in p_label.lower() else "resident")
+                        "pet" if (pid.startswith("pet_") or any(k in p_label.lower() for k in ("dog", "cat", "pet")))
+                        else ("guest" if (pid.startswith("guest_") or "guest" in p_label.lower()) else "resident")
                     )
                     merged_profile_map[pid] = {
                         "person_id": pid,
@@ -12166,6 +13041,22 @@ class DiscoveryEngine:
             except Exception as err:
                 _LOGGER.debug("Error generating mesh self-healing suggestions: %s", err)
 
+        # Surface Deterministic Best-Practice Home Blueprint baseline packs (Phase 12A)
+        try:
+            from .home_blueprint_auditor import (
+                audit_home_blueprint,
+                blueprint_audit_to_proactive_suggestions,
+            )
+
+            bp_audit = audit_home_blueprint(self.hass, capability_map)
+            existing_ids = {s.get("id") for s in suggestions if isinstance(s, dict)}
+            for bp_sugg in blueprint_audit_to_proactive_suggestions(bp_audit, limit=4):
+                if bp_sugg["id"] not in existing_ids:
+                    suggestions.append(bp_sugg)
+                    existing_ids.add(bp_sugg["id"])
+        except Exception as err:
+            _LOGGER.debug("Error generating deterministic blueprint suggestions: %s", err)
+
         # Surface Official Home Assistant News & Announcements
         try:
             ha_news = await self.async_fetch_ha_official_news()
@@ -12174,10 +13065,15 @@ class DiscoveryEngine:
             _LOGGER.debug("Error adding official HA news to suggestions: %s", err)
 
         # Filter out permanently hidden recommendations (X-dismissed or completed)
+        # Note: restyle_dashboard_* cards self-hide whenever <slug>-otis exists, so if the
+        # user deletes the converted copy, allow the card to re-appear instead of staying hidden.
         if getattr(self, "rules_manager", None) and hasattr(self.rules_manager, "get_hidden_recommendations"):
             hidden_ids = set(self.rules_manager.get_hidden_recommendations())
             if hidden_ids:
-                suggestions = [s for s in suggestions if s.get("id") not in hidden_ids]
+                suggestions = [
+                    s for s in suggestions
+                    if s.get("id") not in hidden_ids or str(s.get("id") or "").startswith("restyle_dashboard_")
+                ]
 
         # Sort suggestions by priority: Critical -> High -> Medium -> Low
         priority_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -12466,6 +13362,7 @@ class DiscoveryEngine:
 __all__ = [
     "DOMAIN",
     "OtisMediaStudioView",
+    "OtisUserThemeView",
     "OtisIssueReporterView",
     "create_github_issue",
     "check_device_token",

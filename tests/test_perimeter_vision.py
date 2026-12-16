@@ -518,15 +518,10 @@ class TestPerimeterVisionAnalysis(unittest.TestCase):
         dm = DashboardManager(self.hass)
         media_cards = dm._build_media_view_cards(None)
 
-        # Ensure an entities card with switch.otis_audio_follow is generated
-        follow_cards = [
-            c for c in media_cards
-            if c.get("type") == "entities" and any(
-                e.get("entity") == "switch.otis_audio_follow" for e in c.get("entities", [])
-            )
-        ]
-        self.assertEqual(len(follow_cards), 1)
-        self.assertEqual(follow_cards[0]["title"], "Autonomous Spatial Audio Follow-Me")
+        self.assertEqual(len(media_cards), 1)
+        self.assertEqual(media_cards[0]["type"], "custom:otis-companion-card")
+        self.assertEqual(media_cards[0]["mode"], "media_studio")
+        self.assertEqual(media_cards[0]["studio_data"]["audio_follow_switch"], "switch.otis_audio_follow")
 
     def test_voice_announcements_switch_and_suppression(self) -> None:
         """Verify voice alerts are completely silenced when switch.otis_voice_announcements or rules are disabled."""
@@ -615,14 +610,10 @@ class TestPerimeterVisionAnalysis(unittest.TestCase):
         dm = DashboardManager(self.hass)
         sec_cards = dm._build_security_view_cards(None)
 
-        voice_cards = [
-            c for c in sec_cards
-            if c.get("type") == "entities" and any(
-                e.get("entity") == "switch.otis_voice_announcements" for e in c.get("entities", [])
-            )
-        ]
-        self.assertEqual(len(voice_cards), 1)
-        self.assertEqual(voice_cards[0]["title"], "Proactive Security Voice Announcements")
+        self.assertEqual(len(sec_cards), 1)
+        self.assertEqual(sec_cards[0]["type"], "custom:otis-companion-card")
+        self.assertEqual(sec_cards[0]["mode"], "security")
+        self.assertEqual(sec_cards[0]["studio_data"]["voice_switch"], "switch.otis_voice_announcements")
 
     def test_audio_follow_person_attribution_mismatch_and_match(self) -> None:
         """Verify audio follow-me binds playback to initiator and prevents migration for other household members."""

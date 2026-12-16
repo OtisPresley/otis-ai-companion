@@ -1,11 +1,11 @@
-import { CARD_STYLES } from "./card-styles.js?v=0.4.5";
-import { floorplanMixin } from "./floorplan-3d.js?v=0.4.5";
-import { modalsMixin } from "./card-modals.js?v=0.4.5";
-import { tabsMixin } from "./card-tabs.js?v=0.4.5";
+import { CARD_STYLES } from "./card-styles.js?v=0.5.0";
+import { floorplanMixin } from "./floorplan-3d.js?v=0.5.0";
+import { modalsMixin } from "./card-modals.js?v=0.5.0";
+import { tabsMixin } from "./card-tabs.js?v=0.5.0";
 
 /**
  * Otis AI Companion - Lovelace Dashboard Card
- * Version: 0.4.5
+ * Version: 0.5.0
  * 
  * An interactive, proactive smart home co-pilot card featuring:
  * - Frosted glassmorphism with Sky Cyan & Lavender Purple neon accents
@@ -18,7 +18,7 @@ import { tabsMixin } from "./card-tabs.js?v=0.4.5";
  * - Phase 10 Autonomous Home Commissioning & Multi-Node Federation Hub
  */
 
-const CARD_VERSION = "0.4.5";
+const CARD_VERSION = "0.5.0";
 console.info(
   `%c OTIS AI COMPANION CARD %c v${CARD_VERSION} `,
   "background: #0ea5e9; color: #fff; font-weight: bold; border-radius: 4px 0 0 4px; padding: 2px 6px;",
@@ -52,12 +52,81 @@ const OTIS_SHARED_CACHE = {
   inFlightCapMap: null,
   inFlightCapMapLight: null,
   inFlightMediaStudio: null,
+  displayRules: null,
+  inFlightDisplayRules: null,
 };
+
+const OTIS_DISPLAY_RULES_KEY = "otis_ai_display_rules";
+
+function _readCachedDisplayRules() {
+  if (OTIS_SHARED_CACHE.displayRules && typeof OTIS_SHARED_CACHE.displayRules === "object") {
+    return OTIS_SHARED_CACHE.displayRules;
+  }
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(OTIS_DISPLAY_RULES_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        OTIS_SHARED_CACHE.displayRules = parsed;
+        return parsed;
+      }
+    }
+  } catch (_) { }
+  return null;
+}
+
+function _broadcastDisplayRules(rules) {
+  if (!rules || typeof rules !== "object") return;
+  const displaySubset = {
+    dashboard_layout: rules.dashboard_layout || "modern_sections",
+    navigation_style: rules.navigation_style || "sleek_buttons",
+    calendar_view: rules.calendar_view || "listDay",
+    primary_content_focus: rules.primary_content_focus || "balanced",
+    presence_room_cards: rules.presence_room_cards !== undefined ? Boolean(rules.presence_room_cards) : true,
+    theme: rules.theme || "",
+  };
+  OTIS_SHARED_CACHE.displayRules = { ...(OTIS_SHARED_CACHE.displayRules || {}), ...displaySubset };
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(OTIS_DISPLAY_RULES_KEY, JSON.stringify(OTIS_SHARED_CACHE.displayRules));
+    }
+  } catch (_) { }
+  try {
+    if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+      window.dispatchEvent(new CustomEvent("otis-ai-rules-updated", { detail: OTIS_SHARED_CACHE.displayRules }));
+    }
+  } catch (_) { }
+}
 
 class OtisCompanionCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
+    if (this.shadowRoot && typeof this.shadowRoot.addEventListener === "function") {
+      this.shadowRoot.addEventListener(
+        "error",
+        (ev) => {
+          const img = ev.target;
+          if (!img || img.tagName !== "IMG") return;
+          const mode = img.dataset?.imgFallback;
+          if (!mode) return;
+          if (mode === "sibling") {
+            img.style.display = "none";
+            if (img.nextElementSibling) img.nextElementSibling.style.display = "flex";
+          } else if (mode === "container") {
+            const fallbackSrc = img.dataset?.fallbackSrc;
+            if (fallbackSrc) {
+              delete img.dataset.fallbackSrc;
+              img.src = fallbackSrc;
+              return;
+            }
+            const container = img.closest(".camera-preview-container");
+            if (container) container.style.display = "none";
+          }
+        },
+        true
+      );
+    }
     this._config = {};
     this._hass = null;
     this._isLoading = true;
@@ -359,32 +428,74 @@ class OtisCompanionCard extends HTMLElement {
 
     // Load initial capability map and suggestions if not loaded
     if (!oldHass && hass) {
+      this._attachDisplayRulesListener();
+      const cachedRules = _readCachedDisplayRules();
+      if (cachedRules && !this._userRules) {
+        this._userRules = { ...cachedRules };
+      }
+      if (
+        this._config?.mode === "appliance" ||
+        this._config?.mode === "room_view" ||
+        this._config?.mode === "home_overview" ||
+        this._config?.mode === "energy" ||
+        this._config?.mode === "security" ||
+        this._config?.mode === "climate"
+      ) {
+        this._isLoading = false;
+        this._render();
+        this._loadDisplayRules();
+        this._subscribeRuleEvents();
+        return;
+      }
       this._fetchData();
+      this._subscribeRuleEvents();
       if (this._config?.mode !== "media_studio") {
         OTIS_ACTIVE_CHAT.instances.add(this);
         this._syncActiveChatState();
         this._subscribeReasoningEvents();
-        this._subscribeRuleEvents();
+      } else {
+        this._loadDisplayRules();
       }
     } else if (hass && this.shadowRoot) {
+      if (this._config?.mode === "appliance") {
+        const activeEl = this.shadowRoot.activeElement;
+        const isEditingInput = activeEl && ["INPUT", "SELECT", "TEXTAREA"].includes(activeEl.tagName);
+        if (!isEditingInput && oldHass?.states && hass?.states && this._hasRelevantApplianceStateChange(oldHass, hass)) {
+          this._scheduleStateRender();
+        }
+        return;
+      }
+      if (
+        this._config?.mode === "room_view" ||
+        this._config?.mode === "home_overview" ||
+        this._config?.mode === "energy" ||
+        this._config?.mode === "security" ||
+        this._config?.mode === "climate"
+      ) {
+        const activeEl = this.shadowRoot.activeElement;
+        const isEditingInput = activeEl && ["INPUT", "SELECT", "TEXTAREA"].includes(activeEl.tagName);
+        if (!isEditingInput && oldHass?.states && hass?.states && this._hasRelevantRoomStateChange(oldHass, hass)) {
+          this._scheduleStateRender();
+        }
+        return;
+      }
       if (this._rulesModalOpen || OTIS_ACTIVE_RULES_STATE.isOpen) {
         // Skip background re-renders while the user is actively working in the Rules dialog
         return;
       }
-      this._updateFloorplanPinStates();
+      const isFloorplanVisible =
+        this._config?.mode === "floorplan_control" ||
+        (!this._config?.mode && this._activeTab === "floorplan") ||
+        this._config?.mode === "floorplan";
+      if (isFloorplanVisible) {
+        this._updateFloorplanPinStates(oldHass);
+      }
       if (this._config?.mode === "media_studio" || this._activeTab === "media") {
         const activeEl = this.shadowRoot.activeElement;
         const isEditingInput = activeEl && ["INPUT", "SELECT", "TEXTAREA"].includes(activeEl.tagName);
         if (!isEditingInput && oldHass?.states && hass?.states) {
-          let mediaChanged = false;
-          for (const k of Object.keys(hass.states)) {
-            if (k.startsWith("media_player.") && oldHass.states[k] !== hass.states[k]) {
-              mediaChanged = true;
-              break;
-            }
-          }
-          if (mediaChanged) {
-            this._render();
+          if (this._hasRelevantMediaStateChange(oldHass, hass)) {
+            this._scheduleStateRender();
           }
         }
       } else if (this._config?.mode === "vision" || this._activeTab === "vision") {
@@ -397,11 +508,116 @@ class OtisCompanionCard extends HTMLElement {
             oldHass.states[fusedId] !== hass.states[fusedId] ||
             oldHass.states[sentinelId] !== hass.states[sentinelId]
           ) {
-            this._render();
+            this._scheduleStateRender();
           }
         }
       }
     }
+  }
+
+  _scheduleStateRender() {
+    if (this._stateRenderTimer) return;
+    this._stateRenderTimer = setTimeout(() => {
+      this._stateRenderTimer = null;
+      if (this._rulesModalOpen || OTIS_ACTIVE_RULES_STATE.isOpen) return;
+      const activeEl = this.shadowRoot?.activeElement;
+      if (activeEl && ["INPUT", "SELECT", "TEXTAREA"].includes(activeEl.tagName)) return;
+      this._render();
+    }, 120);
+  }
+
+  _hasRelevantRoomStateChange(oldHass, hass) {
+    const ids = new Set();
+    const collect = (node) => {
+      if (!node) return;
+      if (typeof node === "string") {
+        if (node.includes(".")) ids.add(node);
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (const item of node) collect(item);
+        return;
+      }
+      if (typeof node === "object") {
+        for (const val of Object.values(node)) collect(val);
+      }
+    };
+    collect(this._config?.room_data);
+    collect(this._config?.home_data);
+    collect(this._config?.studio_data);
+    collect(this._config?.badges);
+    for (const eid of ids) {
+      if (oldHass.states[eid] !== hass.states[eid]) return true;
+    }
+    return false;
+  }
+
+  _hasRelevantApplianceStateChange(oldHass, hass) {
+    const emap = this._config?.entities;
+    if (!emap || typeof emap !== "object") return false;
+    const ids = [];
+    for (const val of Object.values(emap)) {
+      if (typeof val === "string" && val) ids.push(val);
+      else if (Array.isArray(val)) {
+        for (const item of val) {
+          if (typeof item === "string" && item) ids.push(item);
+        }
+      }
+    }
+    for (const eid of ids) {
+      if (oldHass.states[eid] !== hass.states[eid]) return true;
+    }
+    return false;
+  }
+
+  _hasRelevantMediaStateChange(oldHass, hass) {
+    const studio = this._mediaStudioData;
+    const watchedIds = new Set();
+    if (studio) {
+      for (const z of studio.zones || []) {
+        if (z?.entity_id) watchedIds.add(z.entity_id);
+      }
+      for (const eid of Object.values(studio.effective_mappings || {})) {
+        if (eid) watchedIds.add(eid);
+      }
+      for (const tv of studio.tv_cinema_players || []) {
+        if (tv?.entity_id) watchedIds.add(tv.entity_id);
+      }
+    }
+    if (this._selectedMediaZoneId) watchedIds.add(this._selectedMediaZoneId);
+
+    const checkEntity = (eid) => {
+      const prev = oldHass.states[eid];
+      const next = hass.states[eid];
+      if (prev === next) return false;
+      if (!prev || !next) return true;
+      if (prev.state !== next.state) return true;
+      const pa = prev.attributes || {};
+      const na = next.attributes || {};
+      return (
+        pa.source !== na.source ||
+        pa.volume_level !== na.volume_level ||
+        pa.is_volume_muted !== na.is_volume_muted ||
+        pa.media_title !== na.media_title ||
+        pa.media_artist !== na.media_artist ||
+        pa.media_album_name !== na.media_album_name ||
+        pa.entity_picture !== na.entity_picture
+      );
+    };
+
+    if (watchedIds.size > 0) {
+      for (const eid of watchedIds) {
+        if (checkEntity(eid)) return true;
+      }
+      return false;
+    }
+
+    for (const k of Object.keys(hass.states)) {
+      if (k.startsWith("media_player.") && checkEntity(k)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   connectedCallback() {
@@ -500,7 +716,7 @@ class OtisCompanionCard extends HTMLElement {
     return ["on", "playing", "open", "unlocked", "active", "cleaning", "heating", "cooling", "home"].includes(state);
   }
 
-  _updateFloorplanPinStates() {
+  _updateFloorplanPinStates(oldHass = null) {
     if (!this.shadowRoot || !this._hass?.states) return;
     const pinsOverlay = this.shadowRoot.querySelector("#floorplan-pins-overlay");
     if (!pinsOverlay) return;
@@ -509,6 +725,7 @@ class OtisCompanionCard extends HTMLElement {
       const eid = pin.getAttribute("data-entity-id");
       if (!eid) return;
       const stateObj = this._hass.states[eid];
+      if (oldHass?.states && oldHass.states[eid] === stateObj) return;
       const name = stateObj?.attributes?.friendly_name || eid;
       const state = stateObj?.state || "unknown";
       const isActive = this._isPinEntityActive(stateObj);
@@ -561,12 +778,77 @@ class OtisCompanionCard extends HTMLElement {
       clearInterval(this._regenPollTimer);
       this._regenPollTimer = null;
     }
+    if (this._stateRenderTimer) {
+      clearTimeout(this._stateRenderTimer);
+      this._stateRenderTimer = null;
+    }
     if (this._viewportResizeObserver) {
       try {
         this._viewportResizeObserver.disconnect();
       } catch (_) { }
       this._viewportResizeObserver = null;
     }
+    if (this._onWindowRulesUpdated && typeof window !== "undefined") {
+      try {
+        window.removeEventListener("otis-ai-rules-updated", this._onWindowRulesUpdated);
+      } catch (_) { }
+      this._onWindowRulesUpdated = null;
+    }
+  }
+
+  _attachDisplayRulesListener() {
+    if (this._onWindowRulesUpdated || typeof window === "undefined") return;
+    this._onWindowRulesUpdated = (ev) => {
+      const incoming = ev?.detail;
+      if (!incoming || typeof incoming !== "object") return;
+      this._userRules = { ...(this._userRules || {}), ...incoming };
+      if (!this._rulesModalOpen) {
+        this._render();
+      }
+    };
+    window.addEventListener("otis-ai-rules-updated", this._onWindowRulesUpdated);
+  }
+
+  async _loadDisplayRules() {
+    if (!this._hass || typeof this._hass.callWS !== "function") return;
+    try {
+      if (!OTIS_SHARED_CACHE.inFlightDisplayRules) {
+        OTIS_SHARED_CACHE.inFlightDisplayRules = this._hass
+          .callWS({
+            type: "call_service",
+            domain: "otis_ai",
+            service: "get_user_rules",
+            return_response: true,
+          })
+          .then((res) => res?.response?.rules || res?.rules || null)
+          .catch(() => null)
+          .finally(() => {
+            OTIS_SHARED_CACHE.inFlightDisplayRules = null;
+          });
+      }
+      const fetched = await OTIS_SHARED_CACHE.inFlightDisplayRules;
+      if (fetched && typeof fetched === "object") {
+        const prev = JSON.stringify({
+          l: this._userRules?.dashboard_layout,
+          n: this._userRules?.navigation_style,
+          c: this._userRules?.calendar_view,
+          f: this._userRules?.primary_content_focus,
+          p: this._userRules?.presence_room_cards,
+        });
+        this._userRules = { ...(this._userRules || {}), ...fetched };
+        _broadcastDisplayRules(this._userRules);
+        const next = JSON.stringify({
+          l: this._userRules?.dashboard_layout,
+          n: this._userRules?.navigation_style,
+          c: this._userRules?.calendar_view,
+          f: this._userRules?.primary_content_focus,
+          p: this._userRules?.presence_room_cards,
+        });
+        if (prev !== next) {
+          this._render();
+        }
+      }
+    } catch (_) { }
   }
 
   async _subscribeRuleEvents() {
@@ -578,6 +860,7 @@ class OtisCompanionCard extends HTMLElement {
           if (ev?.data?.rules) {
             this._userRules = ev.data.rules;
             this._rulesDraft = { ...this._userRules };
+            _broadcastDisplayRules(this._userRules);
             this._render();
           }
         }, "otis_ai_rules_updated");
@@ -847,16 +1130,27 @@ class OtisCompanionCard extends HTMLElement {
           }
         }
       }
-      if (
-        assignedTheme &&
-        assignedTheme !== this._lastAppliedAssignedTheme &&
-        this._hass?.themes?.theme !== assignedTheme
-      ) {
-        this._lastAppliedAssignedTheme = assignedTheme;
-        this._applyThemeDirect(assignedTheme, uid, false);
+      if (assignedTheme && assignedTheme !== this._lastAppliedAssignedTheme) {
+        const syncKey = `otis_synced_user_theme_${uid}`;
+        let prevSynced = null;
+        try {
+          prevSynced = localStorage.getItem(syncKey);
+        } catch (_) { }
+        // Only auto-apply an admin-assigned theme when it is a NEW assignment this browser
+        // hasn't synced yet — never revert a user's manual theme choice after an HA restart.
+        if (assignedTheme !== prevSynced && this._hass?.themes?.theme !== assignedTheme) {
+          this._lastAppliedAssignedTheme = assignedTheme;
+          try {
+            localStorage.setItem(syncKey, assignedTheme);
+          } catch (_) { }
+          this._applyThemeDirect(assignedTheme, uid, false);
+        } else {
+          this._lastAppliedAssignedTheme = assignedTheme;
+        }
       }
     }
     this._userRules = capMap.user_rules || {};
+    _broadcastDisplayRules(this._userRules);
     if (this._userRules.wizard_state && typeof this._userRules.wizard_state === "object") {
       this._wizardState = { ...this._wizardState, ...this._userRules.wizard_state };
     }
@@ -894,7 +1188,15 @@ class OtisCompanionCard extends HTMLElement {
     }
     if (Array.isArray(this._userRules.hidden_recommendation_ids)) {
       for (const id of this._userRules.hidden_recommendation_ids) {
-        this._hiddenIds.add(id);
+        if (!String(id || "").startsWith("restyle_dashboard_")) {
+          this._hiddenIds.add(id);
+        }
+      }
+      // Always purge stale restyle_dashboard_* IDs so deleting a converted copy re-shows its card
+      for (const existing of Array.from(this._hiddenIds)) {
+        if (String(existing || "").startsWith("restyle_dashboard_")) {
+          this._hiddenIds.delete(existing);
+        }
       }
       this._saveHiddenIds();
     }
@@ -931,15 +1233,16 @@ class OtisCompanionCard extends HTMLElement {
     }
   }
 
-  async _fetchData() {
-    if (!this._hass) return;
+  async _fetchData(forceRefresh = false) {
+    if (!this._hass) return false;
     const isSubview = this._isSubviewMode();
     const includeSuggestions = !isSubview || this._config.show_suggestions === true;
     const needsMediaStudio = !isSubview || this._config.mode === "media_studio";
     const isInitialLoad = !this._capabilityMap;
+    let fetchOk = true;
 
     // Instant paint from shared module cache or sessionStorage before background refresh
-    if (isInitialLoad) {
+    if (isInitialLoad && !forceRefresh) {
       const cachedCap = OTIS_SHARED_CACHE.capabilityMap || this._readSessionCache("otis_cache_cap_map");
       if (cachedCap && typeof cachedCap === "object") {
         OTIS_SHARED_CACHE.capabilityMap = cachedCap;
@@ -962,13 +1265,22 @@ class OtisCompanionCard extends HTMLElement {
 
     try {
       const flightKey = includeSuggestions ? "inFlightCapMap" : "inFlightCapMapLight";
-      if (!OTIS_SHARED_CACHE[flightKey]) {
-        const svcData = includeSuggestions ? {} : { include_suggestions: false };
-        OTIS_SHARED_CACHE[flightKey] = this._hass
+      if (forceRefresh || !OTIS_SHARED_CACHE[flightKey]) {
+        const svcData = {};
+        if (!includeSuggestions) {
+          svcData.include_suggestions = false;
+        }
+        if (forceRefresh) {
+          svcData.force_refresh = true;
+        }
+        const req = this._hass
           .callService("otis_ai", "get_capability_map", svcData, undefined, true, true)
           .finally(() => {
-            OTIS_SHARED_CACHE[flightKey] = null;
+            if (OTIS_SHARED_CACHE[flightKey] === req) {
+              OTIS_SHARED_CACHE[flightKey] = null;
+            }
           });
+        OTIS_SHARED_CACHE[flightKey] = req;
       }
       const res = await OTIS_SHARED_CACHE[flightKey];
       const capMap = res?.response || res || {};
@@ -993,9 +1305,10 @@ class OtisCompanionCard extends HTMLElement {
       }
 
       if (needsMediaStudio) {
-        await this._fetchMediaStudioState();
+        await this._fetchMediaStudioState(forceRefresh);
       }
     } catch (err) {
+      fetchOk = false;
       console.warn("Otis Companion Card: Could not fetch capability map directly, attempting get_suggestions:", err);
       if (includeSuggestions) {
         try {
@@ -1006,7 +1319,7 @@ class OtisCompanionCard extends HTMLElement {
         }
       }
       if (needsMediaStudio) {
-        await this._fetchMediaStudioState();
+        await this._fetchMediaStudioState(forceRefresh);
       }
     } finally {
       this._isLoading = false;
@@ -1015,24 +1328,29 @@ class OtisCompanionCard extends HTMLElement {
         this._render();
       }
     }
+    return fetchOk;
   }
 
-  async _fetchMediaStudioState() {
+  async _fetchMediaStudioState(forceRefresh = false) {
     if (!this._hass) return;
     try {
-      if (!OTIS_SHARED_CACHE.inFlightMediaStudio) {
-        OTIS_SHARED_CACHE.inFlightMediaStudio = (async () => {
+      if (forceRefresh || !OTIS_SHARED_CACHE.inFlightMediaStudio) {
+        const req = (async () => {
+          const fetchOpts = forceRefresh ? { cache: "no-store" } : undefined;
           const resp =
             typeof this._hass.fetchWithAuth === "function"
-              ? await this._hass.fetchWithAuth("/api/otis_ai/media_studio")
-              : await fetch("/api/otis_ai/media_studio");
+              ? await this._hass.fetchWithAuth("/api/otis_ai/media_studio", fetchOpts)
+              : await fetch("/api/otis_ai/media_studio", fetchOpts);
           if (resp && resp.ok) {
             return await resp.json();
           }
           return null;
         })().finally(() => {
-          OTIS_SHARED_CACHE.inFlightMediaStudio = null;
+          if (OTIS_SHARED_CACHE.inFlightMediaStudio === req) {
+            OTIS_SHARED_CACHE.inFlightMediaStudio = null;
+          }
         });
+        OTIS_SHARED_CACHE.inFlightMediaStudio = req;
       }
       const data = await OTIS_SHARED_CACHE.inFlightMediaStudio;
       if (data && data.success) {
@@ -1060,8 +1378,8 @@ class OtisCompanionCard extends HTMLElement {
       }
     );
     clean = clean.replace(/<g\b[^>]*class="[^"]*entity-badge[^"]*"[^>]*>[\s\S]*?<\/g>\s*/gi, "");
-    clean = clean.replace(/(<svg\b[^>]*)\bwidth="[0-9.]+"\s*/i, "$1 ");
-    clean = clean.replace(/(<svg\b[^>]*)\bheight="[0-9.]+"\s*/i, "$1 ");
+    clean = clean.replace(/(<svg\b[^>]*)\swidth="[0-9.]+"\s*/i, "$1 ");
+    clean = clean.replace(/(<svg\b[^>]*)\sheight="[0-9.]+"\s*/i, "$1 ");
     return clean;
   }
 
@@ -1412,6 +1730,33 @@ class OtisCompanionCard extends HTMLElement {
     }
   }
 
+  async _copyTextSafe(text) {
+    const str = String(text || "");
+    if (!str) return false;
+    try {
+      if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(str);
+        return true;
+      }
+    } catch (_) { }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = str;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
   async _applySuggestion(suggestion) {
     if (!this._hass || !suggestion) return;
     const sId = suggestion.id;
@@ -1496,40 +1841,30 @@ class OtisCompanionCard extends HTMLElement {
             }
           }
         }, 100);
-      } else if (data.action === "create_ha_automation" && data.automation_config) {
-        const autoId = String(data.id || Date.now());
-        let apiCreated = false;
-        try {
-          await this._hass.callApi(
-            "POST",
-            `config/automation/config/${encodeURIComponent(autoId)}`,
-            data.automation_config
-          );
-          apiCreated = true;
-        } catch (apiErr) {
-          console.warn("HA config/automation/config API failed, falling back to YAML clipboard:", apiErr);
-        }
-        if (apiCreated) {
-          this._showToast(data.message || `Created automation "${data.automation_config.alias || autoId}" in Home Assistant!`);
-        } else {
-          if (data.yaml && navigator.clipboard) {
-            try {
-              await navigator.clipboard.writeText(data.yaml);
-            } catch (_) { }
-          }
-          this._showToast("HA Automation API unavailable; copied automation YAML to clipboard.", true);
-        }
-        await this._hideSuggestion(sId, { silent: true });
-        await this._fetchData();
-      } else if (data.action === "show_yaml" || data.yaml) {
-        if (data.yaml && navigator.clipboard) {
-          try {
-            await navigator.clipboard.writeText(data.yaml);
-          } catch (_) { }
-        }
-        this._showToast(data.message || "YAML copied to clipboard!");
-        await this._hideSuggestion(sId, { silent: true });
-        await this._fetchData();
+      } else if (
+        data.action === "present_ha_automation_yaml" ||
+        data.action === "present_ha_script_yaml" ||
+        data.action === "create_ha_automation" ||
+        data.action === "show_yaml" ||
+        data.yaml
+      ) {
+        const isScript = data.action === "present_ha_script_yaml";
+        const alias = data.alias || data.automation_config?.alias || suggestion.title || "Otis Automation";
+        this._yamlInstallModal = {
+          suggestionId: sId,
+          title: suggestion.title || alias,
+          alias,
+          yaml: data.yaml || "",
+          isScript,
+          editExistingId: data.edit_existing_id || null,
+          surgicalOnly: Boolean(data.surgical_only),
+          changesCount: Number(data.changes_count || 0),
+          copied: false,
+          verified: false,
+          verifyAttempted: false,
+          verifyMessage: "",
+        };
+        this._render();
       } else if (data.success !== false) {
         this._showToast(data.message || `Applied "${suggestion.title}" successfully!`);
         await this._hideSuggestion(sId, { silent: true });
@@ -2804,7 +3139,7 @@ class OtisCompanionCard extends HTMLElement {
         ${bestDetPic ? `
           <div class="camera-preview-container" data-cam-id="${this._escapeHtml(bestDetEid || camEid || "")}" data-snapshot-pic="${this._escapeHtml(bestDetPic)}" data-snapshot-title="${this._escapeHtml(`${areaName} • ${detLabel} Snapshot${detTimeStr}`)}" data-snapshot-bbox="${this._escapeHtml(bbox ? JSON.stringify(bbox) : "")}" title="Click to enlarge detection snapshot" style="position: relative; border-radius: 10px; overflow: hidden; border: 1px solid rgba(56, 189, 248, 0.38); background: #090d16; cursor: pointer; display: flex; align-items: center; justify-content: center; max-height: 195px;">
             <div style="position: relative; display: inline-block; max-width: 100%; max-height: 195px;">
-              <img src="${this._escapeHtml(bestDetPic)}" data-fallback-src="${camPic && camPic !== bestDetPic ? this._escapeHtml(camPic) : ""}" alt="${this._escapeHtml(areaName)} Detection Snapshot" loading="lazy" style="max-width: 100%; max-height: 195px; width: auto; height: auto; display: block;" onerror="this.onerror=null; if (this.dataset.fallbackSrc) { this.src = this.dataset.fallbackSrc; } else if (this.closest('.camera-preview-container')) { this.closest('.camera-preview-container').style.display='none'; }" />
+              <img src="${this._escapeHtml(bestDetPic)}" data-fallback-src="${camPic && camPic !== bestDetPic ? this._escapeHtml(camPic) : ""}" data-img-fallback="container" alt="${this._escapeHtml(areaName)} Detection Snapshot" loading="lazy" style="max-width: 100%; max-height: 195px; width: auto; height: auto; display: block;" />
               ${bboxOverlayHtml}
             </div>
             <span style="position: absolute; top: 6px; left: 6px; background: rgba(15, 23, 42, 0.86); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.45); border-radius: 6px; padding: 2px 7px; font-size: 0.67rem; font-weight: 700; backdrop-filter: blur(6px);">
@@ -2817,7 +3152,7 @@ class OtisCompanionCard extends HTMLElement {
         ` : ""}
         ${camPic && (!bestDetPic || showDual) ? `
           <div class="camera-preview-container" data-cam-id="${this._escapeHtml(camEid || bestDetEid || "")}" title="Click to open live camera feed" style="position: relative; border-radius: 10px; overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.28); background: #090d16; cursor: pointer; aspect-ratio: 16 / 9; max-height: 175px;">
-            <img src="${this._escapeHtml(camPic)}" alt="${this._escapeHtml(camName)} Live View" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" onerror="this.closest('.camera-preview-container').style.display='none';" />
+            <img src="${this._escapeHtml(camPic)}" data-img-fallback="container" alt="${this._escapeHtml(camName)} Live View" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
             <span style="position: absolute; top: 6px; left: 6px; background: rgba(15, 23, 42, 0.86); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.45); border-radius: 6px; padding: 2px 7px; font-size: 0.67rem; font-weight: 700; backdrop-filter: blur(6px);">
               📹 ${this._escapeHtml(camName)} (Live)
             </span>
@@ -2858,10 +3193,18 @@ class OtisCompanionCard extends HTMLElement {
         return "📰 Read Full Article ↗";
       case "create_automation":
         return "⚡ Create Habit Automation";
+      case "upgrade_notify_yaml":
+        return "🔔 Preview Notify Upgrade YAML";
+      case "restyle_dashboard":
+        return "✨ Create Styled Copy";
       case "create_package":
         return "📦 Deploy Coordinator Package";
       case "auto_assign_areas":
         return "📍 Auto-Assign Areas";
+      case "seed_default_areas":
+        return "🏠 Seed Starter Rooms";
+      case "generate_vector_floorplan":
+        return "📐 Generate Floor Plan";
       case "auto_commission_entities":
         return "🏠 Auto-Commission Rooms";
       case "confirm_person_identity":
@@ -2926,10 +3269,11 @@ class OtisCompanionCard extends HTMLElement {
     const filteredSuggestions = activeSuggestions.filter((s) =>
       this._matchesCategoryFilter(s, this._selectedCategory)
     );
-    const maxSuggestionsLimit = this._config.max_suggestions || 5;
-    const visibleSuggestions = showIgnored
-      ? filteredSuggestions
-      : filteredSuggestions.slice(0, maxSuggestionsLimit);
+    const maxSuggestionsLimit = Number(this._config.max_suggestions) || 0;
+    const visibleSuggestions =
+      showIgnored || maxSuggestionsLimit <= 0
+        ? filteredSuggestions
+        : filteredSuggestions.slice(0, maxSuggestionsLimit);
 
     const stats = {
       areas: Object.keys(this._capabilityMap?.areas || {}).length,
@@ -2967,16 +3311,22 @@ class OtisCompanionCard extends HTMLElement {
     const themeClass = `theme-${preset.replace(/_/g, "-")}`;
     const isControlMode = this._config.mode === "floorplan_control";
     const isStudioMode = this._config.mode === "floorplan_studio" || isControlMode;
+    const isApplianceMode = this._config.mode === "appliance";
     const isMediaStudioMode = this._config.mode === "media_studio";
     const isSecurityMode = this._config.mode === "security";
     const isClimateMode = this._config.mode === "climate";
     const isEnergyMode = this._config.mode === "energy";
     const isRoomMode = this._config.mode === "room_view";
-    const isStudioHeaderMode = isSecurityMode || isClimateMode || isEnergyMode || isRoomMode;
+    const isHomeOverviewMode = this._config.mode === "home_overview";
+    const isStudioHeaderMode = isSecurityMode || isClimateMode || isEnergyMode;
     const isAdmin = Boolean(this._hass?.user?.is_admin || this._hass?.user?.is_owner);
-    const rawLayout = String(this._userRules?.dashboard_layout || "modern_sections").toLowerCase();
+    const rawLayout = String(
+      this._userRules?.dashboard_layout || this._config?.layout_style || "modern_sections"
+    ).toLowerCase();
     const layoutClass = rawLayout === "classic_grid" ? "classic" : rawLayout;
-    const navClass = String(this._userRules?.navigation_style || "sleek_buttons").toLowerCase();
+    const navClass = String(
+      this._userRules?.navigation_style || this._config?.nav_style || "sleek_buttons"
+    ).toLowerCase();
 
     const prevChatEl = this.shadowRoot ? this.shadowRoot.querySelector("#chat-history") : null;
     const wasChatScrolledUp = Boolean(
@@ -2990,8 +3340,16 @@ class OtisCompanionCard extends HTMLElement {
       ${CARD_STYLES}
       </style>
 
-      <ha-card class="card-container ${themeClass} layout-${this._escapeHtml(layoutClass)} nav-${this._escapeHtml(navClass)} ${isStudioMode ? "mode-floorplan-studio" : ""} ${isMediaStudioMode ? "mode-media-studio" : ""} ${this._config?.compact ? "mode-compact" : ""}">
-        ${isMediaStudioMode
+      <ha-card class="card-container ${themeClass} layout-${this._escapeHtml(layoutClass)} nav-${this._escapeHtml(navClass)} ${isStudioMode ? "mode-floorplan-studio" : ""} ${isMediaStudioMode ? "mode-media-studio" : ""} ${isApplianceMode ? "mode-appliance" : ""} ${isRoomMode || isHomeOverviewMode || isStudioHeaderMode ? "mode-room-view" : ""} ${this._config?.compact ? "mode-compact" : ""}">
+        ${isApplianceMode
+        ? this._renderApplianceCard()
+        : isRoomMode
+        ? this._renderRoomView()
+        : isHomeOverviewMode
+        ? this._renderHomeOverview()
+        : isStudioHeaderMode
+        ? this._renderStudioCanvas(this._config.mode)
+        : isMediaStudioMode
         ? `
           ${this._config?.show_header === false
             ? ""
@@ -3017,6 +3375,23 @@ class OtisCompanionCard extends HTMLElement {
               </button>
             </div>
           </div>`}
+          ${this._config?.show_studio_nav
+            ? `<div class="room-studio-nav-bar" style="padding: 12px 16px 14px; margin-bottom: 10px; border-bottom: 1px solid var(--otis-border, rgba(148, 163, 184, 0.16));">
+                ${[
+                  ["home", "🏠 Overview"],
+                  ["floorplan", "🗺️ Floor Plan"],
+                  ["energy", "⚡ Energy"],
+                  ["media", "🎵 Media"],
+                  ["security", "🛡️ Security"],
+                  ["climate", "🌡️ Climate"],
+                ]
+                  .map(
+                    ([slug, label]) =>
+                      `<button type="button" class="room-nav-pill ${slug === "media" ? "active" : ""}" data-nav-path="/${this._escapeHtml(this._config?.dashboard_url_path || "command-center")}/${this._escapeHtml(slug)}">${label}</button>`
+                  )
+                  .join("")}
+              </div>`
+            : ""}
           ${this._renderMediaStudioTab()}
         `
         : isStudioHeaderMode
@@ -3052,7 +3427,7 @@ class OtisCompanionCard extends HTMLElement {
         `
           : isStudioMode
             ? `
-          ${!isControlMode
+          ${this._config?.show_header !== false
               ? `
           <!-- Studio Header (Full Width Blueprint Workspace) -->
           <div class="studio-header">
@@ -3061,15 +3436,15 @@ class OtisCompanionCard extends HTMLElement {
                 ← Back
               </button>
               <div class="title-group">
-                <span class="main-title">🗺️ Architectural Floor Plan Studio</span>
+                <span class="main-title">${this._escapeHtml(this._config?.title || "🗺️ Architectural Floor Plan Studio")}</span>
                 <span class="sub-title">
                   <span class="status-dot"></span>
-                  ${this._editorActive ? "Canvas Editor Mode Active • Drag pins & resize rooms" : "Interactive Blueprint Viewer"}
+                  ${this._editorActive ? "Canvas Editor Mode Active • Drag pins & resize rooms" : "Interactive 2D / 3D Blueprint Control"}
                 </span>
               </div>
             </div>
             <div style="display: flex; align-items: center; gap: 8px;">
-              ${isAdmin
+              ${isAdmin && !isControlMode
                 ? `
                 <button type="button" class="btn-toolbar ${this._editorActive ? 'active' : ''}" id="btn-toggle-editor" style="${this._editorActive ? 'background: var(--otis-primary); color: var(--otis-btn-text, #ffffff); border-color: var(--otis-primary);' : ''}">
                   ${this._editorActive ? "🛠️ Exit Editor" : "✏️ Edit Blueprint"}
@@ -3081,6 +3456,21 @@ class OtisCompanionCard extends HTMLElement {
                 🎨 Themes
               </button>
             </div>
+          </div>
+          <div class="room-studio-nav-bar" style="padding: 12px 16px 14px; margin-bottom: 8px; border-bottom: 1px solid var(--otis-border, rgba(148, 163, 184, 0.16));">
+            ${[
+              ["home", "🏠 Overview"],
+              ["floorplan", "🗺️ Floor Plan"],
+              ["energy", "⚡ Energy"],
+              ["media", "🎵 Media"],
+              ["security", "🛡️ Security"],
+              ["climate", "🌡️ Climate"],
+            ]
+              .map(
+                ([slug, label]) =>
+                  `<button type="button" class="room-nav-pill ${slug === "floorplan" ? "active" : ""}" data-nav-path="/${this._escapeHtml(this._config?.dashboard_url_path || "command-center")}/${this._escapeHtml(slug)}">${label}</button>`
+              )
+              .join("")}
           </div>
           `
               : ""
@@ -3127,8 +3517,8 @@ class OtisCompanionCard extends HTMLElement {
               <button type="button" class="icon-btn" id="btn-open-themes" title="Dynamic AI Theme Studio">
                 🎨 Themes
               </button>
-              <button type="button" class="icon-btn" id="refresh-btn" title="Refresh intelligence">
-                ↻ Refresh
+              <button type="button" class="icon-btn" id="refresh-btn" title="Refresh intelligence" ${this._isRefreshing ? "disabled" : ""}>
+                ${this._isRefreshing ? "↻ Refreshing…" : "↻ Refresh"}
               </button>
             </div>
           </div>
@@ -3273,6 +3663,7 @@ class OtisCompanionCard extends HTMLElement {
       ${this._guideModalOpen ? this._renderGuideModal() : ""}
       ${this._failoverModalOpen ? this._renderFailoverModal() : ""}
       ${this._rulesModalOpen ? this._renderRulesModal() : ""}
+      ${this._yamlInstallModal ? this._renderYamlInstallModal() : ""}
       ${this._githubModalOpen ? this._renderGitHubIssueModal() : ""}
       ${this._reviewSuggestion ? this._renderReviewSuggestionModal() : ""}
       ${this._snapshotLightbox ? this._renderSnapshotLightboxModal() : ""}
@@ -3352,7 +3743,7 @@ class OtisCompanionCard extends HTMLElement {
         <div class="glance-chip weather-chip" id="glance-weather" data-entity-id="${this._escapeHtml(weatherEid)}" title="Weather: ${this._escapeHtml(cleanCond)} • Tap for detailed forecast">
           <span class="glance-icon">${icon}</span>
           <div class="glance-text">
-            <span class="glance-primary">${this._escapeHtml(temp)}°${this._escapeHtml(unit)} • ${this._escapeHtml(cleanCond)}</span>
+            <span class="glance-primary">${this._escapeHtml(temp)}${this._escapeHtml(String(unit || "°F").startsWith("°") ? unit : `°${unit}`)} • ${this._escapeHtml(cleanCond)}</span>
             <span class="glance-secondary">${this._escapeHtml(subtitle)}</span>
           </div>
         </div>
@@ -3461,7 +3852,26 @@ class OtisCompanionCard extends HTMLElement {
 
     // Header Action buttons
     root.querySelectorAll("#refresh-btn").forEach((btn) => {
-      btn.onclick = () => this._fetchData();
+      btn.onclick = async () => {
+        if (this._isRefreshing) return;
+        this._isRefreshing = true;
+        btn.disabled = true;
+        btn.textContent = "↻ Refreshing…";
+        try {
+          const ok = await this._fetchData(true);
+          this._isRefreshing = false;
+          this._render();
+          if (ok !== false) {
+            this._showToast("✨ Intelligence refreshed!");
+          } else {
+            this._showToast("Refresh completed with warnings (check logs).", true);
+          }
+        } catch (err) {
+          this._isRefreshing = false;
+          this._render();
+          this._showToast("Refresh failed: " + (err?.message || err), true);
+        }
+      };
     });
     root.querySelectorAll(".btn-repeat-alert-voice").forEach((btn) => {
       btn.onclick = async () => {
@@ -4189,6 +4599,7 @@ class OtisCompanionCard extends HTMLElement {
             const res = await this._hass.callService("otis_ai", "set_user_rules", { rules: draft });
             const saved = res?.rules || draft;
             this._userRules = saved;
+            _broadcastDisplayRules(saved);
             this._rulesDraft = { ...saved };
             this._rulesModalOpen = false;
             OTIS_ACTIVE_RULES_STATE.isOpen = false;
@@ -4390,6 +4801,24 @@ class OtisCompanionCard extends HTMLElement {
         };
       }
 
+      const restoreHiddenBtn = root.querySelector("#btn-restore-hidden-cards");
+      if (restoreHiddenBtn) {
+        restoreHiddenBtn.onclick = async () => {
+          try {
+            if (this._hass) {
+              await this._hass.callService("otis_ai", "reset_dismissed_recommendations", { hidden_only: true });
+            }
+            if (this._hiddenIds) this._hiddenIds.clear();
+            if (this._userRules) this._userRules.hidden_recommendation_ids = [];
+            this._rulesDraft = { ...(this._rulesDraft || {}), hidden_recommendation_ids: [] };
+            this._showToast("↺ Restored all hidden recommendation cards!");
+            await this._fetchData();
+          } catch (err) {
+            this._showToast(`Failed to restore hidden cards: ${err.message || err}`, true);
+          }
+        };
+      }
+
       const rulesRegenBtn = root.querySelector("#rules-btn-regenerate-dashboards");
       if (rulesRegenBtn) {
         rulesRegenBtn.onclick = async () => {
@@ -4519,6 +4948,7 @@ class OtisCompanionCard extends HTMLElement {
             const res = await this._hass.callService("otis_ai", "set_user_rules", { rules: payload });
             const saved = res?.rules || payload;
             this._userRules = saved;
+            _broadcastDisplayRules(saved);
             this._rulesDraft = { ...saved };
             this._rulesModalOpen = false;
             OTIS_ACTIVE_RULES_STATE.isOpen = false;
@@ -4646,23 +5076,100 @@ class OtisCompanionCard extends HTMLElement {
     // Maturity Pills Click Navigation to Proactive Feed
     root.querySelectorAll(".maturity-pill").forEach((pill) => {
       pill.onclick = () => {
-        const cat = pill.getAttribute("data-cat");
-        this._activeTab = "proactive";
-        if (cat === "hygiene" || cat === "spatial") {
-          this._feedFilter = "cleanup";
-        } else if (cat === "automation") {
-          this._feedFilter = "lighting";
-        } else if (cat === "security") {
-          this._feedFilter = "security";
-        } else if (cat === "media") {
-          this._feedFilter = "media";
-        } else {
-          this._feedFilter = "all";
+        const cat = pill.getAttribute("data-cat") || "all";
+        const score = Number(pill.getAttribute("data-score") || 0);
+        if (score >= 20) {
+          this._showToast(`✓ ${cat.charAt(0).toUpperCase() + cat.slice(1)} is already 20/20 (Fully Optimized)!`);
+          return;
         }
+        let targetFilter = "all";
+        if (cat === "hygiene" || cat === "spatial") {
+          targetFilter = "cleanup";
+        } else if (cat === "automation") {
+          targetFilter = "lighting";
+        } else if (cat === "security") {
+          targetFilter = "security";
+        } else if (cat === "media") {
+          targetFilter = "media";
+        }
+        const visibleSuggs = Array.isArray(this._suggestions) ? this._suggestions : [];
+        const hasMatch = visibleSuggs.some((s) => this._matchesCategory(s, targetFilter));
+        this._activeTab = "suggestions";
+        this._selectedCategory = hasMatch ? targetFilter : "all";
         this._render();
-        this._showToast(`Viewing recommendations for ${cat || "smart home"} maturity...`);
+        if (hasMatch) {
+          this._showToast(`Viewing ${cat} recommendations in Proactive Feed.`);
+        } else {
+          this._showToast(`No active ${cat} cards visible — showing all Proactive Feed recommendations.`);
+        }
       };
     });
+
+    // Guided YAML Install & Live Verification Modal Listeners
+    const btnYamlClose = root.querySelector("#btn-yaml-modal-close");
+    if (btnYamlClose) {
+      btnYamlClose.onclick = () => {
+        this._yamlInstallModal = null;
+        this._render();
+      };
+    }
+
+    const btnYamlCopy = root.querySelector("#btn-yaml-modal-copy");
+    if (btnYamlCopy) {
+      btnYamlCopy.onclick = async () => {
+        if (!this._yamlInstallModal) return;
+        const ok = await this._copyTextSafe(this._yamlInstallModal.yaml);
+        this._yamlInstallModal.copied = ok;
+        this._showToast(ok ? "📋 YAML copied to clipboard!" : "Select and copy the YAML text above.", !ok);
+        this._render();
+      };
+    }
+
+    const btnYamlVerify = root.querySelector("#btn-yaml-modal-verify");
+    if (btnYamlVerify) {
+      btnYamlVerify.onclick = async () => {
+        const m = this._yamlInstallModal;
+        if (!m || !this._hass) return;
+        const domainPrefix = m.isScript ? "script." : "automation.";
+        const targetAlias = String(m.alias || "").trim().toLowerCase();
+        const targetSlug = targetAlias.replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+        const matchedEid = Object.keys(this._hass.states || {}).find((eid) => {
+          if (!eid.startsWith(domainPrefix)) return false;
+          const fn = String(this._hass.states[eid]?.attributes?.friendly_name || "").trim().toLowerCase();
+          const obj = eid.slice(domainPrefix.length).toLowerCase();
+          return (targetAlias && fn === targetAlias) || (targetSlug && obj.includes(targetSlug));
+        });
+        m.verifyAttempted = true;
+        if (matchedEid) {
+          m.verified = true;
+          m.verifyMessage = `✅ Verified "${matchedEid}" is live in Home Assistant! Maturity score updated.`;
+          if (m.suggestionId) {
+            await this._hideSuggestion(m.suggestionId, { silent: true });
+          }
+          this._showToast(`🎉 Verified "${m.alias}" & claimed maturity progress!`);
+          this._yamlInstallModal = null;
+          await this._fetchData();
+        } else {
+          m.verified = false;
+          m.verifyMessage = `Not detected in Home Assistant yet. Paste the YAML in Settings → ${m.isScript ? "Scripts" : "Automations & Scenes"} → Edit in YAML, click Save, then click Verify again.`;
+          this._render();
+        }
+      };
+    }
+
+    const btnYamlForceClaim = root.querySelector("#btn-yaml-modal-force-claim");
+    if (btnYamlForceClaim) {
+      btnYamlForceClaim.onclick = async () => {
+        const m = this._yamlInstallModal;
+        if (!m) return;
+        if (m.suggestionId) {
+          await this._hideSuggestion(m.suggestionId, { silent: true });
+        }
+        this._yamlInstallModal = null;
+        this._showToast(`✓ Marked "${m.alias}" as installed.`);
+        await this._fetchData();
+      };
+    }
     root.querySelectorAll(".btn-apply-theme").forEach((btn) => {
       btn.onclick = () => {
         const k = btn.getAttribute("data-theme-key");
@@ -4774,6 +5281,160 @@ class OtisCompanionCard extends HTMLElement {
     }
 
     // --- Media Studio & Source-to-Zone Router Event Listeners ---
+    root.querySelectorAll(".btn-media-room-pill").forEach((btn) => {
+      btn.onclick = () => {
+        const zId = btn.getAttribute("data-zone-id");
+        if (!zId) return;
+        this._selectedMediaZoneId = zId;
+        const st = this._hass?.states?.[zId];
+        const src = st?.attributes?.source || "";
+        if (src && src.toLowerCase() !== "none") {
+          this._selectedMediaInput = src;
+        }
+        this._render();
+      };
+    });
+
+    root.querySelectorAll(".btn-media-mode").forEach((btn) => {
+      btn.onclick = () => {
+        const mode = btn.getAttribute("data-media-mode");
+        if (mode && this._mediaStudioMode !== mode) {
+          this._mediaStudioMode = mode;
+          this._render();
+        }
+      };
+    });
+
+    const btnToggleProDrawer = root.querySelector("#btn-toggle-pro-audio-drawer");
+    if (btnToggleProDrawer) {
+      btnToggleProDrawer.onclick = () => {
+        this._showProAudioDrawer = !this._showProAudioDrawer;
+        this._render();
+      };
+    }
+
+    root.querySelectorAll(".btn-tv-power").forEach((btn) => {
+      btn.onclick = async () => {
+        const eid = btn.getAttribute("data-entity-id");
+        const isOn = btn.getAttribute("data-is-on") === "true";
+        if (!eid || !this._hass) return;
+        try {
+          await this._hass.callService("media_player", isOn ? "turn_off" : "turn_on", { entity_id: eid });
+          this._showToast(`⏻ ${isOn ? "Turning off" : "Turning on"} ${this._hass.states?.[eid]?.attributes?.friendly_name || eid}`);
+        } catch (err) {
+          this._showToast(`TV power command failed: ${err.message || err}`, true);
+        }
+      };
+    });
+
+    root.querySelectorAll(".tv-source-select").forEach((sel) => {
+      sel.onchange = async (e) => {
+        const eid = sel.getAttribute("data-entity-id");
+        const src = e.target.value;
+        if (!eid || !src || !this._hass) return;
+        try {
+          await this._hass.callService("media_player", "select_source", { entity_id: eid, source: src });
+          this._showToast(`📺 Switched to "${src}"`);
+        } catch (err) {
+          this._showToast(`Source change failed: ${err.message || err}`, true);
+        }
+      };
+    });
+
+    root.querySelectorAll(".btn-tv-more-info").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.getAttribute("data-entity-id");
+        if (!eid) return;
+        const ev = new CustomEvent("hass-more-info", {
+          detail: { entityId: eid },
+          bubbles: true,
+          composed: true,
+        });
+        this.dispatchEvent(ev);
+        window.dispatchEvent(ev);
+      };
+    });
+
+    root.querySelectorAll(".media-companion-select").forEach((sel) => {
+      sel.onchange = async (e) => {
+        const eid = sel.getAttribute("data-entity-id");
+        const opt = e.target.value;
+        if (!eid || !this._hass) return;
+        try {
+          await this._hass.callService("select", "select_option", { entity_id: eid, option: opt });
+          this._showToast(`🎛️ Set ${opt}`);
+        } catch (err) {
+          this._showToast(`DSP preset update failed: ${err.message || err}`, true);
+        }
+      };
+    });
+
+    root.querySelectorAll(".media-sound-mode-select").forEach((sel) => {
+      sel.onchange = async (e) => {
+        const eid = sel.getAttribute("data-entity-id");
+        const mode = e.target.value;
+        if (!eid || !this._hass) return;
+        try {
+          await this._hass.callService("media_player", "select_sound_mode", { entity_id: eid, sound_mode: mode });
+          this._showToast(`🎛️ Sound mode: ${mode}`);
+        } catch (err) {
+          this._showToast(`Sound mode update failed: ${err.message || err}`, true);
+        }
+      };
+    });
+
+    root.querySelectorAll(".media-companion-number").forEach((slider) => {
+      slider.oninput = (e) => {
+        const eid = slider.getAttribute("data-entity-id");
+        const unit = slider.getAttribute("data-unit") || "%";
+        const lbl = root.querySelector(`.companion-num-val[data-num-label="${eid}"]`);
+        if (lbl) lbl.textContent = `${e.target.value}${unit}`;
+      };
+      slider.onchange = async (e) => {
+        const eid = slider.getAttribute("data-entity-id");
+        const val = Number(e.target.value);
+        if (!eid || !Number.isFinite(val) || !this._hass) return;
+        try {
+          await this._hass.callService("number", "set_value", { entity_id: eid, value: val });
+        } catch (err) {
+          this._showToast(`Setting update failed: ${err.message || err}`, true);
+        }
+      };
+    });
+
+    root.querySelectorAll(".btn-media-companion-switch").forEach((btn) => {
+      btn.onclick = async () => {
+        const eid = btn.getAttribute("data-entity-id");
+        const isOn = btn.getAttribute("data-is-on") === "true";
+        if (!eid || !this._hass) return;
+        try {
+          await this._hass.callService("switch", isOn ? "turn_off" : "turn_on", { entity_id: eid });
+        } catch (err) {
+          this._showToast(`Switch toggle failed: ${err.message || err}`, true);
+        }
+      };
+    });
+
+    const btnBrowseBack = root.querySelector("#btn-media-browse-back");
+    if (btnBrowseBack) {
+      btnBrowseBack.onclick = () => {
+        const hist = Array.isArray(this._mediaBrowseHistory) ? this._mediaBrowseHistory : [];
+        const prev = hist.pop();
+        if (prev) {
+          this._fetchMediaLibrary(prev.playerId, prev.mediaType, prev.contentId, prev.contentType, false);
+        }
+      };
+    }
+
+    root.querySelectorAll(".btn-browse-expand").forEach((btn) => {
+      btn.onclick = () => {
+        const pId = btn.getAttribute("data-player-id") || this._mediaBrowsePlayerId || "";
+        const cId = btn.getAttribute("data-id") || "";
+        const cType = btn.getAttribute("data-type") || "";
+        this._fetchMediaLibrary(pId, this._mediaBrowseType || "playlist", cId, cType, true);
+      };
+    });
+
     const btnToggleMappings = root.querySelector("#btn-toggle-media-mappings");
     if (btnToggleMappings) {
       btnToggleMappings.onclick = () => {
@@ -5462,7 +6123,8 @@ class OtisCompanionCard extends HTMLElement {
 
     const lbBackdrop = root.querySelector("#snapshot-lightbox-backdrop");
     if (lbBackdrop) {
-      lbBackdrop.onclick = () => {
+      lbBackdrop.onclick = (e) => {
+        if (e.target !== lbBackdrop) return;
         this._snapshotLightbox = null;
         this._render();
       };
@@ -5564,6 +6226,27 @@ class OtisCompanionCard extends HTMLElement {
     }
 
     // Apply buttons
+    root.querySelectorAll(".btn-inline-assign-device").forEach((btn) => {
+      btn.onclick = async () => {
+        const deviceId = btn.getAttribute("data-device-id");
+        const areaId = btn.getAttribute("data-area-id");
+        const areaName = btn.getAttribute("data-area-name") || areaId;
+        const devName = btn.getAttribute("data-device-name") || deviceId;
+        if (!deviceId || !areaId || !this._hass) return;
+        try {
+          await this._hass.callService("otis_ai", "apply_suggestion", {
+            suggestion_id: "inline_device_commissioning_picker",
+            action_type: "assign_single_device_area",
+            action_payload: { device_id: deviceId, area_id: areaId },
+          });
+          this._showToast(`✅ Assigned "${devName}" to ${areaName}!`);
+          await this._fetchData();
+        } catch (err) {
+          this._showToast(`Failed to assign device: ${err.message || err}`, true);
+        }
+      };
+    });
+
     root.querySelectorAll("[data-apply]").forEach((btn) => {
       btn.onclick = (e) => {
         const id = e.currentTarget.getAttribute("data-apply");
@@ -6734,11 +7417,20 @@ class OtisCompanionCard extends HTMLElement {
     const btnBackDash = root.querySelector("#btn-back-dashboard");
     if (btnBackDash) {
       btnBackDash.onclick = () => {
-        const path =
-          window.location.pathname.startsWith("/command-center") ||
-            this._config.dashboard_url_path === "command-center"
-            ? "/command-center"
-            : "/otis-ai";
+        let path = "";
+        if (typeof this._config.back_path === "string" && this._config.back_path.startsWith("/")) {
+          path = this._config.back_path;
+        } else if (typeof this._config.dashboard_url_path === "string" && this._config.dashboard_url_path.trim()) {
+          const cleanDash = this._config.dashboard_url_path.trim().replace(/^\/+/, "");
+          path = `/${cleanDash}`;
+        } else {
+          const segMatch = String(window.location.pathname || "").match(/^\/([^/]+)/);
+          if (segMatch && segMatch[1]) {
+            path = `/${segMatch[1]}`;
+          } else {
+            path = "/command-center";
+          }
+        }
         const event = new CustomEvent("hass-navigate", {
           detail: { href: path },
           bubbles: true,
@@ -6749,6 +7441,257 @@ class OtisCompanionCard extends HTMLElement {
         window.dispatchEvent(new CustomEvent("location-changed"));
       };
     }
+
+    // Custom Appliance Card Mode Interactive Controls (standalone + embedded in room_view)
+    root.querySelectorAll(".appliance-details-toggle").forEach((btn) => {
+      if (btn.classList.contains("room-dsp-toggle")) return;
+      btn.onclick = () => {
+        const key = btn.dataset.applKey || "single";
+        if (key === "single") {
+          this._applianceDetailsOpen = !this._applianceDetailsOpen;
+        } else {
+          if (!this._applianceDetailsOpenMap) this._applianceDetailsOpenMap = {};
+          this._applianceDetailsOpenMap[key] = !this._applianceDetailsOpenMap[key];
+        }
+        this._render();
+      };
+    });
+
+    // Unified Room & Home Overview Interactive Controls
+    root.querySelectorAll(".room-nav-pill, .home-nav-card").forEach((btn) => {
+      btn.onclick = () => {
+        const navPath = btn.dataset.navPath;
+        if (!navPath) return;
+        window.history.pushState(null, "", navPath);
+        window.dispatchEvent(new CustomEvent("location-changed"));
+      };
+    });
+    root.querySelectorAll(".home-room-lights-toggle").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const raw = btn.dataset.lightEids || "";
+        const action = btn.dataset.action || "toggle";
+        const eids = raw.split(",").map((s) => s.trim()).filter(Boolean);
+        if (!eids.length || !this._hass) return;
+        this._hass.callService("light", action, { entity_id: eids });
+      };
+    });
+    root.querySelectorAll(".home-house-mode-select").forEach((sel) => {
+      sel.onchange = () => {
+        const eid = sel.dataset.entityId;
+        if (!eid || !sel.value || !this._hass) return;
+        this._hass.callService("input_select", "select_option", { entity_id: eid, option: sel.value });
+      };
+    });
+    root.querySelectorAll(".studio-service-btn").forEach((btn) => {
+      btn.onclick = () => {
+        const domain = btn.dataset.domain;
+        const service = btn.dataset.service;
+        if (!domain || !service || !this._hass) return;
+        const payload = {};
+        if (btn.dataset.tier) payload.tier = Number(btn.dataset.tier);
+        this._hass.callService(domain, service, payload);
+      };
+    });
+    root.querySelectorAll(".studio-alarm-cmd").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        const cmd = btn.dataset.cmd;
+        if (!eid || !cmd || !this._hass) return;
+        this._hass.callService("alarm_control_panel", cmd, { entity_id: eid });
+      };
+    });
+    root.querySelectorAll(".room-light-toggle").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        if (!eid || !this._hass) return;
+        const dom = eid.split(".")[0];
+        this._hass.callService(dom, "toggle", { entity_id: eid });
+      };
+    });
+    root.querySelectorAll(".room-light-brightness").forEach((inp) => {
+      inp.onchange = () => {
+        const eid = inp.dataset.entityId;
+        const pct = Number(inp.value);
+        if (!eid || !Number.isFinite(pct) || !this._hass) return;
+        this._hass.callService("light", "turn_on", { entity_id: eid, brightness_pct: pct });
+      };
+    });
+    root.querySelectorAll(".room-light-kelvin").forEach((inp) => {
+      inp.onchange = () => {
+        const eid = inp.dataset.entityId;
+        const kelvin = Number(inp.value);
+        if (!eid || !Number.isFinite(kelvin) || !this._hass) return;
+        this._hass.callService("light", "turn_on", { entity_id: eid, color_temp_kelvin: kelvin });
+      };
+    });
+    root.querySelectorAll(".room-media-cmd").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        const cmd = btn.dataset.cmd;
+        if (!eid || !cmd || !this._hass) return;
+        const payload = { entity_id: eid };
+        if (cmd === "volume_mute") payload.is_volume_muted = btn.dataset.mute === "true";
+        this._hass.callService("media_player", cmd, payload);
+      };
+    });
+    root.querySelectorAll(".room-media-vol").forEach((inp) => {
+      inp.onchange = () => {
+        const eid = inp.dataset.entityId;
+        const pct = Number(inp.value);
+        if (!eid || !Number.isFinite(pct) || !this._hass) return;
+        this._hass.callService("media_player", "volume_set", {
+          entity_id: eid,
+          volume_level: Math.max(0, Math.min(1, pct / 100)),
+        });
+      };
+    });
+    root.querySelectorAll(".room-media-source").forEach((sel) => {
+      sel.onchange = () => {
+        const eid = sel.dataset.entityId;
+        if (!eid || !sel.value || !this._hass) return;
+        this._hass.callService("media_player", "select_source", { entity_id: eid, source: sel.value });
+      };
+    });
+    root.querySelectorAll(".room-dsp-toggle").forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.dataset.dspKey;
+        if (!key) return;
+        if (!this._roomDspOpen) this._roomDspOpen = {};
+        this._roomDspOpen[key] = !this._roomDspOpen[key];
+        this._render();
+      };
+    });
+    root.querySelectorAll(".room-climate-step").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        const delta = Number(btn.dataset.delta);
+        if (!eid || !Number.isFinite(delta) || !this._hass) return;
+        const cur = Number(this._hass.states?.[eid]?.attributes?.temperature);
+        if (!Number.isFinite(cur)) return;
+        this._hass.callService("climate", "set_temperature", { entity_id: eid, temperature: cur + delta });
+      };
+    });
+    root.querySelectorAll(".room-climate-mode").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        const mode = btn.dataset.mode;
+        if (!eid || !mode || !this._hass) return;
+        this._hass.callService("climate", "set_hvac_mode", { entity_id: eid, hvac_mode: mode });
+      };
+    });
+    root.querySelectorAll(".room-fan-toggle").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        if (!eid || !this._hass) return;
+        const dom = eid.split(".")[0];
+        this._hass.callService(dom, "toggle", { entity_id: eid });
+      };
+    });
+    root.querySelectorAll(".room-fan-pct").forEach((inp) => {
+      inp.onchange = () => {
+        const eid = inp.dataset.entityId;
+        const pct = Number(inp.value);
+        if (!eid || !Number.isFinite(pct) || !this._hass) return;
+        this._hass.callService("fan", "set_percentage", { entity_id: eid, percentage: pct });
+      };
+    });
+    root.querySelectorAll(".room-lock-toggle").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        const action = btn.dataset.action;
+        if (!eid || !action || !this._hass) return;
+        this._hass.callService("lock", action, { entity_id: eid });
+      };
+    });
+    root.querySelectorAll(".room-cover-cmd").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        const cmd = btn.dataset.cmd;
+        if (!eid || !cmd || !this._hass) return;
+        this._hass.callService("cover", cmd, { entity_id: eid });
+      };
+    });
+    root.querySelectorAll(".room-valve-cmd").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        const cmd = btn.dataset.cmd;
+        if (!eid || !cmd || !this._hass) return;
+        this._hass.callService("valve", cmd, { entity_id: eid });
+      };
+    });
+    root.querySelectorAll(".room-entity-toggle").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        if (!eid || !this._hass) return;
+        const dom = eid.split(".")[0];
+        this._hass.callService(dom, "toggle", { entity_id: eid });
+      };
+    });
+    root.querySelectorAll(".room-scene-activate").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        if (!eid || !this._hass) return;
+        const dom = eid.split(".")[0];
+        this._hass.callService(dom, "turn_on", { entity_id: eid });
+      };
+    });
+    root.querySelectorAll(".appliance-select-pill").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        const option = btn.dataset.option;
+        if (!eid || !option || !this._hass) return;
+        const dom = eid.split(".")[0];
+        this._hass.callService(dom, "select_option", { entity_id: eid, option });
+      };
+    });
+    root.querySelectorAll(".appliance-select-dropdown").forEach((sel) => {
+      sel.onchange = () => {
+        const eid = sel.dataset.entityId;
+        const option = sel.value;
+        if (!eid || !option || !this._hass) return;
+        const dom = eid.split(".")[0];
+        this._hass.callService(dom, "select_option", { entity_id: eid, option });
+      };
+    });
+    root.querySelectorAll(".appliance-switch-toggle").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        if (!eid || !this._hass) return;
+        const dom = eid.split(".")[0];
+        this._hass.callService(dom, "toggle", { entity_id: eid });
+      };
+    });
+    root.querySelectorAll(".appliance-button-press").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        if (!eid || !this._hass) return;
+        const dom = eid.split(".")[0];
+        this._hass.callService(dom, "press", { entity_id: eid });
+      };
+    });
+    root.querySelectorAll(".appliance-number-slider").forEach((inp) => {
+      inp.onchange = () => {
+        const eid = inp.dataset.entityId;
+        const value = Number(inp.value);
+        if (!eid || !Number.isFinite(value) || !this._hass) return;
+        const dom = eid.split(".")[0];
+        this._hass.callService(dom, "set_value", { entity_id: eid, value });
+      };
+    });
+    root.querySelectorAll(".appliance-more-info").forEach((el) => {
+      el.onclick = () => {
+        const eid = el.dataset.entityId;
+        if (!eid) return;
+        this.dispatchEvent(
+          new CustomEvent("hass-more-info", {
+            detail: { entityId: eid },
+            bubbles: true,
+            composed: true,
+          })
+        );
+      };
+    });
 
     // Helper to calculate exact SVG viewBox coordinates from mouse/pointer event
     const getSvgPoint = (svg, clientX, clientY) => {
@@ -6882,6 +7825,10 @@ class OtisCompanionCard extends HTMLElement {
                 } catch (err) {
                   this._showToast(`Could not toggle ${name}: ${err.message || err}`, true);
                 }
+              } else if (domain === "camera" && this._fpLayerCameras !== false) {
+                this._fpCameraPreviewEid = entityId;
+                this._fpCameraPreviewTs = Date.now();
+                this._render();
               } else {
                 const ev = new CustomEvent("hass-more-info", {
                   detail: { entityId },
@@ -7143,6 +8090,10 @@ class OtisCompanionCard extends HTMLElement {
               };
 
               const snapCoordinates = (candX, candY, candW, candH, isMove = true) => {
+                if (this._editorSnapEnabled === false) {
+                  clearSnapGuides();
+                  return { x: candX, y: candY, width: candW, height: candH };
+                }
                 const snapDist = 12;
                 let sx = candX;
                 let sy = candY;
@@ -7190,24 +8141,38 @@ class OtisCompanionCard extends HTMLElement {
                       guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${oy}" x2="${Math.max(candX + candW, or_) + 30}" y2="${oy}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
                   } else {
-                    // Resizing edge snaps
+                    // Resizing edge snaps (same-edge alignment + wall-to-wall flush adjacency)
                     if (Math.abs(candX - ox) <= snapDist) {
                       sx = ox;
                       sw = (candX + candW) - sx;
                       guides.push(`<line x1="${ox}" y1="${Math.min(candY, oy) - 30}" x2="${ox}" y2="${Math.max(candY + candH, ob) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    } else if (Math.abs(candX - or_) <= snapDist) {
+                      sx = or_;
+                      sw = (candX + candW) - sx;
+                      guides.push(`<line x1="${or_}" y1="${Math.min(candY, oy) - 30}" x2="${or_}" y2="${Math.max(candY + candH, ob) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
                     if (Math.abs(candX + candW - or_) <= snapDist) {
-                      sw = or_ - candX;
+                      sw = or_ - sx;
                       guides.push(`<line x1="${or_}" y1="${Math.min(candY, oy) - 30}" x2="${or_}" y2="${Math.max(candY + candH, ob) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    } else if (Math.abs(candX + candW - ox) <= snapDist) {
+                      sw = ox - sx;
+                      guides.push(`<line x1="${ox}" y1="${Math.min(candY, oy) - 30}" x2="${ox}" y2="${Math.max(candY + candH, ob) + 30}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
                     if (Math.abs(candY - oy) <= snapDist) {
                       sy = oy;
                       sh = (candY + candH) - sy;
                       guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${oy}" x2="${Math.max(candX + candW, or_) + 30}" y2="${oy}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    } else if (Math.abs(candY - ob) <= snapDist) {
+                      sy = ob;
+                      sh = (candY + candH) - sy;
+                      guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${ob}" x2="${Math.max(candX + candW, or_) + 30}" y2="${ob}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
                     if (Math.abs(candY + candH - ob) <= snapDist) {
-                      sh = ob - candY;
+                      sh = ob - sy;
                       guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${ob}" x2="${Math.max(candX + candW, or_) + 30}" y2="${ob}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
+                    } else if (Math.abs(candY + candH - oy) <= snapDist) {
+                      sh = oy - sy;
+                      guides.push(`<line x1="${Math.min(candX, ox) - 30}" y1="${oy}" x2="${Math.max(candX + candW, or_) + 30}" y2="${oy}" stroke="#38bdf8" stroke-dasharray="4,4" stroke-width="1.8" />`);
                     }
                   }
                 }
@@ -7967,6 +8932,109 @@ class OtisCompanionCard extends HTMLElement {
     }
 
     // Canvas Editor Toolbar Controls
+    // --- Floor Plan Live Overlays, Trace Underlay, Magnetic Snap & Camera Popover ---
+    root.querySelectorAll(".btn-fp-layer").forEach((btn) => {
+      btn.onclick = () => {
+        const layer = btn.getAttribute("data-layer");
+        if (layer === "lights") this._fpLayerLights = this._fpLayerLights === false;
+        else if (layer === "temp") this._fpLayerTemp = !this._fpLayerTemp;
+        else if (layer === "presence") this._fpLayerPresence = this._fpLayerPresence === false;
+        else if (layer === "cameras") {
+          this._fpLayerCameras = this._fpLayerCameras === false;
+          if (this._fpLayerCameras === false) this._fpCameraPreviewEid = null;
+        }
+        this._render();
+      };
+    });
+
+    const btnToggleSnap = root.querySelector("#btn-toggle-wall-snap");
+    if (btnToggleSnap) {
+      btnToggleSnap.onclick = () => {
+        this._editorSnapEnabled = this._editorSnapEnabled === false;
+        this._showToast(`🧲 Magnetic wall-snapping ${this._editorSnapEnabled ? "ON" : "OFF"}`);
+        this._render();
+      };
+    }
+
+    const btnUploadTrace = root.querySelector("#btn-upload-trace-underlay");
+    const traceFileInp = root.querySelector("#fp-trace-file-input");
+    if (btnUploadTrace && traceFileInp) {
+      btnUploadTrace.onclick = () => traceFileInp.click();
+      traceFileInp.onchange = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          this._fpTraceUnderlayUrl = typeof reader.result === "string" ? reader.result : "";
+          this._fpTraceUnderlayOpacity = this._fpTraceUnderlayOpacity ?? 0.35;
+          this._showToast("🖼️ Blueprint trace underlay loaded!");
+          this._render();
+        };
+        reader.readAsDataURL(file);
+      };
+    }
+
+    const traceOpacitySlider = root.querySelector("#fp-trace-opacity");
+    if (traceOpacitySlider) {
+      traceOpacitySlider.oninput = (e) => {
+        const val = Math.max(0.05, Math.min(0.85, (Number(e.target.value) || 35) / 100));
+        this._fpTraceUnderlayOpacity = val;
+        const img = root.querySelector(".floorplan-trace-underlay");
+        if (img) img.style.opacity = String(val);
+      };
+    }
+
+    const btnClearTrace = root.querySelector("#btn-clear-trace-underlay");
+    if (btnClearTrace) {
+      btnClearTrace.onclick = () => {
+        this._fpTraceUnderlayUrl = "";
+        this._render();
+      };
+    }
+
+    root.querySelectorAll(".btn-fp-cam-preview").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const camEid = btn.getAttribute("data-camera-id");
+        if (!camEid) return;
+        this._fpCameraPreviewEid = camEid;
+        this._fpCameraPreviewTs = Date.now();
+        this._render();
+      };
+    });
+
+    const btnCamRefresh = root.querySelector("#btn-fp-cam-refresh");
+    if (btnCamRefresh) {
+      btnCamRefresh.onclick = () => {
+        this._fpCameraPreviewTs = Date.now();
+        this._render();
+      };
+    }
+
+    const btnCamMoreInfo = root.querySelector("#btn-fp-cam-more-info");
+    if (btnCamMoreInfo) {
+      btnCamMoreInfo.onclick = () => {
+        const camEid = btnCamMoreInfo.getAttribute("data-camera-id");
+        if (!camEid) return;
+        const ev = new CustomEvent("hass-more-info", {
+          detail: { entityId: camEid },
+          bubbles: true,
+          composed: true,
+        });
+        this.dispatchEvent(ev);
+        window.dispatchEvent(ev);
+      };
+    }
+
+    const btnCamClose = root.querySelector("#btn-fp-cam-close");
+    if (btnCamClose) {
+      btnCamClose.onclick = () => {
+        this._fpCameraPreviewEid = null;
+        this._render();
+      };
+    }
+
     const btnToggleEditor = root.querySelector("#btn-toggle-editor");
     if (btnToggleEditor) {
       btnToggleEditor.onclick = () => {
@@ -8507,7 +9575,7 @@ class OtisCompanionCardEditor extends HTMLElement {
 
         <div class="form-row">
           <label for="cfg-max">Max Suggestions Displayed</label>
-          <input type="number" id="cfg-max" data-config="max_suggestions" min="1" max="20" value="${this._config.max_suggestions || 5}">
+          <input type="number" id="cfg-max" data-config="max_suggestions" min="1" max="20" value="${this._config.max_suggestions || ""}" placeholder="All">
         </div>
 
         <div class="cardmod-badge">

@@ -14,9 +14,10 @@ except ImportError:
         SWITCH = "switch"
 
 DOMAIN = "otis_ai"
-INTEGRATION_VERSION = "0.4.5"
+INTEGRATION_VERSION = "0.5.0"
 
 PLATFORMS: list[Platform] = [
+    Platform.CONVERSATION,
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
     Platform.SWITCH,
@@ -191,6 +192,12 @@ SERVICE_COPILOT_TUNE_RULE = "copilot_tune_rule"
 SERVICE_COPILOT_SET_ALIAS = "copilot_set_alias"
 SERVICE_COPILOT_SET_CONDITION_TEMPLATE = "copilot_set_condition_template"
 SERVICE_COPILOT_MANAGE_FACT = "copilot_manage_fact"
+SERVICE_NOTIFY = "notify"
+SERVICE_RESTYLE_DASHBOARD = "restyle_dashboard"
+SERVICE_RESTORE_DASHBOARD_BACKUP = "restore_dashboard_backup"
+SERVICE_AUDIT_HOME_BLUEPRINT = "audit_home_blueprint"
+SERVICE_CATEGORIZE_AUTOMATIONS = "categorize_automations"
+SERVICE_UPGRADE_AUTOMATION_BEST_PRACTICES = "upgrade_automation_best_practices"
 
 # Dashboard Constants
 COMMAND_CENTER_DASHBOARD_ID = "command-center"
@@ -217,19 +224,150 @@ NON_HUMAN_OCCUPANCY_TOKENS: tuple[str, ...] = (
     "_cat_occupancy",
     "_bird_occupancy",
     "_car_occupancy",
+    "_vehicle",
+    "_truck_occupancy",
+    "_bus_occupancy",
+    "_motorcycle_occupancy",
+    "_bicycle_occupancy",
+    "_bike_occupancy",
+    "_boat_occupancy",
     "_package_occupancy",
     "_amazon_occupancy",
     "_fedex_occupancy",
     "_ups_occupancy",
+    "_usps_occupancy",
+    "_dhl_occupancy",
+    "_delivery_occupancy",
+    "_deer_occupancy",
+    "_bear_occupancy",
+    "_raccoon_occupancy",
+    "_squirrel_occupancy",
+    "_wildlife",
     "_pet",
     "_animal",
 )
+
+# Strictly excluded object classes that may NEVER trigger presence (vehicles, deliveries, wildlife, aggregate)
+EXCLUDED_PRESENCE_OBJECT_TOKENS: tuple[str, ...] = (
+    "_all_occupancy",
+    "_vehicle",
+    "_car_occupancy",
+    "_car_motion",
+    "_truck",
+    "_bus_occupancy",
+    "_motorcycle",
+    "_bicycle",
+    "_bike_occupancy",
+    "_boat_occupancy",
+    "_package",
+    "_amazon_occupancy",
+    "_fedex_occupancy",
+    "_ups_occupancy",
+    "_usps_occupancy",
+    "_usps",
+    "_dhl_occupancy",
+    "_delivery",
+    "_bird",
+    "_deer",
+    "_bear",
+    "_raccoon",
+    "_squirrel",
+    "_fox",
+    "_coyote",
+    "_wildlife",
+)
+
+HOUSEHOLD_PET_SENSOR_TOKENS: tuple[str, ...] = (
+    "_dog_occupancy",
+    "_cat_occupancy",
+    "_dog",
+    "_cat",
+    "_pet",
+    "_animal",
+)
+
+CAMERA_PRESENCE_PLATFORMS: frozenset[str] = frozenset({
+    "reolink",
+    "frigate",
+    "unifiprotect",
+    "onvif",
+    "hikvision",
+    "dahua",
+    "amcrest",
+    "ring",
+    "blink",
+    "arlo",
+    "wyze",
+    "eufy_security",
+})
 
 
 def is_non_human_occupancy_entity(entity_id: str) -> bool:
     """Return True if a binary_sensor is a non-human/aggregate camera occupancy sensor."""
     eid_l = entity_id.lower()
     return any(tok in eid_l for tok in NON_HUMAN_OCCUPANCY_TOKENS)
+
+
+def is_household_pet_sensor(entity_id: str) -> bool:
+    """Return True if a binary_sensor explicitly detects household pets (dog/cat/pet/animal)."""
+    eid_l = entity_id.lower()
+    if any(tok in eid_l for tok in EXCLUDED_PRESENCE_OBJECT_TOKENS):
+        return False
+    return any(tok in eid_l for tok in HOUSEHOLD_PET_SENSOR_TOKENS)
+
+
+def classify_presence_binary_sensor(
+    entity_id: str,
+    *,
+    device_class: str = "",
+    platform: str = "",
+    is_outdoor: bool = False,
+) -> str:
+    """Classify a binary_sensor for Presence using a strict positive People & Pets allowlist.
+
+    Returns one of:
+    - ``"excluded"``: vehicles, couriers/packages, wildlife, aggregate ``_all_occupancy``,
+      Otis's own output sensors, or raw outdoor camera pixel motion.
+    - ``"pet"``: household pet detection (tracked distinctly as ``pet_present``).
+    - ``"person_camera"``: explicit camera person detection (``_person``, ``_person_occupancy``).
+    - ``"mmwave"``: indoor mmWave / human presence radar or dedicated occupancy sensor.
+    - ``"pir"``: dedicated PIR motion sensor or slow thermostat occupancy.
+    - ``"ignore"``: unrelated binary sensor (door, lock, battery, etc.).
+    """
+    eid_l = str(entity_id or "").lower()
+    if not eid_l.startswith("binary_sensor.") or eid_l.startswith("binary_sensor.otis_"):
+        return "excluded"
+    if any(tok in eid_l for tok in EXCLUDED_PRESENCE_OBJECT_TOKENS):
+        return "excluded"
+    if is_household_pet_sensor(eid_l):
+        return "pet"
+
+    plat_l = str(platform or "").lower()
+    dc_l = str(device_class or "").lower()
+    is_cam_plat = plat_l in CAMERA_PRESENCE_PLATFORMS
+
+    if "_person_occupancy" in eid_l or "_person" in eid_l:
+        return "person_camera"
+
+    # Never allow raw camera pixel motion (_motion / _motion_2) in outdoor spaces
+    # (trees, headlights, rain, passing cars) to trigger presence.
+    if is_outdoor and is_cam_plat and (dc_l == "motion" or "motion" in eid_l):
+        return "excluded"
+
+    if is_slow_thermostat_occupancy_entity(eid_l):
+        return "pir"
+
+    if (
+        any(k in eid_l for k in ("mmwave", "radar", "ld2410", "fp1", "fp2", "screek"))
+        or (dc_l in ("occupancy", "presence") and not is_cam_plat)
+        or ("presence" in eid_l and not is_cam_plat)
+    ):
+        return "mmwave"
+
+    if dc_l == "motion" or any(k in eid_l for k in ("pir", "motion")):
+        return "pir"
+
+    return "ignore"
 
 
 def is_slow_thermostat_occupancy_entity(entity_id: str) -> bool:

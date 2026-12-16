@@ -41,6 +41,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "calendar_view": "listDay",
     "primary_content_focus": "balanced",
     "presence_room_cards": True,
+    "presence_include_pets_areas": [],
     "dismissed_recommendation_ids": [],
     "hidden_recommendation_ids": [],
     "show_ignored_recommendations": False,
@@ -379,6 +380,15 @@ class BehavioralRulesManager:
     def get_hidden_recommendations(self) -> list[str]:
         """Return list of permanently hidden recommendation IDs."""
         return list(self._rules.get("hidden_recommendation_ids") or [])
+
+    async def async_clear_hidden_recommendations(self) -> list[str]:
+        """Restore all hidden recommendation cards so they reappear in the Proactive Feed."""
+        if not self._loaded:
+            await self.async_load()
+        self._rules["hidden_recommendation_ids"] = []
+        await self._store.async_save(self._rules)
+        _LOGGER.info("Otis AI: Cleared all hidden recommendation IDs")
+        return []
 
     def get_rules(self) -> dict[str, Any]:
         """Return the current behavioral rules."""
@@ -788,7 +798,12 @@ class BehavioralRulesManager:
         if correction_notes:
             for note in correction_notes:
                 clean_note = str(note or "").strip()
-                if clean_note and clean_note not in learned:
+                if not clean_note:
+                    continue
+                # Never persist negative 'Entity X does not exist' strings that prime small LLMs to hallucinate
+                if re.match(r"^Entity\s+['\"`][^'\"`]+['\"`]\s+does\s+not\s+exist\b", clean_note, re.IGNORECASE):
+                    continue
+                if clean_note not in learned:
                     learned.append(clean_note)
                     changed = True
 
@@ -807,7 +822,13 @@ class BehavioralRulesManager:
         length = self._rules.get("response_length", "balanced")
         autonomy = self._rules.get("autonomy_level", "balanced")
         custom_inst = (self._rules.get("custom_instructions") or "").strip()
-        learned_inst = list(self._rules.get("learned_instructions") or [])
+        import re as _re
+
+        learned_inst = [
+            item
+            for item in (self._rules.get("learned_instructions") or [])
+            if item and not _re.match(r"^\s*Entity\s+['\"`][^'\"`]+['\"`]\s+does\s+not\s+exist\b", str(item), _re.IGNORECASE)
+        ]
 
         lines = [
             "### User Persona & Behavioral Instructions:",
