@@ -99,18 +99,59 @@ MATRIX_AMP_PLATFORMS: frozenset[str] = frozenset({
 })
 
 
+_TV_MEDIA_KEYWORDS: tuple[str, ...] = (
+    "tv", "display", "projector", "theater", "cinema", "shield",
+    "apple_tv", "roku", "fire_tv", "chromecast", "webos", "samsungtv",
+    "bravia", "vizio",
+)
+
+
+def _is_tv_media_player(entity_id: str, name: str = "", device_class: str = "") -> bool:
+    """Return True if a media_player entity represents a TV / video display rather than an audio zone/amp."""
+    if str(device_class or "").lower() == "tv":
+        return True
+    combined = f"{str(entity_id or '').lower()} {str(name or '').lower()}"
+    return any(re.search(rf"(?:^|[^a-z0-9]){re.escape(k)}(?:$|[^a-z0-9])", combined) for k in _TV_MEDIA_KEYWORDS)
+
+
 def _extract_matrix_dsp_entities(
     entities: list[dict[str, Any]],
 ) -> tuple[list[str], dict[str, list[str]], set[str]]:
-    """Identify Matrix Amp / Pro Audio DSP entities to collapse under Media.
+    """Identify Matrix Amp / Pro Audio DSP entities to collapse under non-TV audio Media players.
 
     Returns ``(dsp_entities, dsp_by_player, claimed_eids)``.
     """
     media_dev_to_player: dict[str, str] = {}
+    audio_players: list[dict[str, Any]] = []
     for ent in entities:
-        if ent.get("domain") == "media_player" and ent.get("device_id"):
-            dev_id = str(ent["device_id"])
-            media_dev_to_player.setdefault(dev_id, ent["entity_id"])
+        if ent.get("domain") != "media_player":
+            continue
+        eid = ent.get("entity_id") or ""
+        if not eid:
+            continue
+        is_tv = _is_tv_media_player(
+            eid,
+            str(ent.get("name") or ""),
+            str(ent.get("device_class") or ""),
+        )
+        if not is_tv:
+            audio_players.append(ent)
+            if ent.get("device_id"):
+                dev_id = str(ent["device_id"])
+                media_dev_to_player.setdefault(dev_id, eid)
+
+    # Prefer a Control4/matrix/amp audio player as room-level fallback for unlinked matrix DSP entities
+    fallback_audio_player: str | None = None
+    for ap in audio_players:
+        ap_plat = str(ap.get("platform") or "").lower()
+        ap_eid_l = str(ap.get("entity_id") or "").lower()
+        if ap_plat in MATRIX_AMP_PLATFORMS or any(
+            tok in ap_eid_l for tok in ("matrix_amp", "c4_amp", "control4", "amp", "zone")
+        ):
+            fallback_audio_player = ap["entity_id"]
+            break
+    if not fallback_audio_player and audio_players:
+        fallback_audio_player = audio_players[0]["entity_id"]
 
     dsp_entities: list[str] = []
     dsp_by_player: dict[str, list[str]] = {}
@@ -143,6 +184,8 @@ def _extract_matrix_dsp_entities(
             if same_media_dev:
                 player_eid = media_dev_to_player[dev_id]
                 dsp_by_player.setdefault(player_eid, []).append(eid)
+            elif fallback_audio_player:
+                dsp_by_player.setdefault(fallback_audio_player, []).append(eid)
 
     return dsp_entities, dsp_by_player, claimed
 

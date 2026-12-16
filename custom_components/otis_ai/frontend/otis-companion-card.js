@@ -1,11 +1,11 @@
-import { CARD_STYLES } from "./card-styles.js?v=0.5.0";
-import { floorplanMixin } from "./floorplan-3d.js?v=0.5.0";
-import { modalsMixin } from "./card-modals.js?v=0.5.0";
-import { tabsMixin } from "./card-tabs.js?v=0.5.0";
+import { CARD_STYLES } from "./card-styles.js?v=0.5.1";
+import { floorplanMixin } from "./floorplan-3d.js?v=0.5.1";
+import { modalsMixin } from "./card-modals.js?v=0.5.1";
+import { tabsMixin } from "./card-tabs.js?v=0.5.1";
 
 /**
  * Otis AI Companion - Lovelace Dashboard Card
- * Version: 0.5.0
+ * Version: 0.5.1
  * 
  * An interactive, proactive smart home co-pilot card featuring:
  * - Frosted glassmorphism with Sky Cyan & Lavender Purple neon accents
@@ -18,7 +18,7 @@ import { tabsMixin } from "./card-tabs.js?v=0.5.0";
  * - Phase 10 Autonomous Home Commissioning & Multi-Node Federation Hub
  */
 
-const CARD_VERSION = "0.5.0";
+const CARD_VERSION = "0.5.1";
 console.info(
   `%c OTIS AI COMPANION CARD %c v${CARD_VERSION} `,
   "background: #0ea5e9; color: #fff; font-weight: bold; border-radius: 4px 0 0 4px; padding: 2px 6px;",

@@ -642,12 +642,28 @@ def restyle_dashboard_config(
             allow_infra_appliances=True,
             preserved_cards=healed_preserved or None,
         )
+        # Preserve extra view-level config (e.g. wallpanel, kiosk_mode, visible, background, theme)
+        _structural_view_keys = {
+            "title", "path", "icon", "subview", "back_path",
+            "type", "cards", "sections", "max_columns", "layout", "badges",
+        }
+        for v_key, v_val in view.items():
+            if v_key in _structural_view_keys:
+                continue
+            if v_key == "theme" and str(theme or "").strip():
+                continue
+            if v_key not in new_view:
+                new_view[v_key] = copy.deepcopy(v_val)
         new_views.append(new_view)
 
+    # Preserve extra top-level dashboard config (e.g. wallpanel, kiosk_mode, swipe_nav, templates)
     restyled: dict[str, Any] = {
-        "title": source_config.get("title") or "Otis Styled Dashboard",
-        "views": new_views,
+        k: copy.deepcopy(v)
+        for k, v in source_config.items()
+        if k not in ("title", "views")
     }
+    restyled["title"] = source_config.get("title") or "Otis Styled Dashboard"
+    restyled["views"] = new_views
     report = {
         "views_converted": len(new_views),
         "healed_count": len(all_healed),

@@ -50,8 +50,8 @@ class DummyOptionsFlow:
         self.config_entry = config_entry
     def async_create_entry(self, title, data):
         return {"type": "create_entry", "title": title, "data": data}
-    def async_show_form(self, step_id, data_schema=None, errors=None):
-        return {"type": "form", "step_id": step_id, "data_schema": data_schema}
+    def async_show_form(self, step_id, data_schema=None, errors=None, description_placeholders=None):
+        return {"type": "form", "step_id": step_id, "data_schema": data_schema, "errors": errors or {}}
 
 mock_ha_entries = MagicMock()
 mock_ha_entries.ConfigEntry = MagicMock

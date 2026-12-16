@@ -970,14 +970,14 @@ export const tabsMixin = {
                   <div>
                     <strong>Current Action:</strong>
                     <span class="topo-tag" style="background: rgba(14, 165, 233, 0.15); color: var(--otis-primary); font-weight: bold; margin-left: 4px;">
-                      ${arbitrage.current_action ? arbitrage.current_action.replace(/_/g, " ").toUpperCase() : "OPTIMIZED"}
+                      ${arbitrage.current_action ? this._escapeHtml(String(arbitrage.current_action).replace(/_/g, " ").toUpperCase()) : "OPTIMIZED"}
                     </span>
                     <span style="color: var(--otis-text-muted); font-size: 0.70rem; margin-left: 6px;">
-                      (${arbitrage.current_battery_flow_kw > 0 ? `📥 Charging +${arbitrage.current_battery_flow_kw}kW` : (arbitrage.current_battery_flow_kw < 0 ? `📤 Discharging ${Math.abs(arbitrage.current_battery_flow_kw)}kW` : "⏸️ Idle / Holding")})
+                      (${Number(arbitrage.current_battery_flow_kw) > 0 ? `📥 Charging +${Number(arbitrage.current_battery_flow_kw)}kW` : (Number(arbitrage.current_battery_flow_kw) < 0 ? `📤 Discharging ${Math.abs(Number(arbitrage.current_battery_flow_kw))}kW` : "⏸️ Idle / Holding")})
                     </span>
                   </div>
                   <div style="font-size: 0.72rem; color: #10b981; font-weight: 600;">
-                    💰 Est. Savings: $${(arbitrage.projected_savings_usd || 0).toFixed(2)}/day
+                    💰 Est. Savings: $${Number(arbitrage.projected_savings_usd || 0).toFixed(2)}/day
                   </div>
                 </div>
 
@@ -1020,22 +1020,22 @@ export const tabsMixin = {
                   <div style="margin-top: 8px; margin-bottom: 8px; padding: 6px 8px; background: rgba(14, 165, 233, 0.08); border-radius: 6px; border: 1px solid rgba(14, 165, 233, 0.2);">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                       <span style="font-weight: 600; font-size: 0.70rem; color: var(--otis-primary);">
-                        🚗 Smart EV Charging (${arbitrage.ev_charging_plan.current_soc_pct}% ➔ ${arbitrage.ev_charging_plan.target_soc_pct}% target by ${arbitrage.ev_charging_plan.target_departure_hour}:00)
+                        🚗 Smart EV Charging (${Number(arbitrage.ev_charging_plan.current_soc_pct || 0)}% ➔ ${Number(arbitrage.ev_charging_plan.target_soc_pct || 0)}% target by ${Number(arbitrage.ev_charging_plan.target_departure_hour || 0)}:00)
                       </span>
                       <span style="font-size: 0.68rem; color: #10b981; font-weight: 600;">
-                        Est. EV Cost: $${(arbitrage.ev_charging_plan.projected_cost_usd || 0).toFixed(2)}
+                        Est. EV Cost: $${Number(arbitrage.ev_charging_plan.projected_cost_usd || 0).toFixed(2)}
                       </span>
                     </div>
                     <div style="font-size: 0.68rem; color: var(--otis-text-muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px;">
                       <span>⚡ Status: <strong>${arbitrage.ev_charging_plan.current_action ? this._escapeHtml(String(arbitrage.ev_charging_plan.current_action).replace(/_/g, " ").toUpperCase()) : "IDLE"}</strong> (${Number(arbitrage.ev_charging_plan.current_ev_charge_kw) || 0} kW)</span>
-                      <span>☀️ Solar Used: <strong>${(arbitrage.ev_charging_plan.solar_kwh_utilized || 0).toFixed(1)} kWh</strong> • Grid Off-Peak: <strong>${(arbitrage.ev_charging_plan.grid_kwh_utilized || 0).toFixed(1)} kWh</strong></span>
+                      <span>☀️ Solar Used: <strong>${Number(arbitrage.ev_charging_plan.solar_kwh_utilized || 0).toFixed(1)} kWh</strong> • Grid Off-Peak: <strong>${Number(arbitrage.ev_charging_plan.grid_kwh_utilized || 0).toFixed(1)} kWh</strong></span>
                     </div>
                   </div>
                 ` : ""}
 
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px; flex-wrap: wrap; gap: 6px;">
                   <div style="font-size: 0.70rem; color: var(--otis-text-muted);">
-                    Solar Forecast: <strong>${(arbitrage.daily_solar_forecast_kwh || (solarInfo.production_w ? (solarInfo.production_w * 6 / 1000) : 24.0)).toFixed(1)} kWh</strong> • Baseline Load: <strong>${arbitrage.baseline_load_kw || 1.0} kW</strong>
+                    Solar Forecast: <strong>${Number(arbitrage.daily_solar_forecast_kwh || (solarInfo.production_w ? (solarInfo.production_w * 6 / 1000) : 24.0)).toFixed(1)} kWh</strong> • Baseline Load: <strong>${Number(arbitrage.baseline_load_kw || 1.0)} kW</strong>
                   </div>
                   <div>
                     <button type="button" class="btn-toolbar" id="btn-optimize-arbitrage-tab" style="padding: 4px 10px; font-size: 0.72rem; color: var(--otis-primary); border-color: var(--otis-primary);">
@@ -2679,7 +2679,21 @@ export const tabsMixin = {
     };
 
     // 2. Media / TV cards + Collapsible Pro Audio DSP Drawer
+    const isTvMediaPlayer = (eid) => {
+      const stObj = getSt(eid);
+      if (String(stObj?.attributes?.device_class || "").toLowerCase() === "tv") return true;
+      const hay = `${String(eid || "")} ${String(stObj?.attributes?.friendly_name || "")}`;
+      return /(?:^|[^a-z0-9])(tv|display|projector|theater|cinema|shield|apple_tv|roku|fire_tv|chromecast|webos|samsungtv|bravia|vizio)(?:$|[^a-z0-9])/i.test(hay);
+    };
     const assignedDsp = new Set();
+    Object.values(dspByPlayer).forEach((list) => {
+      if (Array.isArray(list)) list.forEach((d) => assignedDsp.add(d));
+    });
+    const nonTvPlayers = mediaPlayers.filter((eid) => !isTvMediaPlayer(eid));
+    const dspFallbackPlayer =
+      nonTvPlayers.find((eid) => /(control4|c4_amp|matrix_amp|amp|zone|speaker|audio|sonos|denon|yamaha|anthem|russound|htd|monoprice)/i.test(String(eid))) ||
+      nonTvPlayers[0] ||
+      null;
     const renderDspControl = (eid) => {
       const st = getSt(eid);
       const dom = String(eid).split(".")[0];
@@ -2742,11 +2756,10 @@ export const tabsMixin = {
       const isMuted = Boolean(attrs.is_volume_muted);
       const sources = Array.isArray(attrs.source_list) ? attrs.source_list : [];
       const curSource = String(attrs.source || "");
-      const isTv = /(tv|display|projector|theater|cinema|shield|apple_tv|roku)/i.test(String(eid));
+      const isTv = isTvMediaPlayer(eid);
 
-      const playerDsp = Array.isArray(dspByPlayer[eid]) ? [...dspByPlayer[eid]] : [];
-      playerDsp.forEach((d) => assignedDsp.add(d));
-      if (isPrimary) {
+      const playerDsp = !isTv && Array.isArray(dspByPlayer[eid]) ? [...dspByPlayer[eid]] : [];
+      if (!isTv && eid === dspFallbackPlayer) {
         dspEntities.forEach((d) => {
           if (!assignedDsp.has(d)) {
             playerDsp.push(d);

@@ -417,6 +417,20 @@ class LocalSystemBroker:
                 return False
         return False
 
+    def can_control_entity(self, caller: BrokerCaller, entity_id: str) -> bool:
+        """Return True if the caller has permission to control/mutate the given entity_id."""
+        if caller.is_admin:
+            return True
+        if caller.ha_user is None:
+            return False
+        perms = getattr(caller.ha_user, "permissions", None)
+        if perms is not None and hasattr(perms, "check_entity"):
+            try:
+                return bool(perms.check_entity(entity_id, "control"))
+            except Exception:
+                return False
+        return False
+
     def _build_area_maps(self) -> tuple[dict[str, str], dict[str, str]]:
         """Return (area_id -> area_name, entity_id -> area_id) maps from HA registries."""
         area_names: dict[str, str] = {}
@@ -869,8 +883,18 @@ class LocalSystemBroker:
     ) -> dict[str, Any]:
         domain = str(args.get("domain") or "").strip().lower()
         service = str(args.get("service") or "").strip().lower()
-        entity_id = str(args.get("entity_id") or "").strip()
+        raw_top_eid = args.get("entity_id")
         service_data = dict(args.get("data") or {}) if isinstance(args.get("data"), dict) else {}
+
+        if not caller.is_admin and (
+            caller.ha_user is None
+            or not isinstance(caller.user_id, str)
+            or not caller.user_id.strip()
+        ):
+            return {
+                "success": False,
+                "error": "Authenticated user context is required for broker service execution.",
+            }
 
         if not domain or not service:
             return {"success": False, "error": "Both 'domain' and 'service' are required."}
@@ -878,6 +902,11 @@ class LocalSystemBroker:
             return {
                 "success": False,
                 "error": f"Domain '{domain}' is not permitted for broker service execution.",
+            }
+        if domain == "otis_ai" and not caller.is_admin:
+            return {
+                "success": False,
+                "error": "Admin privileges required for otis_ai service execution.",
             }
 
         # Guard sensitive lock/alarm mutations per rules_manager
@@ -895,19 +924,48 @@ class LocalSystemBroker:
                 "error": "Alarm panel control requires explicit user confirmation.",
             }
 
-        # Verify entity actually exists in HA state machine before calling (prevents false success!)
+        # Collect all target entity IDs from top-level args AND nested service_data
+        target_eids: list[str] = []
+        for candidate in (raw_top_eid, service_data.get("entity_id")):
+            if isinstance(candidate, str) and candidate.strip():
+                eid_s = candidate.strip()
+                if eid_s not in target_eids:
+                    target_eids.append(eid_s)
+            elif isinstance(candidate, (list, tuple)):
+                for item in candidate:
+                    if isinstance(item, str) and item.strip():
+                        eid_s = item.strip()
+                        if eid_s not in target_eids:
+                            target_eids.append(eid_s)
+
+        if not target_eids and domain == "script" and service not in ("turn_on", "turn_off", "toggle", "reload"):
+            target_eids.append(f"script.{service}")
+
+        if not target_eids and not caller.is_admin:
+            return {
+                "success": False,
+                "error": "Admin privileges or an explicit permitted entity_id are required.",
+            }
+
+        # Verify every target entity exists in HA state machine and caller has control permission
         state_before: str | None = None
-        if entity_id:
-            if not self.can_read_entity(caller, entity_id):
-                return {"success": False, "error": f"Permission denied for '{entity_id}'."}
-            st_before = self.hass.states.get(entity_id) if hasattr(self.hass.states, "get") else None
+        entity_id = target_eids[0] if target_eids else ""
+        for idx, t_eid in enumerate(target_eids):
+            if not self.can_control_entity(caller, t_eid):
+                return {"success": False, "error": f"Permission denied for '{t_eid}'."}
+            st_before = self.hass.states.get(t_eid) if hasattr(self.hass.states, "get") else None
             if st_before is None:
                 return {
                     "success": False,
-                    "error": f"Entity '{entity_id}' does not exist in Home Assistant.",
+                    "error": f"Entity '{t_eid}' does not exist in Home Assistant.",
                 }
-            state_before = str(st_before.state)
-            service_data["entity_id"] = entity_id
+            if idx == 0:
+                state_before = str(st_before.state)
+
+        if isinstance(raw_top_eid, str) and raw_top_eid.strip():
+            service_data["entity_id"] = raw_top_eid.strip()
+        elif isinstance(raw_top_eid, (list, tuple)) and target_eids:
+            service_data["entity_id"] = list(target_eids)
 
         try:
             await self.hass.services.async_call(

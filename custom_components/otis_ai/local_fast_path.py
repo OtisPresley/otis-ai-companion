@@ -6,6 +6,7 @@ zero hardcoded entity IDs or room names).
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 import re
 from typing import Any
@@ -847,6 +848,12 @@ def is_idle_media_cleanup_query(text: str) -> bool:
     return has_verb and has_qual and has_noun
 
 
+def _is_auth_active(hass: Any) -> bool:
+    """Return True when Home Assistant's auth manager is active on hass."""
+    auth = getattr(hass, "auth", None)
+    return bool(auth is not None and asyncio.iscoroutinefunction(getattr(auth, "async_get_user", None)))
+
+
 def _filter_media_states_for_scope(
     hass: HomeAssistant,
     capability_map: dict[str, Any] | None,
@@ -858,6 +865,17 @@ def _filter_media_states_for_scope(
     states_api = getattr(hass, "states", None)
     if not states_api or not hasattr(states_api, "async_all"):
         return []
+
+    auth_active = _is_auth_active(hass)
+    if ha_user is None:
+        if auth_active:
+            return []
+        is_admin = True
+        perms = None
+    else:
+        is_admin = bool(getattr(ha_user, "is_admin", False) or getattr(ha_user, "is_owner", False))
+        perms = getattr(ha_user, "permissions", None)
+
     try:
         all_mp = list(states_api.async_all("media_player"))
     except TypeError:
@@ -870,9 +888,6 @@ def _filter_media_states_for_scope(
         for r_id, _, r_info in matched_rooms:
             allowed_eids.update(_collect_room_entity_ids(r_id, r_info, entities_list_all))
 
-    is_admin = ha_user is None or bool(getattr(ha_user, "is_admin", False))
-    perms = getattr(ha_user, "permissions", None) if ha_user is not None else None
-
     result: list[Any] = []
     for st in sorted(all_mp, key=lambda s: str(getattr(s, "entity_id", ""))):
         eid = str(getattr(st, "entity_id", ""))
@@ -880,7 +895,9 @@ def _filter_media_states_for_scope(
             continue
         if allowed_eids is not None and eid.lower() not in allowed_eids:
             continue
-        if not is_admin and perms is not None and hasattr(perms, "check_entity"):
+        if not is_admin:
+            if perms is None or not hasattr(perms, "check_entity"):
+                continue
             try:
                 if not perms.check_entity(eid, permission_policy):
                     continue
@@ -1005,6 +1022,13 @@ async def async_cleanup_idle_media_players(
     ha_user: Any = None,
 ) -> tuple[str, str]:
     """Deterministically turn off idle/standby/unused media players while sparing active ones."""
+    uid = getattr(context, "user_id", None) if context is not None else None
+    if _is_auth_active(hass) and (not isinstance(uid, str) or not uid.strip() or ha_user is None):
+        return (
+            "🔒 Authentication is required to control media players.",
+            "Unauthenticated idle media cleanup blocked",
+        )
+
     include_paused = "paused" in str(text or "").lower()
     target_states = {"idle", "standby", "on"} | ({"paused"} if include_paused else set())
 

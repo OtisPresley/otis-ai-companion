@@ -1144,7 +1144,7 @@ export const modalsMixin = {
             <div class="rules-setting-desc">Maximum seconds Otis will wait for cloud LLM reasoning before transparently cascading to the next agent or local edge LLM.</div>
           </div>
           <div style="display: flex; align-items: center; gap: 10px; width: 100%;">
-            <input type="number" id="rules-input-reasoning-timeout" min="10" max="300" step="5" value="${rules.reasoning_timeout || (this._capabilityMap && this._capabilityMap.reasoning_timeout) || (this._config && this._config.reasoning_timeout) || 60}" style="width: 90px; padding: 6px 10px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+            <input type="number" id="rules-input-reasoning-timeout" min="10" max="300" step="5" value="${Number(rules.reasoning_timeout || (this._capabilityMap && this._capabilityMap.reasoning_timeout) || (this._config && this._config.reasoning_timeout) || 60)}" style="width: 90px; padding: 6px 10px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
             <span style="font-size: 0.78rem; color: var(--otis-text-muted);">seconds (default: 60s)</span>
           </div>
           <div style="font-size: 0.72rem; color: var(--otis-text-muted);">

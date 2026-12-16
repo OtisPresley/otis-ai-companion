@@ -43,6 +43,9 @@
           "gemini_api_key": "Gemini API Key (Optional)"
         }
       }
+    },
+    "error": {
+      "invalid_url": "Enter a valid HTTP/HTTPS URL (no embedded credentials or link-local/metadata addresses)."
     }
   }
 }

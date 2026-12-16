@@ -7,6 +7,19 @@ All notable changes to the Otis AI Companion integration are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-15
+
+### 🔒 Security & HACS Compliance
+- **🌐 Shared `aiohttp` Session (`github_client.py`, `__init__.py`)**: Switched `OtisIssueReporterView` and `github_client` to Home Assistant's `async_get_clientsession(hass)` instead of ad-hoc `aiohttp.ClientSession()` instances.
+- **🧹 Complete `async_unload_entry` Cleanup (`__init__.py`)**: Respects `async_unload_platforms()` return value and removes all 97 registered `otis_ai` services on final unload.
+- **🛡️ Fail-Closed RBAC & Lock Confirmation (`local_fast_path.py`, `local_system_broker.py`, `__init__.py`)**: Enforces fail-closed auth and `"control"` permissions on idle media cleanup, nested `data.entity_id` / area / `otis_ai` broker service calls, camera audit queries, shared Co-Pilot rule teaching, and direct `lock`/`alarm_control_panel` control.
+- **🔐 OptionsFlow SSRF & Secret Masking (`config_flow.py`, `strings.json`, `translations/en.json`)**: Validates `local_llm_url` via `validate_outbound_endpoint()` and masks/preserves `gemini_api_key` as `"[REDACTED]"`.
+- **🧼 Frontend Escaping & Numeric Coercion (`card-tabs.js`, `card-modals.js`)**: Escaped `arbitrage.current_action` and coerced energy/EV/timeout numeric values with `Number(...)`.
+
+### 🐛 Fixed
+- **🎛️ Control4 Media Player DSP & TV Cards (`room_canvas.py`, `card-tabs.js`)**: Excluded TV/display `media_player` entities from Matrix/Control4 DSP ownership so DSP controls attach only to audio zone/amp players.
+- **🖼️ Dashboard Restyler Extra Config (`dashboard_restyler.py`)**: Preserved extra top-level and view-level dashboard keys (such as `wallpanel`, `kiosk_mode`, `swipe_nav`, `background`, and `visible`) during conversion.
+
 ## [0.5.0] - 2026-12-15
 
 ### ✨ Added

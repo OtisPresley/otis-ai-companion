@@ -577,6 +577,27 @@ async def _async_is_admin_context(hass: HomeAssistant, context: Any) -> bool:
     return False
 
 
+async def _async_resolve_caller_user(hass: HomeAssistant, context: Any) -> tuple[Any, bool, bool]:
+    """Resolve (ha_user, is_admin, auth_active) from a conversation or service context."""
+    auth = getattr(hass, "auth", None)
+    auth_active = bool(auth is not None and asyncio.iscoroutinefunction(getattr(auth, "async_get_user", None)))
+    user_id = getattr(context, "user_id", None) if context is not None else None
+    if not isinstance(user_id, str) or not user_id.strip():
+        return None, False, auth_active
+    if auth and hasattr(auth, "async_get_user"):
+        try:
+            res = auth.async_get_user(user_id)
+            user = await res if asyncio.iscoroutine(res) or hasattr(res, "__await__") else res
+            is_admin = bool(
+                user is not None
+                and (getattr(user, "is_admin", False) or getattr(user, "is_owner", False))
+            )
+            return user, is_admin, auth_active
+        except Exception:
+            return None, False, auth_active
+    return None, False, auth_active
+
+
 
 MAX_UPLOAD_SIZE_BYTES = 3 * 1024 * 1024 * 1024  # 3 GB aggregate upload limit (streamed to disk, never buffered in RAM)
 MAX_UPLOAD_CLIPS = 5  # Maximum clips allowed per walkthrough upload
@@ -1122,14 +1143,14 @@ class OtisIssueReporterView(HomeAssistantView):
             return web.json_response({"success": True, "audit": audit})
         elif action == "device_code":
             client_id = str(request.query.get("client_id") or GITHUB_CLIENT_ID).strip()
-            dc = await request_device_code(client_id)
+            dc = await request_device_code(client_id, hass=self.hass)
             if dc:
                 return web.json_response({"success": True, "device_code": dc})
             return web.json_response({"success": False, "error": "Failed to request device code"}, status=502)
         elif action == "poll_token":
             device_code = str(request.query.get("device_code") or "").strip()
             client_id = str(request.query.get("client_id") or GITHUB_CLIENT_ID).strip()
-            tok_res = await check_device_token(client_id=client_id, device_code=device_code)
+            tok_res = await check_device_token(client_id=client_id, device_code=device_code, hass=self.hass)
             return web.json_response(tok_res)
         elif action == "tracked_issues":
             if not self.log_monitor:
@@ -1139,7 +1160,7 @@ class OtisIssueReporterView(HomeAssistantView):
             repo = str(request.query.get("repo") or DEFAULT_GITHUB_REPO).strip()
             issue_num = int(request.query.get("issue_number") or 0)
             token = str(request.query.get("token") or "").strip()
-            issue_data = await get_github_issue(repo=repo, issue_number=issue_num, token=token)
+            issue_data = await get_github_issue(repo=repo, issue_number=issue_num, token=token, hass=self.hass)
             return web.json_response({"success": True, "issue": issue_data})
         return web.json_response({"success": False, "error": f"Unknown action: {action}"}, status=400)
 
@@ -1173,6 +1194,7 @@ class OtisIssueReporterView(HomeAssistantView):
                 title=title,
                 body=body_text,
                 labels=labels,
+                hass=self.hass,
             )
             if create_res.get("success"):
                 await self.log_monitor.async_track_issue(
@@ -3941,7 +3963,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_CONFIGURE_VOICE_SATELLITE, handle_configure_voice_satellite, True),
         (SERVICE_ARBITRATE_SATELLITE_AUDIO, handle_arbitrate_satellite_audio, False),
     ]
+    registered_services: set[str] = hass.data[DOMAIN].setdefault("registered_services", set())
     for svc_name, svc_handler, is_admin_only in service_specs:
+        registered_services.add(svc_name)
         if is_admin_only:
             _register_admin_service(
                 hass, DOMAIN, svc_name, svc_handler, supports_response=SupportsResponse.OPTIONAL
@@ -4168,6 +4192,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         handle_upgrade_automation_best_practices,
         supports_response=SupportsResponse.OPTIONAL,
     )
+    registered_services.update({
+        SERVICE_COPILOT_TUNE_RULE,
+        SERVICE_COPILOT_SET_ALIAS,
+        SERVICE_COPILOT_SET_CONDITION_TEMPLATE,
+        SERVICE_COPILOT_MANAGE_FACT,
+        SERVICE_NOTIFY,
+        SERVICE_RESTYLE_DASHBOARD,
+        SERVICE_RESTORE_DASHBOARD_BACKUP,
+        SERVICE_AUDIT_HOME_BLUEPRINT,
+        SERVICE_CATEGORIZE_AUTOMATIONS,
+        SERVICE_UPGRADE_AUTOMATION_BEST_PRACTICES,
+    })
 
     # Listen for service calls targeting switch.otis_audio_follow and switch.otis_voice_announcements
     async def _on_service_call_switches(event):
@@ -4217,8 +4253,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     _LOGGER.debug("Unloading Otis AI Companion entry: %s", entry.entry_id)
-    if entry.entry_id in hass.data[DOMAIN]:
-        entry_data = hass.data[DOMAIN].pop(entry.entry_id)
+    unload_ok = True
+    if hasattr(hass, "config_entries") and hasattr(hass.config_entries, "async_unload_platforms"):
+        res = hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+            unload_ok = bool(await res)
+        elif isinstance(res, bool):
+            unload_ok = res
+
+    if not unload_ok:
+        return False
+
+    domain_store = hass.data.get(DOMAIN, {}) if hasattr(hass, "data") and isinstance(hass.data, dict) else {}
+    if entry.entry_id in domain_store:
+        entry_data = domain_store.pop(entry.entry_id)
         sc_unsub = entry_data.get("service_call_unsub")
         if callable(sc_unsub):
             try:
@@ -4241,41 +4289,26 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if fm and hasattr(fm, "async_stop_background_sync"):
             await fm.async_stop_background_sync()
 
-    if hasattr(hass, "config_entries") and hasattr(hass.config_entries, "async_unload_platforms"):
-        try:
-            await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-        except Exception as plat_err:
-            _LOGGER.debug("Could not unload platforms: %s", plat_err)
-
-    # Remove services if no other entries exist
-    if not hass.data[DOMAIN]:
-        for srv in (
-            SERVICE_GET_CAPABILITY_MAP,
-            SERVICE_GET_SUGGESTIONS,
-            SERVICE_APPLY_SUGGESTION,
-            SERVICE_CHAT,
-            SERVICE_GET_SPATIAL_MAP,
-            SERVICE_UPDATE_SPATIAL_MAP,
-            SERVICE_GENERATE_FLOORPLAN,
-            SERVICE_RECALCULATE_FLOORPLAN,
-            SERVICE_UPDATE_FLOORPLAN_LAYOUT,
-            SERVICE_PIN_FLOORPLAN_ENTITY,
-            SERVICE_UNPIN_FLOORPLAN_ENTITY,
-            SERVICE_GET_USER_RULES,
-            SERVICE_SET_USER_RULES,
-            SERVICE_DISMISS_RECOMMENDATION,
-            SERVICE_HIDE_RECOMMENDATION,
-            SERVICE_RESTORE_RECOMMENDATION,
-            SERVICE_RESET_DISMISSED_RECOMMENDATIONS,
-            SERVICE_DUCK_MEDIA,
-            SERVICE_RESTORE_MEDIA,
-            SERVICE_GET_VOICE_ASSIST_STATUS,
-            SERVICE_TEST_LOCAL_LLM,
-            SERVICE_BENCHMARK_LOCAL_LLM,
-        ):
-            if hass.services.has_service(DOMAIN, srv):
+    # Remove all registered domain services when no active config entries remain
+    has_remaining_entries = any(
+        isinstance(val, dict) and "agent" in val
+        for key, val in domain_store.items()
+        if key not in ("sessions", "registered_services")
+    )
+    if not has_remaining_entries:
+        services_to_remove: set[str] = set(domain_store.pop("registered_services", set()) or set())
+        if hasattr(hass, "services") and hasattr(hass.services, "async_services"):
+            try:
+                live_svcs = hass.services.async_services()
+                if isinstance(live_svcs, dict) and isinstance(live_svcs.get(DOMAIN), dict):
+                    services_to_remove.update(live_svcs[DOMAIN].keys())
+            except Exception:
+                pass
+        for srv in sorted(services_to_remove):
+            if hasattr(hass, "services") and hass.services.has_service(DOMAIN, srv):
                 _LOGGER.debug("Removing service: %s", srv)
                 hass.services.async_remove(DOMAIN, srv)
+        domain_store.pop("copilot_engine", None)
 
     _LOGGER.info("Otis AI Companion entry unloaded successfully")
     return True
@@ -5602,8 +5635,30 @@ class OtisAIConversationAgent(AbstractAgent):
             "check cameras", "check security cameras", "analyze camera", "camera audit",
             "check front door", "check doorbell", "security audit"
         )):
+            cam_user, cam_is_admin, cam_auth_active = await _async_resolve_caller_user(
+                self.hass, getattr(user_input, "context", None)
+            )
+            if cam_auth_active and cam_user is None and not cam_is_admin:
+                return self._create_response(
+                    user_input,
+                    "🔒 You do not have permission to inspect security cameras.",
+                )
             fire_progress("domain", "Auditing Cameras", "Capturing snapshots and evaluating scene tags")
             cams = await self.vision_manager.async_get_cameras()
+            if cam_auth_active and not cam_is_admin:
+                perms = getattr(cam_user, "permissions", None)
+                if perms is None or not hasattr(perms, "check_entity"):
+                    cams = []
+                else:
+                    cams = [
+                        c for c in cams
+                        if c.get("entity_id") and perms.check_entity(c["entity_id"], "read")
+                    ]
+                if not cams:
+                    return self._create_response(
+                        user_input,
+                        "🔒 You do not have permission to inspect security cameras.",
+                    )
             if not cams:
                 return self._create_response(user_input, "No security cameras discovered in Home Assistant.")
             target_cam = next((c for c in cams if c.get("is_doorbell") or c.get("is_perimeter")), cams[0])
@@ -6536,6 +6591,24 @@ class OtisAIConversationAgent(AbstractAgent):
             c_type = control_resolution.get("type")
             c_action = control_resolution.get("action")
             user_ctx = getattr(user_input, "context", None)
+            ctrl_user, ctrl_is_admin, ctrl_auth_active = await _async_resolve_caller_user(self.hass, user_ctx)
+            if ctrl_auth_active and ctrl_user is None and not ctrl_is_admin:
+                speech = "🔒 Authentication is required to control Home Assistant devices."
+                session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                session_data["last_failover_occurred"] = False
+                fire_progress("agent_resolution", "Resolved by Otis Security Guardrail", "Unauthenticated direct control blocked")
+                self._record_turn(session_data, user_input.text, speech)
+                return self._create_response(user_input, speech)
+
+            active_rules = (
+                self.rules_manager.get_rules()
+                if getattr(self, "rules_manager", None) and hasattr(self.rules_manager, "get_rules")
+                else {}
+            )
+            if not isinstance(active_rules, dict):
+                active_rules = {}
+
             ctrl_kw: dict[str, Any] = {"blocking": True}
             if user_ctx is not None and type(user_ctx).__module__ != "unittest.mock":
                 ctrl_kw["context"] = user_ctx
@@ -6544,6 +6617,38 @@ class OtisAIConversationAgent(AbstractAgent):
                 s_domain = control_resolution.get("service_domain") or control_resolution.get("domain") or "homeassistant"
                 s_name = control_resolution.get("service_name") or c_action
                 dev_name = control_resolution.get("name") or eid
+                if (s_domain == "lock" or str(eid).startswith("lock.")) and active_rules.get("require_lock_confirmation", True):
+                    speech = f"🔒 Lock control for {dev_name} requires explicit confirmation per your Otis safety rules."
+                    session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                    session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                    session_data["last_failover_occurred"] = False
+                    fire_progress("agent_resolution", "Resolved by Otis Security Guardrail", "Lock confirmation guardrail enforced")
+                    self._record_turn(session_data, user_input.text, speech)
+                    return self._create_response(user_input, speech)
+                if (s_domain == "alarm_control_panel" or str(eid).startswith("alarm_control_panel.")) and active_rules.get("require_security_confirmation", True):
+                    speech = f"🔒 Security panel control for {dev_name} requires explicit confirmation per your Otis safety rules."
+                    session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                    session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                    session_data["last_failover_occurred"] = False
+                    fire_progress("agent_resolution", "Resolved by Otis Security Guardrail", "Security confirmation guardrail enforced")
+                    self._record_turn(session_data, user_input.text, speech)
+                    return self._create_response(user_input, speech)
+                if ctrl_auth_active and not ctrl_is_admin:
+                    perms = getattr(ctrl_user, "permissions", None)
+                    permitted = False
+                    if perms is not None and hasattr(perms, "check_entity"):
+                        try:
+                            permitted = bool(perms.check_entity(eid, "control"))
+                        except Exception:
+                            permitted = False
+                    if not permitted:
+                        speech = f"🔒 You do not have permission to control {dev_name}."
+                        session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                        session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                        session_data["last_failover_occurred"] = False
+                        fire_progress("agent_resolution", "Resolved by Otis Security Guardrail", f"Entity control denied for {eid}")
+                        self._record_turn(session_data, user_input.text, speech)
+                        return self._create_response(user_input, speech)
                 try:
                     await self.hass.services.async_call(
                         s_domain,
@@ -6597,6 +6702,40 @@ class OtisAIConversationAgent(AbstractAgent):
                         pct_val = max(1, min(100, int(pct_match.group(1))))
                         svc_data["brightness_pct"] = pct_val
                         pct_note = f" to {pct_val}%"
+
+                if ctrl_auth_active and not ctrl_is_admin:
+                    perms = getattr(ctrl_user, "permissions", None)
+                    allowed_domains = (
+                        {target_domain}
+                        if target_domain != "homeassistant"
+                        else {"light", "switch", "fan", "media_player"}
+                    )
+                    area_eids = [
+                        str(ent["entity_id"])
+                        for ent in (capability_map.get("entities") or [])
+                        if isinstance(ent, dict)
+                        and ent.get("area_id") == aid
+                        and ent.get("entity_id")
+                        and str(ent.get("domain") or str(ent["entity_id"]).split(".", 1)[0]) in allowed_domains
+                    ]
+                    permitted_eids: list[str] = []
+                    if perms is not None and hasattr(perms, "check_entity"):
+                        for cand_eid in area_eids:
+                            try:
+                                if perms.check_entity(cand_eid, "control"):
+                                    permitted_eids.append(cand_eid)
+                            except Exception:
+                                continue
+                    if not permitted_eids:
+                        speech = f"🔒 You do not have permission to control {target_noun} in the {aname}."
+                        session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                        session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                        session_data["last_failover_occurred"] = False
+                        fire_progress("agent_resolution", "Resolved by Otis Security Guardrail", f"Area control denied for {aid}")
+                        self._record_turn(session_data, user_input.text, speech)
+                        return self._create_response(user_input, speech)
+                    svc_data.pop("area_id", None)
+                    svc_data["entity_id"] = permitted_eids
 
                 try:
                     await self.hass.services.async_call(
@@ -7140,8 +7279,13 @@ class OtisAIConversationAgent(AbstractAgent):
 
         ha_version = getattr(getattr(self.hass, "config", None), "version", None) or "2026.11"
         await self.copilot_engine.async_load()
+        _, rule_is_admin, rule_auth_active = await _async_resolve_caller_user(
+            self.hass, getattr(user_input, "context", None)
+        )
         captured_pre_rules: list[dict[str, Any]] = []
-        if intent_cls["is_critique_or_question"] or intent_cls["is_rejection"]:
+        if (not rule_auth_active or rule_is_admin) and (
+            intent_cls["is_critique_or_question"] or intent_cls["is_rejection"]
+        ):
             captured_pre_rules = await self.copilot_engine.async_capture_user_correction(
                 user_text=user_input.text,
                 hass=self.hass,
@@ -7221,6 +7365,14 @@ class OtisAIConversationAgent(AbstractAgent):
                 )
             )
             if is_pure_teaching:
+                if rule_auth_active and not rule_is_admin:
+                    speech = "🔒 Administrator privileges are required to modify shared Otis behavioral rules."
+                    session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                    session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                    session_data["last_failover_occurred"] = False
+                    fire_progress("agent_resolution", "Resolved by Otis Security Guardrail", "Admin check enforced for rule teaching")
+                    self._record_turn(session_data, user_input.text, speech)
+                    return self._create_response(user_input, speech)
                 learned_now = await self.copilot_engine.async_capture_user_correction(
                     user_text=user_input.text,
                     hass=self.hass,

@@ -35,6 +35,7 @@ from .const import (
     DEFAULT_LOCAL_LLM_MODEL,
     DEFAULT_LOCAL_MAX_TOKENS,
     DEFAULT_CAMERA_STREAM_STRATEGY,
+    validate_outbound_endpoint,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -210,14 +211,30 @@ class OtisAIOptionsFlowHandler(config_entries.OptionsFlow):
         self, user_input: dict[str, any] | None = None
     ) -> FlowResult:
         """Manage the options."""
-        if user_input is not None:
-            merged_options = dict(self._config_entry.options)
-            merged_options.pop(CONF_CONVERSATION_AGENT, None)
-            merged_options.update(user_input)
-            return self.async_create_entry(title="", data=merged_options)
-
         options = self._config_entry.options
         data = self._config_entry.data
+        existing_api_key = str(options.get(CONF_GEMINI_API_KEY) or data.get(CONF_GEMINI_API_KEY) or "")
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            raw_llm_url = str(user_input.get(CONF_LOCAL_LLM_URL, "")).strip()
+            if raw_llm_url:
+                try:
+                    cleaned_url = validate_outbound_endpoint(raw_llm_url, is_url=True)
+                    user_input = {**user_input, CONF_LOCAL_LLM_URL: cleaned_url}
+                except ValueError:
+                    errors[CONF_LOCAL_LLM_URL] = "invalid_url"
+
+            if not errors:
+                merged_options = dict(self._config_entry.options)
+                merged_options.pop(CONF_CONVERSATION_AGENT, None)
+                merged_options.update(user_input)
+                if merged_options.get(CONF_GEMINI_API_KEY) == "[REDACTED]":
+                    if existing_api_key:
+                        merged_options[CONF_GEMINI_API_KEY] = existing_api_key
+                    else:
+                        merged_options.pop(CONF_GEMINI_API_KEY, None)
+                return self.async_create_entry(title="", data=merged_options)
 
         active_llm_url = options.get(CONF_LOCAL_LLM_URL, data.get(CONF_LOCAL_LLM_URL, DEFAULT_LOCAL_LLM_URL))
         active_llm_model = options.get(CONF_LOCAL_LLM_MODEL, data.get(CONF_LOCAL_LLM_MODEL, DEFAULT_LOCAL_LLM_MODEL))
@@ -287,7 +304,7 @@ class OtisAIOptionsFlowHandler(config_entries.OptionsFlow):
             ): cv.boolean,
             vol.Optional(
                 CONF_GEMINI_API_KEY,
-                description={"suggested_value": options.get(CONF_GEMINI_API_KEY, data.get(CONF_GEMINI_API_KEY, ""))},
+                description={"suggested_value": "[REDACTED]" if existing_api_key else ""},
             ): selector({"text": {"type": "password"}}),
         }
 
@@ -296,4 +313,5 @@ class OtisAIOptionsFlowHandler(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=schema,
+            errors=errors,
         )
