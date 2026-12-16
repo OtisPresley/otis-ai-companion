@@ -32,6 +32,34 @@ DEFAULT_RULES: dict[str, Any] = {
     "quiet_hours_start": "22:00",
     "quiet_hours_end": "07:00",
     "quiet_hours_volume": 25,
+    "notification_intake_enabled": True,
+    "notification_intake_system_log": True,
+    "notification_intake_automation_failures": True,
+    "notification_intake_startup": True,
+    "notification_intake_backups": True,
+    "notification_intake_updates": True,
+    "notification_intake_integrations": True,
+    "notification_intake_recorder": True,
+    "notification_intake_cooldown_seconds": 300,
+    "announcements_enabled": True,
+    "announcement_auto_categories": [
+        "critical",
+        "security",
+        "doorbell",
+        "reminder",
+        "appliance_done",
+    ],
+    "announcement_tts_player": "",
+    "announcement_tts_service": "tts.cloud_say",
+    "announcement_tts_volume": 0.65,
+    "announcement_zones": [],
+    "announcement_excluded_zones": [],
+    "announcement_zone_source_name": "",
+    "announcement_pause_targets": [],
+    "announcement_restore_state": True,
+    "announcement_quiet_sensor": "",
+    "announcement_suppress_when_no_humans_home": True,
+    "announcement_pet_entities": [],
     "audio_follow_enabled": True,
     "predictive_preconditioning_enabled": False,
     "preferred_speaker": "",
@@ -220,6 +248,23 @@ class BehavioralRulesManager:
             merged["require_security_confirmation"] = bool(merged["require_security_confirmation"])
         if "quiet_hours_enabled" in merged:
             merged["quiet_hours_enabled"] = bool(merged["quiet_hours_enabled"])
+        for intake_key in (
+            "notification_intake_enabled",
+            "notification_intake_system_log",
+            "notification_intake_automation_failures",
+            "notification_intake_startup",
+            "notification_intake_backups",
+            "notification_intake_updates",
+            "notification_intake_integrations",
+            "notification_intake_recorder",
+        ):
+            if intake_key in merged:
+                merged[intake_key] = bool(merged[intake_key])
+        if "notification_intake_cooldown_seconds" in merged:
+            try:
+                merged["notification_intake_cooldown_seconds"] = max(0, min(86400, int(merged["notification_intake_cooldown_seconds"])))
+            except (ValueError, TypeError):
+                merged["notification_intake_cooldown_seconds"] = 300
         if "quiet_hours_volume" in merged:
             try:
                 merged["quiet_hours_volume"] = max(0, min(100, int(merged["quiet_hours_volume"])))

@@ -102,14 +102,65 @@ def classify_automation_category(
     return "System & Maintenance"
 
 
+SUPPORTED_CATEGORY_SCOPES: tuple[str, ...] = ("automation", "script", "scene")
+
+
+def _collect_scope_entries(hass: HomeAssistant, ent_reg: Any, scope: str) -> list[tuple[str, Any]]:
+    """Collect entity registry entries deterministically for a given HA domain/scope."""
+    prefix = f"{scope}."
+    entries: list[tuple[str, Any]] = []
+    ent_map = getattr(ent_reg, "entities", None)
+    if isinstance(ent_map, dict):
+        for eid, entry in sorted(ent_map.items()):
+            if str(eid).startswith(prefix):
+                entries.append((str(eid), entry))
+    elif hasattr(hass, "states") and hasattr(hass.states, "async_all"):
+        for st in sorted(hass.states.async_all(scope), key=lambda s: str(getattr(s, "entity_id", ""))):
+            eid = str(getattr(st, "entity_id", ""))
+            entry = ent_reg.async_get(eid) if hasattr(ent_reg, "async_get") else None
+            if entry is not None:
+                entries.append((eid, entry))
+    return entries
+
+
+def count_uncategorized_items(
+    hass: HomeAssistant,
+    *,
+    scopes: tuple[str, ...] | list[str] = SUPPORTED_CATEGORY_SCOPES,
+) -> dict[str, Any]:
+    """Count automations, scripts, and scenes lacking a native HA category (read-only)."""
+    if er is None or not hasattr(er, "async_get"):
+        return {"total": 0, "by_scope": {}}
+    try:
+        ent_reg = er.async_get(hass)
+    except Exception:
+        return {"total": 0, "by_scope": {}}
+
+    by_scope: dict[str, int] = {}
+    total = 0
+    for raw_scope in scopes:
+        scope = str(raw_scope or "").strip().lower()
+        if scope not in SUPPORTED_CATEGORY_SCOPES:
+            continue
+        uncat = 0
+        for _eid, reg_ent in _collect_scope_entries(hass, ent_reg, scope):
+            cur_cats = dict(getattr(reg_ent, "categories", None) or {})
+            if not cur_cats.get(scope):
+                uncat += 1
+        by_scope[scope] = uncat
+        total += uncat
+    return {"total": total, "by_scope": by_scope}
+
+
 async def async_categorize_automations(
     hass: HomeAssistant,
     *,
     dry_run: bool = False,
     overwrite_existing: bool = False,
     raw_configs: dict[str, dict[str, Any]] | None = None,
+    scopes: tuple[str, ...] | list[str] = SUPPORTED_CATEGORY_SCOPES,
 ) -> dict[str, Any]:
-    """Auto-assign HA native automation categories via ``category_registry`` + ``entity_registry``."""
+    """Auto-assign HA native categories across automations, scripts, and scenes via ``category_registry`` + ``entity_registry``."""
     if cr is None:
         return {
             "success": False,
@@ -119,78 +170,98 @@ async def async_categorize_automations(
     cat_reg = cr.async_get(hass)
     ent_reg = er.async_get(hass)
 
-    existing_cats: dict[str, str] = {}
-    for cat in cat_reg.async_list_categories(scope="automation"):
-        name = str(getattr(cat, "name", "") or "").strip()
-        cid = str(getattr(cat, "category_id", "") or "").strip()
-        if name and cid:
-            existing_cats[name.lower()] = cid
-
-    # Collect automation entities deterministically
-    auto_entries: list[tuple[str, Any]] = []
-    ent_map = getattr(ent_reg, "entities", None)
-    if isinstance(ent_map, dict):
-        for eid, entry in sorted(ent_map.items()):
-            if str(eid).startswith("automation."):
-                auto_entries.append((str(eid), entry))
-    elif hasattr(hass, "states") and hasattr(hass.states, "async_all"):
-        for st in sorted(hass.states.async_all("automation"), key=lambda s: str(getattr(s, "entity_id", ""))):
-            eid = str(getattr(st, "entity_id", ""))
-            entry = ent_reg.async_get(eid) if hasattr(ent_reg, "async_get") else None
-            if entry is not None:
-                auto_entries.append((eid, entry))
+    norm_scopes = [
+        str(s or "").strip().lower()
+        for s in (scopes or SUPPORTED_CATEGORY_SCOPES)
+        if str(s or "").strip().lower() in SUPPORTED_CATEGORY_SCOPES
+    ] or list(SUPPORTED_CATEGORY_SCOPES)
 
     categories_created: list[str] = []
     assignments: list[dict[str, Any]] = []
     categorized_count = 0
     skipped_count = 0
+    total_automations = 0
+    total_items = 0
+    by_scope: dict[str, dict[str, int]] = {}
 
-    for eid, reg_ent in auto_entries:
-        cur_cats = dict(getattr(reg_ent, "categories", None) or {})
-        if cur_cats.get("automation") and not overwrite_existing:
-            skipped_count += 1
-            continue
+    for scope in norm_scopes:
+        existing_cats: dict[str, str] = {}
+        try:
+            for cat in cat_reg.async_list_categories(scope=scope):
+                name = str(getattr(cat, "name", "") or "").strip()
+                cid = str(getattr(cat, "category_id", "") or "").strip()
+                if name and cid:
+                    existing_cats[name.lower()] = cid
+        except Exception:
+            existing_cats = {}
 
-        st = hass.states.get(eid) if hasattr(hass, "states") and hasattr(hass.states, "get") else None
-        alias = str((getattr(st, "attributes", None) or {}).get("friendly_name") or getattr(reg_ent, "name", None) or "")
-        cfg = (raw_configs or {}).get(eid)
-        cat_name = classify_automation_category(eid, alias=alias, raw_config=cfg)
-        cat_key = cat_name.lower()
+        scope_entries = _collect_scope_entries(hass, ent_reg, scope)
+        if scope == "automation":
+            total_automations = len(scope_entries)
+        total_items += len(scope_entries)
+        scope_categorized = 0
+        scope_skipped = 0
 
-        cat_id = existing_cats.get(cat_key)
-        if not cat_id:
-            if dry_run:
-                cat_id = f"pending:{re.sub(r'[^a-z0-9]+', '_', cat_key).strip('_')}"
-                existing_cats[cat_key] = cat_id
-                categories_created.append(cat_name)
-            else:
-                created = cat_reg.async_create(
-                    scope="automation",
-                    name=cat_name,
-                    icon=CATEGORY_ICON_BY_NAME.get(cat_name, "mdi:tag"),
-                )
-                cat_id = str(getattr(created, "category_id", ""))
-                existing_cats[cat_key] = cat_id
-                categories_created.append(cat_name)
+        for eid, reg_ent in scope_entries:
+            cur_cats = dict(getattr(reg_ent, "categories", None) or {})
+            if cur_cats.get(scope) and not overwrite_existing:
+                skipped_count += 1
+                scope_skipped += 1
+                continue
 
-        if not dry_run:
-            updated_cats = {**cur_cats, "automation": cat_id}
-            ent_reg.async_update_entity(eid, categories=updated_cats)
+            st = hass.states.get(eid) if hasattr(hass, "states") and hasattr(hass.states, "get") else None
+            alias = str((getattr(st, "attributes", None) or {}).get("friendly_name") or getattr(reg_ent, "name", None) or "")
+            cfg = (raw_configs or {}).get(eid)
+            cat_name = classify_automation_category(eid, alias=alias, raw_config=cfg)
+            cat_key = cat_name.lower()
 
-        categorized_count += 1
-        assignments.append({
-            "entity_id": eid,
-            "alias": alias or eid,
-            "category": cat_name,
-            "category_id": cat_id,
-        })
+            cat_id = existing_cats.get(cat_key)
+            if not cat_id:
+                if dry_run:
+                    cat_id = f"pending:{re.sub(r'[^a-z0-9]+', '_', cat_key).strip('_')}"
+                    existing_cats[cat_key] = cat_id
+                    if cat_name not in categories_created:
+                        categories_created.append(cat_name)
+                else:
+                    created = cat_reg.async_create(
+                        scope=scope,
+                        name=cat_name,
+                        icon=CATEGORY_ICON_BY_NAME.get(cat_name, "mdi:tag"),
+                    )
+                    cat_id = str(getattr(created, "category_id", ""))
+                    existing_cats[cat_key] = cat_id
+                    if cat_name not in categories_created:
+                        categories_created.append(cat_name)
+
+            if not dry_run:
+                updated_cats = {**cur_cats, scope: cat_id}
+                ent_reg.async_update_entity(eid, categories=updated_cats)
+
+            categorized_count += 1
+            scope_categorized += 1
+            assignments.append({
+                "entity_id": eid,
+                "scope": scope,
+                "alias": alias or eid,
+                "category": cat_name,
+                "category_id": cat_id,
+            })
+
+        by_scope[scope] = {
+            "total": len(scope_entries),
+            "categorized": scope_categorized,
+            "skipped": scope_skipped,
+        }
 
     return {
         "success": True,
         "dry_run": dry_run,
-        "total_automations": len(auto_entries),
+        "scopes_processed": norm_scopes,
+        "total_automations": total_automations,
+        "total_items": total_items,
         "categorized_count": categorized_count,
         "skipped_already_categorized": skipped_count,
+        "by_scope": by_scope,
         "categories_created": categories_created,
         "assignments": assignments,
     }
@@ -249,6 +320,17 @@ def upgrade_automation_best_practices_surgically(
     else:
         return {"success": False, "error": "Unsupported automation input type."}
 
+    # Blueprint automations get their mode/triggers/conditions from the blueprint itself;
+    # injecting top-level mode: or conditions: can override blueprint behavior or cause HA setup errors.
+    if "use_blueprint" in orig_dict:
+        return {
+            "success": True,
+            "changed": False,
+            "changes": [],
+            "upgraded_dict": copy.deepcopy(orig_dict),
+            "upgraded_yaml": yaml.safe_dump(orig_dict, sort_keys=False, allow_unicode=True),
+        }
+
     live_presence, live_guards = _discover_presence_and_guards(hass)
     pres_map = presence_by_slug if presence_by_slug is not None else live_presence
     guards_map = available_guards if available_guards is not None else live_guards
@@ -293,6 +375,8 @@ def upgrade_automation_best_practices_surgically(
         changes.append({"kind": "add_mode", "value": chosen_mode})
 
     # 3. Surgical Guest / House-Mode guard insertion (never overwrites existing conditions)
+    # Strict safety filters so we NEVER break security/alarm, climate, outdoor, bedtime,
+    # maintenance, or normal room lighting/fan automations when Guest Mode is ON or Away/Sleep.
     if add_guards:
         cond_key = "conditions" if "conditions" in upgraded else ("condition" if "condition" in upgraded else "conditions")
         existing_conds_raw = upgraded.get(cond_key)
@@ -304,8 +388,41 @@ def upgrade_automation_best_practices_surgically(
             cond_list = []
 
         cond_hay = " ".join(s.lower() for s in _flatten_strings(cond_list))
-        is_away_or_off = any(k in hay for k in ("away", "not_home", "turn_off", "lock.lock", "alarm_arm_away"))
-        if guards_map.get("guest_mode") and is_away_or_off and "input_boolean.guest_mode" not in cond_hay:
+        alias_low = str(upgraded.get("alias") or "").lower()
+        trig_hay = " ".join(
+            s.lower() for s in _flatten_strings(upgraded.get("triggers") or upgraded.get("trigger") or [])
+        )
+        act_hay = " ".join(
+            s.lower() for s in _flatten_strings(upgraded.get("actions") or upgraded.get("action") or [])
+        )
+
+        # Never inject guest_mode/house_mode guards into security, alarm, climate, outdoor,
+        # bedtime/sleep, maintenance/startup, or already guest-aware automations.
+        is_excluded_domain = any(
+            k in alias_low
+            for k in (
+                "security", "alarm", "guard", "watchdog", "lock",
+                "climate", "thermostat", "sleep", "bed", "night",
+                "outside", "outdoor", "exterior", "backyard", "frontyard", "driveway", "patio", "pool",
+                "maintenance", "startup", "reboot", "backup", "update",
+                "guest", "notify", "notification", "cover", "shade", "blind", "fan",
+            )
+        )
+        # Only add guest_mode == off to genuine whole-house Away/Everyone-Left automations
+        is_whole_house_away = (
+            not is_excluded_domain
+            and any(k in trig_hay for k in ("person.", "zone.home", "not_home", "everyone"))
+            and any(k in act_hay for k in ("alarm_arm_away", "lock.lock", "light.turn_off"))
+            and any(k in (alias_low + " " + trig_hay) for k in ("away", "not_home", "leave", "nobody", "empty"))
+        )
+        # Only add house_mode in [Home, Guest] to indoor motion/presence light turn-on automations
+        is_indoor_motion_light_on = (
+            not is_excluded_domain
+            and any(k in trig_hay for k in ("otis_presence_", "_motion", "_occupancy"))
+            and "light.turn_on" in act_hay
+        )
+
+        if guards_map.get("guest_mode") and is_whole_house_away and "input_boolean.guest_mode" not in cond_hay:
             cond_list.append({
                 "condition": "state",
                 "entity_id": "input_boolean.guest_mode",
@@ -313,7 +430,7 @@ def upgrade_automation_best_practices_surgically(
             })
             upgraded[cond_key] = cond_list
             changes.append({"kind": "add_guest_mode_guard", "entity_id": "input_boolean.guest_mode"})
-        elif guards_map.get("house_mode") and is_presence_or_lighting and "input_select.house_mode" not in cond_hay:
+        elif guards_map.get("house_mode") and is_indoor_motion_light_on and "input_select.house_mode" not in cond_hay:
             cond_list.append({
                 "condition": "state",
                 "entity_id": "input_select.house_mode",
@@ -346,3 +463,89 @@ def upgrade_automation_best_practices_surgically(
         "upgraded_config": upgraded,
         "upgraded_yaml": dump_raw_yaml(upgraded),
     }
+
+
+_CATEGORIZE_VERB_PATTERNS: tuple[str, ...] = (
+    r"\b(?:auto[- ]?)?categoriz(?:e|ing)\b",
+    r"\bre[- ]?categoriz(?:e|ing)\b",
+    r"\bassign\s+(?:ha\s+|home\s+assistant\s+|native\s+)?categories\b",
+    r"\borganize\s+(?:my\s+|all\s+|the\s+)?(?:automations?|scripts?|scenes?)\s+into\s+categories\b",
+)
+
+_CATEGORIZE_TARGET_WORDS: tuple[str, ...] = (
+    "automation",
+    "automations",
+    "script",
+    "scripts",
+    "scene",
+    "scenes",
+    "uncategorized",
+)
+
+
+def is_categorize_automations_query(text: str) -> tuple[bool, dict[str, Any]]:
+    """Detect deterministic chat requests to categorize HA automations/scripts/scenes."""
+    low = (text or "").strip().lower()
+    if not low or len(low) > 220:
+        return False, {}
+    if not any(re.search(pat, low) for pat in _CATEGORIZE_VERB_PATTERNS):
+        return False, {}
+    if not any(re.search(rf"\b{w}\b", low) for w in _CATEGORIZE_TARGET_WORDS):
+        return False, {}
+
+    scopes: list[str] = []
+    if re.search(r"\bautomations?\b", low):
+        scopes.append("automation")
+    if re.search(r"\bscripts?\b", low):
+        scopes.append("script")
+    if re.search(r"\bscenes?\b", low):
+        scopes.append("scene")
+    if not scopes:
+        scopes = list(SUPPORTED_CATEGORY_SCOPES)
+
+    dry_run = bool(re.search(r"\b(dry[- ]?run|preview|without\s+applying|don'?t\s+apply|just\s+show)\b", low))
+    overwrite = bool(re.search(r"\b(overwrite|re[- ]?categoriz(?:e|ing)?|replace\s+existing|all\s+existing)\b", low))
+    return True, {
+        "scopes": scopes,
+        "dry_run": dry_run,
+        "overwrite_existing": overwrite,
+    }
+
+
+def format_categorize_automations_response(result: dict[str, Any]) -> str:
+    """Format an async_categorize_automations() result into a concise chat reply."""
+    if not isinstance(result, dict) or not result.get("success"):
+        err = (result or {}).get("error") if isinstance(result, dict) else "unknown error"
+        return f"Could not categorize items: {err}"
+
+    dry_run = bool(result.get("dry_run"))
+    cat_count = int(result.get("categorized_count") or 0)
+    skip_count = int(result.get("skipped_existing_count") or 0)
+    created = result.get("created_categories") or []
+    by_scope = result.get("by_scope") or {}
+    scopes = result.get("scopes") or list(SUPPORTED_CATEGORY_SCOPES)
+
+    scope_label = ", ".join(f"{s}s" for s in scopes)
+    if cat_count == 0:
+        return (
+            f"All {scope_label} already have native Home Assistant categories assigned "
+            f"({skip_count} existing item(s) preserved)."
+        )
+
+    verb = "Would assign" if dry_run else "Assigned"
+    lines = [f"{verb} native Home Assistant categories for **{cat_count}** item(s) across {scope_label}."]
+    if by_scope:
+        scope_parts = [
+            f"{s}s: {int(info.get('categorized') or 0)} updated, {int(info.get('skipped') or 0)} preserved"
+            for s, info in by_scope.items()
+            if isinstance(info, dict)
+        ]
+        if scope_parts:
+            lines.append("- **By scope:** " + " | ".join(scope_parts))
+    if created:
+        lines.append(f"- **New categories created:** {', '.join(str(c) for c in created)}")
+    if skip_count:
+        lines.append(f"- **Existing categories preserved:** {skip_count}")
+    if dry_run:
+        lines.append("\nAsk me to apply them (without *preview* / *dry run*) when you're ready.")
+    return "\n".join(lines)

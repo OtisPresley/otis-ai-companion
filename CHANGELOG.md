@@ -7,6 +7,24 @@ All notable changes to the Otis AI Companion integration are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-16
+
+### ✨ Added
+- **🔔 Smart Notification Broker Overhaul (`notification_broker.py`)**: Automatic icon, severity, category, metric, calendar date-tile, camera snapshot, and deep-link inference; `audience: auto` dynamic user/device routing; `persistent: auto` drawer mode; per-device deduplication; and `NotificationIntakeWatcher` (`system_log_event`, startup, `update.*`, and non-Otis `persistent_notification.create`).
+- **✅ Zero-Todo Actionable Notifications (`notification_broker.py`)**: `REMINDER:` prefix detection & stripping, smart `actionable: auto | always | never` classifier, `[Done, Snooze 30m, Open]` buttons, `mobile_app_notification_action` listener (cleaned up on unload/stop), and in-place `"<User> completed <Task>."` household broadcast to all originally notified devices.
+- **📢 Built-In Announcement Engine (`notification_broker.py`, `rules_manager.py`)**: `tts: auto | always | never` + `media_url` chimes, central `announcement_*` rules, full multi-zone amplifier pre/post-flight orchestration (snapshot → pause → zone power/source → mute excluded → volume → TTS/chime → resume & restore), quiet-sensor (`people_in_bed`), and no-humans-home/dogs-only guards.
+- **⚡ 1-Click Automation Apply via HA Config API (`__init__.py`, `card-modals.js`, `otis-companion-card.js`)**: YAML Install Modal now includes an **Update / Install via HA API** button (`POST /api/config/automation/config/<id>`) for surgical notify upgrades, best-practices upgrades, and Home Blueprint automations, with Copy YAML + Open HA Editor fallback.
+- **🏷️ Multi-Scope Auto-Categorizer & Chat Fast-Path (`automation_categorizer.py`, `__init__.py`)**: Extended `async_categorize_automations` across `automation`, `script`, and `scene` with a 1-click Proactive Feed card and an admin-gated deterministic chat fast-path.
+- **🎛️ Notification Intake & Announcement Engine UI (`card-modals.js`, `otis-companion-card.js`)**: Exposed all `notification_intake_*` and `announcement_*` settings in the Rules → Voice & Audio tab.
+
+### ⚡ Improved
+- **📋 Slimmed `otis_ai.notify` Service Form (`services.yaml`)**: Trimmed to 6 primary fields (`title`, `message`, `audience`, `actionable`, `tts`, `severity`) plus 8 `advanced: true` overrides.
+- **🚀 Proactive Feed Surgical Upgrades (`__init__.py`, `automation_architect.py`, `otis-companion-card.js`)**: `migrate_notify_broker_*` detects `script.notify_router` and partial migrations (skipping `enabled: false`), `upgrade_best_practices_*` surgical YAML cards are wired into Proactive Feed, and explicit button labels were added for all new action types.
+
+### 🐛 Fixed
+- **📋 Blueprint `guided_yaml` Proactive Feed Action (`__init__.py`)**: Wired `guided_yaml` in `apply_suggestion` so Blueprint cards open the YAML Install Modal instead of returning `Unsupported action_type`.
+- **🖼️ Banner Render & Startup Pruning (`notification_broker.py`)**: Fixed `async_render_banner` passing `category`/`calendar_date` into `NotificationBannerSpec` and scheduled background `async_prune_old_banners()` on startup (cancelled cleanly on stop).
+
 ## [0.5.1] - 2026-12-15
 
 ### 🔒 Security & HACS Compliance

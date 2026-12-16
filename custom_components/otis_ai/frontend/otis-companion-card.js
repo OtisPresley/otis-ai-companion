@@ -1,11 +1,11 @@
-import { CARD_STYLES } from "./card-styles.js?v=0.5.1";
-import { floorplanMixin } from "./floorplan-3d.js?v=0.5.1";
-import { modalsMixin } from "./card-modals.js?v=0.5.1";
-import { tabsMixin } from "./card-tabs.js?v=0.5.1";
+import { CARD_STYLES } from "./card-styles.js?v=0.6.0";
+import { floorplanMixin } from "./floorplan-3d.js?v=0.6.0";
+import { modalsMixin } from "./card-modals.js?v=0.6.0";
+import { tabsMixin } from "./card-tabs.js?v=0.6.0";
 
 /**
  * Otis AI Companion - Lovelace Dashboard Card
- * Version: 0.5.1
+ * Version: 0.6.0
  * 
  * An interactive, proactive smart home co-pilot card featuring:
  * - Frosted glassmorphism with Sky Cyan & Lavender Purple neon accents
@@ -18,7 +18,7 @@ import { tabsMixin } from "./card-tabs.js?v=0.5.1";
  * - Phase 10 Autonomous Home Commissioning & Multi-Node Federation Hub
  */
 
-const CARD_VERSION = "0.5.1";
+const CARD_VERSION = "0.6.0";
 console.info(
   `%c OTIS AI COMPANION CARD %c v${CARD_VERSION} `,
   "background: #0ea5e9; color: #fff; font-weight: bold; border-radius: 4px 0 0 4px; padding: 2px 6px;",
@@ -1855,10 +1855,13 @@ class OtisCompanionCard extends HTMLElement {
           title: suggestion.title || alias,
           alias,
           yaml: data.yaml || "",
+          automationConfig: data.automation_config && typeof data.automation_config === "object" ? data.automation_config : null,
           isScript,
           editExistingId: data.edit_existing_id || null,
           surgicalOnly: Boolean(data.surgical_only),
+          upgradeKind: data.upgrade_kind || (data.surgical_only ? "notify" : ""),
           changesCount: Number(data.changes_count || 0),
+          applyingApi: false,
           copied: false,
           verified: false,
           verifyAttempted: false,
@@ -3195,6 +3198,12 @@ class OtisCompanionCard extends HTMLElement {
         return "⚡ Create Habit Automation";
       case "upgrade_notify_yaml":
         return "🔔 Preview Notify Upgrade YAML";
+      case "upgrade_best_practices_yaml":
+        return "🛠️ Preview Best-Practices YAML";
+      case "categorize_automations":
+        return "🏷️ Auto-Categorize Items";
+      case "guided_yaml":
+        return "📋 Preview Blueprint YAML";
       case "restyle_dashboard":
         return "✨ Create Styled Copy";
       case "create_package":
@@ -4469,6 +4478,39 @@ class OtisCompanionCard extends HTMLElement {
         if (mediaUnjoinInput) {
           draft.media_unjoin_input = mediaUnjoinInput.value.trim() || "None";
         }
+        const splitCsv = (val) => String(val || "").split(",").map((s) => s.trim()).filter(Boolean);
+        const intakeEnabledEl = root.querySelector("#rules-input-intake-enabled");
+        if (intakeEnabledEl) draft.notification_intake_enabled = intakeEnabledEl.checked;
+        root.querySelectorAll(".rules-intake-source-toggle").forEach((el) => {
+          const rk = el.getAttribute("data-rule-key");
+          if (rk) draft[rk] = el.checked;
+        });
+        const intakeCooldownEl = root.querySelector("#rules-input-intake-cooldown");
+        if (intakeCooldownEl && intakeCooldownEl.value !== "") {
+          draft.notification_intake_cooldown_seconds = Math.max(0, parseInt(intakeCooldownEl.value, 10) || 0);
+        }
+        const annEnabledEl = root.querySelector("#rules-input-ann-enabled");
+        if (annEnabledEl) draft.announcements_enabled = annEnabledEl.checked;
+        const annRestoreEl = root.querySelector("#rules-input-ann-restore");
+        if (annRestoreEl) draft.announcement_restore_state = annRestoreEl.checked;
+        const annSuppressEl = root.querySelector("#rules-input-ann-suppress-no-humans");
+        if (annSuppressEl) draft.announcement_suppress_when_no_humans_home = annSuppressEl.checked;
+        const annVolEl = root.querySelector("#rules-input-ann-tts-vol");
+        if (annVolEl) draft.announcement_tts_volume = Math.round(parseInt(annVolEl.value, 10)) / 100;
+        for (const [sel, key, isCsv] of [
+          ["#rules-input-ann-tts-player", "announcement_tts_player", false],
+          ["#rules-input-ann-tts-service", "announcement_tts_service", false],
+          ["#rules-input-ann-zone-source", "announcement_zone_source_name", false],
+          ["#rules-input-ann-quiet-sensor", "announcement_quiet_sensor", false],
+          ["#rules-input-ann-auto-cats", "announcement_auto_categories", true],
+          ["#rules-input-ann-zones", "announcement_zones", true],
+          ["#rules-input-ann-excluded-zones", "announcement_excluded_zones", true],
+          ["#rules-input-ann-pause-targets", "announcement_pause_targets", true],
+          ["#rules-input-ann-pet-entities", "announcement_pet_entities", true],
+        ]) {
+          const el = root.querySelector(sel);
+          if (el) draft[key] = isCsv ? splitCsv(el.value) : el.value.trim();
+        }
         const mediaDefaultZone = root.querySelector("#rules-input-media-default-zone");
         if (mediaDefaultZone) {
           draft.media_default_zone = mediaDefaultZone.value.trim();
@@ -4775,6 +4817,69 @@ class OtisCompanionCard extends HTMLElement {
         speakerInput.onchange = () => {
           this._rulesDraft = { ...(this._rulesDraft || {}), preferred_speaker: speakerInput.value.trim() };
         };
+      }
+
+      // Smart Notification Intake & Announcement Engine Controls
+      const splitCsv = (val) => String(val || "").split(",").map((s) => s.trim()).filter(Boolean);
+      for (const [sel, key] of [
+        ["#rules-input-intake-enabled", "notification_intake_enabled"],
+        ["#rules-input-ann-enabled", "announcements_enabled"],
+        ["#rules-input-ann-restore", "announcement_restore_state"],
+        ["#rules-input-ann-suppress-no-humans", "announcement_suppress_when_no_humans_home"],
+      ]) {
+        const cb = root.querySelector(sel);
+        if (cb) {
+          cb.onchange = () => {
+            this._rulesDraft = { ...(this._rulesDraft || {}), [key]: cb.checked };
+          };
+        }
+      }
+      root.querySelectorAll(".rules-intake-source-toggle").forEach((cb) => {
+        cb.onchange = () => {
+          const rk = cb.getAttribute("data-rule-key");
+          if (rk) this._rulesDraft = { ...(this._rulesDraft || {}), [rk]: cb.checked };
+        };
+      });
+      const intakeCooldownEl = root.querySelector("#rules-input-intake-cooldown");
+      if (intakeCooldownEl) {
+        intakeCooldownEl.onchange = () => {
+          this._rulesDraft = {
+            ...(this._rulesDraft || {}),
+            notification_intake_cooldown_seconds: Math.max(0, parseInt(intakeCooldownEl.value, 10) || 0),
+          };
+        };
+      }
+      const annVolEl = root.querySelector("#rules-input-ann-tts-vol");
+      const annVolVal = root.querySelector("#rules-ann-vol-val");
+      if (annVolEl) {
+        annVolEl.oninput = () => {
+          if (annVolVal) annVolVal.textContent = `${annVolEl.value}%`;
+          this._rulesDraft = {
+            ...(this._rulesDraft || {}),
+            announcement_tts_volume: Math.round(parseInt(annVolEl.value, 10)) / 100,
+          };
+        };
+      }
+      for (const [sel, key, isCsv] of [
+        ["#rules-input-ann-tts-player", "announcement_tts_player", false],
+        ["#rules-input-ann-tts-service", "announcement_tts_service", false],
+        ["#rules-input-ann-zone-source", "announcement_zone_source_name", false],
+        ["#rules-input-ann-quiet-sensor", "announcement_quiet_sensor", false],
+        ["#rules-input-ann-auto-cats", "announcement_auto_categories", true],
+        ["#rules-input-ann-zones", "announcement_zones", true],
+        ["#rules-input-ann-excluded-zones", "announcement_excluded_zones", true],
+        ["#rules-input-ann-pause-targets", "announcement_pause_targets", true],
+        ["#rules-input-ann-pet-entities", "announcement_pet_entities", true],
+      ]) {
+        const el = root.querySelector(sel);
+        if (el) {
+          el.onchange = () => {
+            this._rulesDraft = {
+              ...(this._rulesDraft || {}),
+              [key]: isCsv ? splitCsv(el.value) : el.value.trim(),
+            };
+          };
+        }
       }
 
       // Custom Instructions Textarea
@@ -5111,6 +5216,37 @@ class OtisCompanionCard extends HTMLElement {
       btnYamlClose.onclick = () => {
         this._yamlInstallModal = null;
         this._render();
+      };
+    }
+
+    const btnYamlApplyApi = root.querySelector("#btn-yaml-modal-apply-api");
+    if (btnYamlApplyApi) {
+      btnYamlApplyApi.onclick = async () => {
+        const m = this._yamlInstallModal;
+        if (!m || !m.automationConfig || !this._hass || typeof this._hass.callApi !== "function") return;
+        const targetId = String(m.editExistingId || m.automationConfig.id || `otis_${Date.now()}`).trim();
+        if (!targetId) return;
+        m.applyingApi = true;
+        m.verifyMessage = "";
+        this._render();
+        try {
+          const apiPayload = { ...m.automationConfig, id: targetId };
+          await this._hass.callApi("POST", `config/automation/config/${encodeURIComponent(targetId)}`, apiPayload);
+          m.applyingApi = false;
+          m.verified = true;
+          if (m.suggestionId) {
+            await this._hideSuggestion(m.suggestionId, { silent: true });
+          }
+          this._yamlInstallModal = null;
+          this._showToast(`⚡ ${m.editExistingId ? "Updated" : "Installed"} "${m.alias}" via Home Assistant API!`);
+          await this._fetchData();
+        } catch (err) {
+          m.applyingApi = false;
+          m.verified = false;
+          const errMsg = err?.body?.message || err?.message || String(err || "Unknown HA API error");
+          m.verifyMessage = `HA API apply failed (${errMsg}). If this automation is defined in a read-only YAML package, use Copy YAML + Open HA Editor instead.`;
+          this._render();
+        }
       };
     }
 

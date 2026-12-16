@@ -206,6 +206,7 @@ def test_async_notify_deep_linking_routing_quiet_hours_and_dedup(tmp_path):
                 metric_label="Battery",
                 tag="office_bat",
                 actions=[{"action": "ACK_BAT", "title": "Acknowledge"}],
+                persistent=True,
                 tts=True,
                 tts_media_player="media_player.office_speaker",
                 context=ctx,
@@ -419,3 +420,849 @@ def test_sign_ha_http_path_uses_canonical_http_auth_module(tmp_path):
     fake_sign.assert_called_once()
 
 
+
+
+def test_notification_broker_smart_inference_for_calendar_room_and_camera(tmp_path):
+    """Verify NotificationBroker automatically infers icon, severity, metric, camera, and deep link from title/message."""
+    from datetime import datetime
+    from unittest.mock import AsyncMock, patch
+
+    from custom_components.otis_ai.notification_broker import NotificationBroker
+
+    hass = _make_hass(tmp_path)
+    hass.services = MagicMock()
+    hass.services.async_services = MagicMock(return_value={"notify": {"mobile_app_phone": {}}})
+    hass.services.async_call = AsyncMock()
+
+    cal_state = SimpleNamespace(entity_id="calendar.household", state="on", attributes={"friendly_name": "Household"})
+    cam_state = SimpleNamespace(
+        entity_id="camera.front_door_clear",
+        state="idle",
+        attributes={"friendly_name": "Front Door Camera"},
+    )
+    hass.states.async_all = MagicMock(
+        side_effect=lambda domain=None: (
+            [cal_state] if domain == "calendar"
+            else ([cam_state] if domain == "camera" else [cal_state, cam_state])
+        )
+    )
+
+    area_reg = SimpleNamespace(
+        async_list_areas=lambda: [
+            SimpleNamespace(id="laundry_room", name="Laundry Room"),
+            SimpleNamespace(id="kitchen", name="Kitchen"),
+        ]
+    )
+
+    broker = NotificationBroker(hass)
+    fixed_now = datetime(2026, 12, 16, 10, 0, 0)
+
+    with patch("custom_components.otis_ai.notification_broker.ar.async_get", return_value=area_reg, create=True):
+        # 1. Calendar entry automation: Trash & Recycling (only title + message passed!)
+        res_trash = asyncio.run(
+            broker.async_notify(
+                title="Trash & Recycling Pickup",
+                message="Put bins at the curb by 7:00 AM",
+                now=fixed_now,
+            )
+        )
+        assert res_trash["success"] is True
+        assert res_trash["icon"] == "trash"
+        assert res_trash["severity"] == "info"
+        assert res_trash["metric"] == "7:00 AM"
+        assert res_trash["deep_link"] == "/calendar"
+        assert res_trash["banner"]["success"] is True
+
+        # 2. Calendar appointment -> calendar icon + date tile + /calendar deep link
+        res_appt = asyncio.run(
+            broker.async_notify(
+                title="Soccer Practice",
+                message="Starts at 5:30 PM",
+                now=fixed_now,
+            )
+        )
+        assert res_appt["icon"] == "calendar"
+        assert res_appt["deep_link"] == "/calendar"
+        assert res_appt["banner"]["success"] is True
+
+        # 3. Room + appliance completion -> Laundry Room area deep link + success severity + drum icon
+        res_dryer = asyncio.run(
+            broker.async_notify(
+                title="Laundry Room Dryer Finished",
+                message="Cycle complete",
+                now=fixed_now,
+            )
+        )
+        assert res_dryer["icon"] == "drum"
+        assert res_dryer["severity"] == "success"
+        assert res_dryer["room"] == "Laundry Room"
+        assert res_dryer["deep_link"] == "/command-center/area_laundry_room"
+
+        # 4. Delivery at Front Door -> package icon + auto camera.front_door_clear + security studio deep link
+        res_pkg = asyncio.run(
+            broker.async_notify(
+                title="Front Door Package Delivered",
+                message="UPS dropped off a parcel on the porch",
+                now=fixed_now,
+            )
+        )
+        assert res_pkg["icon"] == "package"
+        assert res_pkg["camera_entity_id"] == "camera.front_door_clear"
+        assert res_pkg["deep_link"] == "/command-center/security"
+
+        # 5. Explicit caller overrides always win over inferred defaults
+        res_explicit = asyncio.run(
+            broker.async_notify(
+                title="Trash & Recycling Pickup",
+                message="Put bins out",
+                icon="bell",
+                severity="warning",
+                url="/lovelace/chores",
+                metric="2 Bins",
+                now=fixed_now,
+            )
+        )
+        assert res_explicit["icon"] == "bell"
+        assert res_explicit["severity"] == "warning"
+        assert res_explicit["deep_link"] == "/lovelace/chores"
+        assert res_explicit["metric"] == "2 Bins"
+
+        # 6. Dentist/doctor appointment -> calendar icon, parsed date tile, mdi:calendar, Open action & link
+        hass.services.async_call.reset_mock()
+        res_dentist = asyncio.run(
+            broker.async_notify(
+                title="Dentist Appointment Tomorrow",
+                message="Dr. Smith checkup at 2:30 PM on Dec 17",
+                persistent=True,
+                now=fixed_now,
+            )
+        )
+        assert res_dentist["icon"] == "calendar"
+        assert res_dentist["deep_link"] == "/calendar"
+        assert res_dentist["metric"] == "2:30 PM"
+        mobile_call = next(c for c in hass.services.async_call.call_args_list if c.args[0] == "notify")
+        mdata = mobile_call.args[2]["data"]
+        assert mdata["notification_icon"] == "mdi:calendar"
+        assert mdata["icon_url"] == mdata["image"]
+        assert {"action": "URI", "title": "Open", "uri": "/calendar"} in mdata["actions"]
+        pn_call = next(c for c in hass.services.async_call.call_args_list if c.args[0] == "persistent_notification")
+        assert "[Open](/calendar)" in pn_call.args[2]["message"]
+        assert "Open Command Center" not in pn_call.args[2]["message"]
+
+
+def test_notification_broker_smart_audience_and_auto_persistent(tmp_path):
+    """Verify auto audience routing (admins / named user / home / everyone) and persistent='auto'."""
+    from datetime import datetime
+    from unittest.mock import AsyncMock, patch
+
+    from custom_components.otis_ai.notification_broker import NotificationBroker
+
+    hass = _make_hass(tmp_path)
+    hass.services = MagicMock()
+    hass.services.async_services = MagicMock(
+        return_value={
+            "notify": {
+                "mobile_app_admin_pixel": {},
+                "mobile_app_alex_iphone": {},
+            }
+        }
+    )
+    hass.services.async_call = AsyncMock()
+
+    admin_user = SimpleNamespace(id="uid-admin", name="Admin User", is_admin=True, is_active=True, system_generated=False)
+    alex_user = SimpleNamespace(id="uid-alex", name="Alex", is_admin=False, is_active=True, system_generated=False)
+    hass.auth = SimpleNamespace(async_get_users=AsyncMock(return_value=[admin_user, alex_user]))
+
+    person_admin = SimpleNamespace(
+        entity_id="person.admin_user",
+        state="home",
+        attributes={"user_id": "uid-admin", "friendly_name": "Admin User", "device_trackers": ["device_tracker.admin_pixel"]},
+    )
+    person_alex = SimpleNamespace(
+        entity_id="person.alex",
+        state="not_home",
+        attributes={"user_id": "uid-alex", "friendly_name": "Alex", "device_trackers": ["device_tracker.alex_iphone"]},
+    )
+    hass.states.async_all = MagicMock(
+        side_effect=lambda domain=None: (
+            [person_admin, person_alex] if domain == "person" else []
+        )
+    )
+
+    broker = NotificationBroker(hass)
+    fixed_now = datetime(2026, 12, 16, 11, 0, 0)
+
+    with patch("custom_components.otis_ai.notification_broker.ar.async_get", side_effect=RuntimeError("no ar")):
+        # 1. System/backup warning -> admins only, /config/backups, persistent='auto' -> persisted!
+        res_bkp = asyncio.run(
+            broker.async_notify(
+                title="Nightly Backup Failed",
+                message="Snapshot error on storage volume",
+                now=fixed_now,
+            )
+        )
+        assert res_bkp["icon"] == "backup"
+        assert res_bkp["severity"] == "warning"
+        assert res_bkp["audience"] == "admins"
+        assert res_bkp["deep_link"] == "/config/backups"
+        assert res_bkp["persisted_in_ha"] is True
+        assert res_bkp["delivered_targets"] == ["notify.mobile_app_admin_pixel", "persistent_notification.create"]
+
+        # 2. Named user reminder (info) -> Alex only, persistent='auto' -> NOT persisted in HA drawer
+        hass.services.async_call.reset_mock()
+        res_alex = asyncio.run(
+            broker.async_notify(
+                title="Alex's Dentist Appointment",
+                message="Checkup at 3:00 PM tomorrow",
+                now=fixed_now,
+            )
+        )
+        assert res_alex["audience"] == "user:Alex"
+        assert res_alex["persisted_in_ha"] is False
+        assert res_alex["delivered_targets"] == ["notify.mobile_app_alex_iphone"]
+
+        # 3. Household-wide info alert -> everyone, persistent='auto' -> NOT persisted
+        hass.services.async_call.reset_mock()
+        res_all = asyncio.run(
+            broker.async_notify(
+                title="Trash & Recycling Pickup",
+                message="Put bins out tonight",
+                now=fixed_now,
+            )
+        )
+        assert res_all["audience"] == "everyone"
+        assert res_all["persisted_in_ha"] is False
+        assert set(res_all["delivered_targets"]) == {"notify.mobile_app_admin_pixel", "notify.mobile_app_alex_iphone"}
+
+        # 4. audience='home' -> only users currently home (Admin User)
+        hass.services.async_call.reset_mock()
+        res_home = asyncio.run(
+            broker.async_notify(
+                title="Doorbell Ring",
+                message="Someone is at the porch",
+                audience="home",
+                now=fixed_now,
+            )
+        )
+        assert res_home["audience"] == "home"
+        assert res_home["delivered_targets"] == ["notify.mobile_app_admin_pixel"]
+
+        # 5. Explicit user audience ('person.alex') -> Alex only
+        hass.services.async_call.reset_mock()
+        res_explicit_user = asyncio.run(
+            broker.async_notify(
+                title="Package Ready",
+                message="Your order arrived",
+                audience="person.alex",
+                now=fixed_now,
+            )
+        )
+        assert res_explicit_user["delivered_targets"] == ["notify.mobile_app_alex_iphone"]
+
+        # 6. Tagless duplicate call within dedup window is deduplicated and mobile_data always carries a tag
+        res_dup_tagless = asyncio.run(
+            broker.async_notify(
+                title="Package Ready",
+                message="Your order arrived",
+                audience="person.alex",
+                now=fixed_now,
+            )
+        )
+        assert res_dup_tagless["deduplicated"] is True
+        assert res_dup_tagless["delivered_targets"] == []
+        mobile_call = next(c for c in hass.services.async_call.call_args_list if c.args[0] == "notify")
+        assert str(mobile_call.args[2]["data"]["tag"]).startswith("otis_")
+
+
+def test_notification_intake_watcher_filters_routes_and_stops(tmp_path):
+    """Verify NotificationIntakeWatcher handles system_log, startup, updates, persistent_notifications, noise, and stop()."""
+    from unittest.mock import AsyncMock
+
+    from custom_components.otis_ai.notification_broker import NotificationIntakeWatcher
+
+    hass = _make_hass(tmp_path)
+    listeners: dict[str, list] = {}
+    unsub_calls: list[str] = []
+
+    def _listen(event_type, cb):
+        listeners.setdefault(event_type, []).append(cb)
+        return lambda: unsub_calls.append(event_type)
+
+    hass.bus = SimpleNamespace(async_listen=_listen, async_listen_once=_listen)
+    broker = SimpleNamespace(async_notify=AsyncMock(return_value={"success": True}))
+    rules_state = {"notification_intake_enabled": True, "notification_intake_updates": True}
+    rules_mgr = SimpleNamespace(get_rules=lambda: dict(rules_state))
+
+    async def _run():
+        watcher = NotificationIntakeWatcher(hass, broker, rules_manager=rules_mgr)
+        watcher.start()
+        assert "system_log_event" in listeners
+        assert "call_service" in listeners
+        assert "state_changed" in listeners
+        assert "homeassistant_started" in listeners
+
+        # 1. Automation failure in system_log_event -> admins, automation icon, /config/automation/dashboard
+        listeners["system_log_event"][0](
+            SimpleNamespace(
+                data={
+                    "level": "ERROR",
+                    "name": "homeassistant.components.automation.kitchen_lights",
+                    "message": ["Error executing script: ValueError"],
+                    "exception": "",
+                }
+            )
+        )
+        await asyncio.sleep(0)
+        assert broker.async_notify.call_count == 1
+        kw = broker.async_notify.call_args.kwargs
+        assert kw["audience"] == "admins"
+        assert kw["icon"] == "automation"
+        assert kw["url"] == "/config/automation/dashboard"
+
+        # 2. Transient timeout & ipp & self-logger noise -> suppressed!
+        broker.async_notify.reset_mock()
+        for noisy in (
+            {"level": "ERROR", "name": "homeassistant.components.ipp", "message": ["Printer offline"]},
+            {"level": "ERROR", "name": "homeassistant.components.mobile_app.notify", "message": ["Error sending notification to chromebook"]},
+            {"level": "ERROR", "name": "custom_components.foo", "message": ["TimeoutError: timed out"]},
+            {"level": "ERROR", "name": "custom_components.otis_ai.notification_broker", "message": ["Self error"]},
+            {"level": "WARNING", "name": "custom_components.foo", "message": ["Routine warning"]},
+        ):
+            listeners["system_log_event"][0](SimpleNamespace(data=noisy))
+        await asyncio.sleep(0)
+        assert broker.async_notify.call_count == 0
+
+        # 3. Update entity transition off -> on -> admins, update icon, /config/updates
+        listeners["state_changed"][0](
+            SimpleNamespace(
+                data={
+                    "entity_id": "update.home_assistant_core_update",
+                    "old_state": SimpleNamespace(state="off", attributes={}),
+                    "new_state": SimpleNamespace(
+                        state="on",
+                        attributes={"friendly_name": "Home Assistant Core", "latest_version": "2026.12.2", "installed_version": "2026.12.1"},
+                    ),
+                }
+            )
+        )
+        await asyncio.sleep(0)
+        assert broker.async_notify.call_count == 1
+        kw = broker.async_notify.call_args.kwargs
+        assert kw["icon"] == "update"
+        assert kw["url"] == "/config/updates"
+        assert kw["metric"] == "2026.12.2"
+        assert kw["persistent"] is False
+
+        # 4. Disabled category toggle suppresses updates
+        broker.async_notify.reset_mock()
+        rules_state["notification_intake_updates"] = False
+        listeners["state_changed"][0](
+            SimpleNamespace(
+                data={
+                    "entity_id": "update.supervisor",
+                    "old_state": SimpleNamespace(state="off", attributes={}),
+                    "new_state": SimpleNamespace(state="on", attributes={"friendly_name": "Supervisor", "latest_version": "2026.12.3"}),
+                }
+            )
+        )
+        await asyncio.sleep(0)
+        assert broker.async_notify.call_count == 0
+
+        # 5. persistent_notification.create: ignores otis_* and routes backup alerts with data URI scrubbed
+        listeners["call_service"][0](
+            SimpleNamespace(
+                data={
+                    "domain": "persistent_notification",
+                    "service": "create",
+                    "service_data": {"notification_id": "otis_self", "title": "Backup Failed", "message": "Ignored"},
+                }
+            )
+        )
+        listeners["call_service"][0](
+            SimpleNamespace(
+                data={
+                    "domain": "persistent_notification",
+                    "service": "create",
+                    "service_data": {
+                        "notification_id": "ha_backup_1",
+                        "title": "Nightly Backup Error",
+                        "message": "Snapshot failed data:image/png;base64,AAAA",
+                    },
+                }
+            )
+        )
+        await asyncio.sleep(0)
+        assert broker.async_notify.call_count == 1
+        kw = broker.async_notify.call_args.kwargs
+        assert kw["icon"] == "backup"
+        assert kw["url"] == "/config/backups"
+        assert kw["persistent"] is False
+        assert "[image]" in kw["message"]
+        assert "base64" not in kw["message"]
+
+        # 6. HA started event -> admins, system icon
+        broker.async_notify.reset_mock()
+        listeners["homeassistant_started"][0](SimpleNamespace(data={}))
+        await asyncio.sleep(0)
+        assert broker.async_notify.call_count == 1
+        assert broker.async_notify.call_args.kwargs["icon"] == "system"
+
+        # 7. stop() unsubscribes all listeners
+        watcher.stop()
+        assert len(unsub_calls) == 4
+
+    asyncio.run(_run())
+
+
+def test_services_yaml_parses_cleanly():
+    """Verify services.yaml is valid YAML and exposes lean primary + advanced notify fields."""
+    from pathlib import Path
+    import yaml
+
+    svc_path = Path(__file__).resolve().parents[1] / "custom_components" / "otis_ai" / "services.yaml"
+    parsed = yaml.safe_load(svc_path.read_text(encoding="utf-8"))
+    assert isinstance(parsed, dict)
+    assert "notify" in parsed
+    fields = parsed["notify"]["fields"]
+    # Lean primary fields
+    for primary in ("title", "message", "audience", "actionable", "tts", "severity"):
+        assert primary in fields
+        assert not fields[primary].get("advanced", False)
+    # Advanced overrides tucked away
+    for adv in ("area", "camera_entity_id", "persistent", "tag", "url", "snooze_minutes", "actions", "media_url"):
+        assert adv in fields
+        assert fields[adv].get("advanced") is True
+    # Noisy auto-inferred fields removed from UI
+    for removed in ("icon", "room", "metric", "metric_label", "tts_media_player", "theme", "render_banner", "respect_quiet_hours", "dedup_seconds", "targets"):
+        assert removed not in fields
+
+
+def test_actionable_classifier_and_reminder_stripping():
+    """Verify REMINDER: stripping and smart actionable classification without Todo lists."""
+    from custom_components.otis_ai.notification_broker import classify_actionable, strip_reminder_prefix
+
+    clean_t, clean_m, has_tag = strip_reminder_prefix("Trash Night", "REMINDER: Take the bins to the curb")
+    assert has_tag is True
+    assert clean_t == "Trash Night"
+    assert clean_m == "Take the bins to the curb"
+
+    # REMINDER keyword always actionable
+    ok, reason = classify_actionable("Monthly Check", "Check smoke alarms", canonical_icon="calendar", severity="info", has_reminder_tag=True)
+    assert ok is True
+    assert "REMINDER" in reason
+
+    # Actionable categories & finished appliances & action verbs
+    assert classify_actionable("Dryer Stopped", "The dryer has stopped running", canonical_icon="drum", severity="info")[0] is True
+    assert classify_actionable("Take out recycling", "Curbside pickup tomorrow", canonical_icon="trash", severity="info")[0] is True
+    assert classify_actionable("Heartworm Pill", "Give dog medication", canonical_icon="pill", severity="info")[0] is True
+    assert classify_actionable("HVAC Filter", "Replace the downstairs filter", canonical_icon="calendar", severity="info")[0] is True
+
+    # Non-actionable: running appliance, passive calendar event, system alert, emergency, completion
+    assert classify_actionable("Dryer Running", "The dryer is now running", canonical_icon="drum", severity="info")[0] is False
+    assert classify_actionable("HOLIDAY", "Memorial Day", canonical_icon="calendar", severity="info")[0] is False
+    assert classify_actionable("Vacuum", "Starting scheduled vacuum", canonical_icon="bell", severity="info")[0] is False
+    assert classify_actionable("Backup Failed", "Nightly snapshot failed", canonical_icon="backup", severity="warning")[0] is False
+    assert classify_actionable("Smoke Detected", "Kitchen alarm", canonical_icon="detector", severity="critical")[0] is False
+    assert classify_actionable("Completed: Trash", "Jamie completed Trash.", canonical_icon="trash", severity="success")[0] is False
+
+    # Explicit overrides
+    assert classify_actionable("HOLIDAY", "Memorial Day", canonical_icon="calendar", severity="info", explicit_actionable="always")[0] is True
+    assert classify_actionable("Trash Night", "REMINDER: Bins", canonical_icon="trash", severity="info", explicit_actionable="never", has_reminder_tag=True)[0] is False
+
+
+def test_actionable_done_and_snooze_flow(tmp_path):
+    """Verify Done broadcasts completion to exact same devices and Snooze replays to all original devices."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from custom_components.otis_ai.notification_broker import (
+        ACTION_PREFIX_DONE,
+        ACTION_PREFIX_SNOOZE,
+        NotificationBroker,
+    )
+
+    async def _run():
+        hass = _make_hass(tmp_path)
+        hass.services = MagicMock()
+        hass.services.async_services = MagicMock(
+            return_value={"notify": {"mobile_app_jamie_phone": {}, "mobile_app_alex_phone": {}}}
+        )
+        hass.services.async_call = AsyncMock()
+        hass.states = MagicMock()
+        hass.states.async_all = MagicMock(side_effect=lambda domain=None: (
+            [SimpleNamespace(entity_id="person.jamie", state="home", attributes={"friendly_name": "Jamie", "user_id": "uid-jamie"})]
+            if domain == "person"
+            else []
+        ))
+        hass.auth = MagicMock()
+        hass.auth.async_get_user = AsyncMock(return_value=SimpleNamespace(id="uid-jamie", name="Jamie"))
+
+        listeners: dict[str, list] = {}
+        unsub_calls: list[str] = []
+
+        def _listen(event_type, cb):
+            listeners.setdefault(event_type, []).append(cb)
+            return lambda: unsub_calls.append(event_type)
+
+        hass.bus = MagicMock()
+        hass.bus.async_listen = MagicMock(side_effect=_listen)
+
+        scheduled_timers: list[tuple[float, object]] = []
+        broker = NotificationBroker(hass)
+        broker.start()
+        assert "mobile_app_notification_action" in listeners
+
+        # 1. Send calendar REMINDER: notification -> actionable with Done, Snooze 30m, Open
+        res = await broker.async_notify(
+            title="Trash Night",
+            message="REMINDER: Put trash bins at the curb",
+            render_banner=False,
+        )
+        assert res["actionable"] is True
+        action_id = res["action_id"]
+        assert action_id
+        notify_calls = [c for c in hass.services.async_call.call_args_list if c.args[0] == "notify"]
+        assert len(notify_calls) == 2
+        first_payload = notify_calls[0].args[2]
+        assert "REMINDER:" not in first_payload["message"]
+        assert first_payload["message"] == "Put trash bins at the curb"
+        btn_actions = [a["action"] for a in first_payload["data"]["actions"]]
+        assert btn_actions[0] == f"{ACTION_PREFIX_DONE}{action_id}"
+        assert btn_actions[1] == f"{ACTION_PREFIX_SNOOZE}{action_id}"
+        orig_tag = first_payload["data"]["tag"]
+
+        # 2. Tap Snooze -> schedules timer & replay re-notifies both original devices
+        broker._schedule_snooze_timer = MagicMock(side_effect=lambda aid, secs: scheduled_timers.append((secs, aid)))
+        snooze_res = await broker._async_handle_mobile_action(
+            SimpleNamespace(
+                data={"action": f"{ACTION_PREFIX_SNOOZE}{action_id}"},
+                context=SimpleNamespace(user_id="uid-jamie"),
+            )
+        )
+        assert snooze_res["handled"] is True
+        assert snooze_res["action"] == "snooze"
+        assert scheduled_timers == [(1800, action_id)]
+
+        hass.services.async_call.reset_mock()
+        replay_res = await broker._async_replay_snoozed_action(action_id)
+        assert replay_res["actionable"] is True
+        replay_calls = [c for c in hass.services.async_call.call_args_list if c.args[0] == "notify"]
+        assert len(replay_calls) == 2
+        assert "(Snoozed)" in replay_calls[0].args[2]["title"]
+
+        # 3. Tap Done -> broadcasts "Jamie completed Trash Night." (without '(Snoozed)') to same 2 devices with same tag
+        hass.services.async_call.reset_mock()
+        done_res = await broker._async_handle_mobile_action(
+            SimpleNamespace(
+                data={"action": f"{ACTION_PREFIX_DONE}{action_id}"},
+                context=SimpleNamespace(user_id="uid-jamie"),
+            )
+        )
+        assert done_res["handled"] is True
+        assert done_res["actor"] == "Jamie"
+        done_calls = [c for c in hass.services.async_call.call_args_list if c.args[0] == "notify"]
+        assert {c.args[1] for c in done_calls} == {"mobile_app_jamie_phone", "mobile_app_alex_phone"}
+        done_payload = done_calls[0].args[2]
+        assert done_payload["title"] == "Completed: Trash Night"
+        assert done_payload["message"] == "Jamie completed Trash Night."
+        assert done_payload["data"]["tag"] == orig_tag
+        assert not any(a["action"].startswith(ACTION_PREFIX_DONE) for a in done_payload["data"].get("actions", []))
+
+        # 4. Second Done tap is idempotent (no duplicate broadcast)
+        hass.services.async_call.reset_mock()
+        dup_res = await broker._async_handle_mobile_action(
+            SimpleNamespace(
+                data={"action": f"{ACTION_PREFIX_DONE}{action_id}"},
+                context=SimpleNamespace(user_id="uid-jamie"),
+            )
+        )
+        assert dup_res["handled"] is False
+        assert hass.services.async_call.call_count == 0
+
+        # 5. stop() unsubscribes action listener
+        broker.stop()
+        assert "mobile_app_notification_action" in unsub_calls
+
+    asyncio.run(_run())
+
+
+def test_classify_audio_announcement():
+    """Verify smart tts='auto' classification respects categories and suppresses noise."""
+    from custom_components.otis_ai.notification_broker import classify_audio_announcement
+
+    # Auto-speak cases
+    assert classify_audio_announcement(
+        tts="auto", severity="info", canonical_icon="trash", is_actionable=True,
+        has_reminder_tag=True, has_media_url=False, combined_text="Trash Night Put bins out",
+    )[0] is True
+    assert classify_audio_announcement(
+        tts="auto", severity="info", canonical_icon="drum", is_actionable=True,
+        has_reminder_tag=False, has_media_url=False, combined_text="Dryer Stopped The dryer has stopped running",
+    )[0] is True
+    assert classify_audio_announcement(
+        tts="auto", severity="critical", canonical_icon="detector", is_actionable=False,
+        has_reminder_tag=False, has_media_url=False, combined_text="Smoke Detected",
+    )[0] is True
+    assert classify_audio_announcement(
+        tts="auto", severity="info", canonical_icon="camera", is_actionable=False,
+        has_reminder_tag=False, has_media_url=False, combined_text="Front Doorbell Pressed",
+    )[0] is True
+    assert classify_audio_announcement(
+        tts="auto", severity="info", canonical_icon="bell", is_actionable=False,
+        has_reminder_tag=False, has_media_url=True, combined_text="Chime",
+    )[0] is True
+
+    # Auto-silent cases
+    assert classify_audio_announcement(
+        tts="auto", severity="info", canonical_icon="drum", is_actionable=False,
+        has_reminder_tag=False, has_media_url=False, combined_text="Dryer Running",
+    )[0] is False
+    assert classify_audio_announcement(
+        tts="auto", severity="warning", canonical_icon="backup", is_actionable=False,
+        has_reminder_tag=False, has_media_url=False, combined_text="Backup Failed",
+    )[0] is False
+    assert classify_audio_announcement(
+        tts="auto", severity="success", canonical_icon="trash", is_actionable=False,
+        has_reminder_tag=False, has_media_url=False, combined_text="Completed: Trash Night",
+    )[0] is False
+    # Respects rule category toggle (disable appliance_done)
+    assert classify_audio_announcement(
+        tts="auto", severity="info", canonical_icon="drum", is_actionable=True,
+        has_reminder_tag=False, has_media_url=False, combined_text="Dryer Stopped",
+        auto_categories=["critical", "reminder"],
+    )[0] is False
+
+    # Explicit overrides
+    assert classify_audio_announcement(
+        tts="always", severity="info", canonical_icon="bell", is_actionable=False,
+        has_reminder_tag=False, has_media_url=False, combined_text="Routine notice",
+    )[0] is True
+    assert classify_audio_announcement(
+        tts="never", severity="critical", canonical_icon="detector", is_actionable=False,
+        has_reminder_tag=True, has_media_url=False, combined_text="Smoke Detected",
+    )[0] is False
+
+
+def test_multizone_announcement_orchestration_and_guards(tmp_path):
+    """Verify multi-zone pre/post-flight orchestration plus quiet-sensor and dogs-only guards."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    from typing import Any
+    from unittest.mock import AsyncMock, MagicMock
+    from custom_components.otis_ai.notification_broker import NotificationBroker
+
+    async def _run():
+        hass = _make_hass(tmp_path)
+        hass.services = MagicMock()
+        hass.services.async_services = MagicMock(return_value={"notify": {"mobile_app_jamie": {}}})
+        hass.services.async_call = AsyncMock()
+
+        entity_states: dict[str, Any] = {
+            "media_player.vlc_telnet": SimpleNamespace(entity_id="media_player.vlc_telnet", state="idle", attributes={"volume_level": 0.4}),
+            "media_player.kitchen_zone": SimpleNamespace(entity_id="media_player.kitchen_zone", state="off", attributes={"source": "None", "volume_level": 0.5}),
+            "media_player.patio_zone": SimpleNamespace(entity_id="media_player.patio_zone", state="on", attributes={"source": "Spotify", "volume_level": 0.5}),
+            "media_player.bedroom_zone": SimpleNamespace(entity_id="media_player.bedroom_zone", state="on", attributes={"source": "Home Assistant", "volume_level": 0.45}),
+            "media_player.living_tv": SimpleNamespace(entity_id="media_player.living_tv", state="playing", attributes={}),
+            "binary_sensor.people_in_bed": SimpleNamespace(entity_id="binary_sensor.people_in_bed", state="off", attributes={}),
+            "person.jamie": SimpleNamespace(entity_id="person.jamie", state="home", attributes={"friendly_name": "Jamie"}),
+            "person.bella": SimpleNamespace(entity_id="person.bella", state="home", attributes={"friendly_name": "Bella"}),
+        }
+        hass.states = MagicMock()
+        hass.states.get = MagicMock(side_effect=lambda eid: entity_states.get(eid))
+        hass.states.async_all = MagicMock(side_effect=lambda domain=None: (
+            [v for k, v in entity_states.items() if k.startswith(f"{domain}.")] if domain else list(entity_states.values())
+        ))
+
+        rules_data: dict[str, Any] = {
+            "quiet_hours_enabled": True,
+            "quiet_hours_start": "22:00",
+            "quiet_hours_end": "07:00",
+            "announcements_enabled": True,
+            "announcement_auto_categories": ["critical", "security", "doorbell", "reminder", "appliance_done"],
+            "announcement_tts_player": "media_player.vlc_telnet",
+            "announcement_tts_service": "tts.cloud_say",
+            "announcement_tts_volume": 0.6,
+            "announcement_zones": ["media_player.kitchen_zone", "media_player.patio_zone"],
+            "announcement_excluded_zones": ["media_player.bedroom_zone"],
+            "announcement_zone_source_name": "Home Assistant",
+            "announcement_pause_targets": ["media_player.living_tv"],
+            "announcement_restore_state": True,
+            "announcement_quiet_sensor": "binary_sensor.people_in_bed",
+            "announcement_suppress_when_no_humans_home": True,
+            "announcement_pet_entities": ["person.bella"],
+        }
+        rules_mgr = MagicMock()
+        rules_mgr.get_rules = MagicMock(return_value=rules_data)
+
+        broker = NotificationBroker(hass, rules_manager=rules_mgr)
+        daytime = datetime(2026, 12, 16, 14, 0)
+
+        # 1. Daytime REMINDER: with tts="auto" -> full multi-zone pre-flight, TTS, and post-flight restore
+        res = await broker.async_notify(
+            title="Trash Night",
+            message="REMINDER: Put bins out",
+            render_banner=False,
+            now=daytime,
+        )
+        assert res["tts_announced"] is True
+        assert res["tts_suppressed"] is False
+        assert "tts.cloud_say:media_player.vlc_telnet" in res["delivered_targets"]
+
+        calls = [(c.args[0], c.args[1], c.args[2]) for c in hass.services.async_call.call_args_list]
+        assert ("media_player", "media_pause", {"entity_id": "media_player.living_tv"}) in calls
+        assert ("media_player", "turn_on", {"entity_id": "media_player.kitchen_zone"}) in calls
+        assert ("media_player", "select_source", {"entity_id": "media_player.patio_zone", "source": "Home Assistant"}) in calls
+        assert ("media_player", "volume_set", {"entity_id": "media_player.bedroom_zone", "volume_level": 0.0}) in calls
+        assert ("media_player", "volume_set", {"entity_id": "media_player.vlc_telnet", "volume_level": 0.6}) in calls
+        assert any(d == "tts" and s == "cloud_say" and p["entity_id"] == "media_player.vlc_telnet" and "REMINDER:" not in p["message"] for d, s, p in calls)
+        # Post-flight restore
+        assert ("media_player", "media_play", {"entity_id": "media_player.living_tv"}) in calls
+        assert ("media_player", "turn_off", {"entity_id": "media_player.kitchen_zone"}) in calls
+        assert ("media_player", "select_source", {"entity_id": "media_player.patio_zone", "source": "Spotify"}) in calls
+        assert ("media_player", "volume_set", {"entity_id": "media_player.bedroom_zone", "volume_level": 0.45}) in calls
+
+        # 2. Dogs-only home (human away, pet home) -> suppresses non-critical audio
+        hass.services.async_call.reset_mock()
+        entity_states["person.jamie"] = SimpleNamespace(entity_id="person.jamie", state="not_home", attributes={"friendly_name": "Jamie"})
+        res_dogs = await broker.async_notify(
+            title="Dryer Stopped",
+            message="The dryer has stopped running",
+            render_banner=False,
+            now=daytime,
+        )
+        assert res_dogs["tts_announced"] is False
+        assert res_dogs["tts_suppressed"] is True
+        assert "no humans" in res_dogs["tts_reason"]
+
+        # 3. Quiet sensor ON (people_in_bed) during daytime -> suppresses non-critical audio, allows critical
+        entity_states["person.jamie"] = SimpleNamespace(entity_id="person.jamie", state="home", attributes={"friendly_name": "Jamie"})
+        entity_states["binary_sensor.people_in_bed"] = SimpleNamespace(entity_id="binary_sensor.people_in_bed", state="on", attributes={})
+        res_bed = await broker.async_notify(
+            title="Take Medication",
+            message="REMINDER: Evening pill",
+            render_banner=False,
+            now=daytime,
+        )
+        assert res_bed["quiet_hours_active"] is True
+        assert res_bed["tts_announced"] is False
+        assert res_bed["tts_suppressed"] is True
+
+        res_crit = await broker.async_notify(
+            title="Smoke Alarm",
+            message="Smoke detected in Kitchen",
+            severity="critical",
+            render_banner=False,
+            now=daytime,
+        )
+        assert res_crit["tts_announced"] is True
+
+    asyncio.run(_run())
+
+
+def test_surgical_notify_router_upgrade_skips_disabled_and_handles_partial():
+    """Verify script.notify_router calls upgrade cleanly, disabled steps are skipped, and partial migrations work."""
+    from custom_components.otis_ai.automation_architect import upgrade_notify_calls_surgically
+
+    auto = {
+        "id": "1672800960518",
+        "alias": "Notification: Automation Events",
+        "mode": "single",
+        "actions": [
+            {
+                "action": "script.notify_router",
+                "enabled": False,
+                "data": {"title": "Disabled Old", "message": "Should stay untouched"},
+            },
+            {
+                "action": "otis_ai.notify",
+                "data": {"title": "Already Migrated", "message": "Keep as-is"},
+            },
+            {
+                "if": [{"condition": "state", "entity_id": "select.dryer", "state": "stop"}],
+                "then": [
+                    {
+                        "action": "script.notify_router",
+                        "data": {
+                            "title": "Dryer Stopped",
+                            "message": "The dryer has stopped running",
+                            "severity": "info",
+                            "tag": "dryer-done",
+                            "announce": False,
+                        },
+                    },
+                    {
+                        "action": "script.notify_router",
+                        "data": {
+                            "title": "Trash Night",
+                            "message": "REMINDER: Put bins out",
+                            "severity": "warning",
+                            "announce": True,
+                        },
+                    },
+                ],
+            },
+        ],
+    }
+
+    upgraded, changes = upgrade_notify_calls_surgically(auto, area="laundry")
+    # Only the 2 active script.notify_router calls are upgraded (disabled + otis_ai.notify untouched)
+    assert len(changes) == 2
+    assert upgraded["actions"][0]["action"] == "script.notify_router"
+    assert upgraded["actions"][0]["enabled"] is False
+    assert upgraded["actions"][1]["action"] == "otis_ai.notify"
+
+    first_up = upgraded["actions"][2]["then"][0]
+    assert first_up["action"] == "otis_ai.notify"
+    assert first_up["data"]["title"] == "Dryer Stopped"
+    assert first_up["data"]["severity"] == "auto"
+    assert first_up["data"]["tag"] == "dryer-done"
+    assert first_up["data"]["tts"] == "never"
+    assert first_up["data"]["area"] == "laundry"
+
+    second_up = upgraded["actions"][2]["then"][1]
+    assert second_up["action"] == "otis_ai.notify"
+    assert second_up["data"]["severity"] == "warning"
+    assert second_up["data"]["tts"] == "always"
+
+
+def test_proactive_feed_emits_notify_router_and_best_practices_cards(tmp_path):
+    """Verify Proactive Feed emits both Notification Broker (script.notify_router) and Best-Practices cards."""
+    import yaml
+    from custom_components.otis_ai import DiscoveryEngine
+
+    autos_yaml = tmp_path / "automations.yaml"
+    autos_yaml.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "id": "auto_notify_1",
+                    "alias": "Dryer Alerts",
+                    "triggers": [{"trigger": "state", "entity_id": "binary_sensor.kitchen_motion", "to": "on"}],
+                    "actions": [
+                        {
+                            "action": "script.notify_router",
+                            "data": {"title": "Dryer Stopped", "message": "Done", "announce": False},
+                        }
+                    ],
+                }
+            ],
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    hass = _make_hass(tmp_path)
+    engine = DiscoveryEngine(hass)
+    audit = engine._inspect_config_files_sync(
+        {
+            "binary_sensor.otis_presence_kitchen",
+            "input_boolean.guest_mode",
+            "input_select.house_mode",
+        }
+    )
+    suggs = audit.get("improvement_suggestions") or []
+    by_id = {s["id"]: s for s in suggs}
+    assert "migrate_notify_broker_auto_notify_1" in by_id
+    assert by_id["migrate_notify_broker_auto_notify_1"]["action_type"] == "upgrade_notify_yaml"
+    assert "upgrade_best_practices_auto_notify_1" in by_id
+    assert by_id["upgrade_best_practices_auto_notify_1"]["action_type"] == "upgrade_best_practices_yaml"
+    assert "binary_sensor.otis_presence_kitchen" in by_id["upgrade_best_practices_auto_notify_1"]["action_payload"]["yaml"]

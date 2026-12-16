@@ -164,7 +164,7 @@ from .const import (
     SERVICE_UPGRADE_AUTOMATION_BEST_PRACTICES,
 )
 from .dashboard_restyler import DashboardRestyler
-from .notification_broker import NotificationBroker, OtisNotificationMediaView, sign_ha_http_path
+from .notification_broker import NotificationBroker, NotificationIntakeWatcher, OtisNotificationMediaView, sign_ha_http_path
 from .copilot_engine import (
     CopilotEngine,
     classify_confirmation_intent,
@@ -1445,7 +1445,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.async_add_executor_job(partial(os.makedirs, media_dir, exist_ok=True))
 
     notification_broker = NotificationBroker(hass, theme_manager=theme_manager, rules_manager=rules_manager)
+    notification_broker.start()
     hass.data[DOMAIN]["notification_broker"] = notification_broker
+    notification_intake = NotificationIntakeWatcher(hass, notification_broker, rules_manager=rules_manager)
+    notification_intake.start()
+    hass.data[DOMAIN]["notification_intake"] = notification_intake
     dashboard_restyler = DashboardRestyler(hass, dashboard_manager, notification_broker=notification_broker)
     hass.data[DOMAIN]["dashboard_restyler"] = dashboard_restyler
 
@@ -2278,17 +2282,66 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "disabled_automation": legacy_entity_id,
                 "payload": payload,
             }
-        elif action_type == "upgrade_notify_yaml":
+        elif action_type in ("upgrade_notify_yaml", "upgrade_best_practices_yaml"):
+            is_bp = action_type == "upgrade_best_practices_yaml"
+            auto_cfg = payload.get("automation_config")
+            if not isinstance(auto_cfg, dict) and payload.get("yaml"):
+                try:
+                    parsed_cfg = yaml.safe_load(payload.get("yaml") or "")
+                    if isinstance(parsed_cfg, dict):
+                        auto_cfg = parsed_cfg
+                except Exception:
+                    auto_cfg = None
             return {
                 "success": True,
                 "action": "present_ha_automation_yaml",
                 "edit_existing_id": str(payload.get("automation_id") or ""),
                 "alias": payload.get("alias") or "Automation",
                 "yaml": payload.get("yaml") or "",
+                "automation_config": auto_cfg if isinstance(auto_cfg, dict) else None,
                 "changes_count": int(payload.get("changes_count") or 0),
                 "surgical_only": True,
-                "message": "Previewing surgical notification-only YAML upgrade (no existing automation modified or disabled).",
+                "upgrade_kind": "best_practices" if is_bp else "notify",
+                "message": (
+                    "Previewing surgical HA best-practices YAML upgrade (apply via HA API or copy YAML)."
+                    if is_bp
+                    else "Previewing surgical notification-only YAML upgrade (apply via HA API or copy YAML)."
+                ),
             }
+        elif action_type == "guided_yaml":
+            bp_cfg = payload.get("automation_config")
+            if not isinstance(bp_cfg, dict) and payload.get("yaml"):
+                try:
+                    parsed_bp = yaml.safe_load(payload.get("yaml") or "")
+                    if isinstance(parsed_bp, dict):
+                        bp_cfg = parsed_bp
+                except Exception:
+                    bp_cfg = None
+            return {
+                "success": True,
+                "action": "present_ha_automation_yaml",
+                "alias": payload.get("alias") or "Otis Blueprint Automation",
+                "yaml": payload.get("yaml") or "",
+                "automation_config": bp_cfg if isinstance(bp_cfg, dict) else None,
+                "blueprint_id": payload.get("blueprint_id") or "",
+                "required_helpers": payload.get("required_helpers") or [],
+                "message": "Previewing Home Blueprint YAML (apply via HA API or paste into Settings → Automations & Scenes → Edit in YAML).",
+            }
+        elif action_type == "categorize_automations":
+            from .automation_categorizer import async_categorize_automations
+
+            scopes_arg = payload.get("scopes")
+            cat_res = await async_categorize_automations(
+                hass,
+                dry_run=False,
+                overwrite_existing=bool(payload.get("overwrite_existing", False)),
+                scopes=scopes_arg if isinstance(scopes_arg, (list, tuple)) else ("automation", "script", "scene"),
+            )
+            if cat_res.get("success"):
+                _invalidate()
+                cnt = int(cat_res.get("categorized_count") or 0)
+                cat_res["message"] = f"Assigned native Home Assistant categories to {cnt} item(s)."
+            return cat_res
         elif action_type == "restyle_dashboard":
             restyler = hass.data.get(DOMAIN, {}).get("dashboard_restyler")
             if restyler is None:
@@ -4061,8 +4114,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return await notification_broker.async_notify(
             title=str(data.get("title") or "Otis AI Notification"),
             message=str(data.get("message") or ""),
-            severity=str(data.get("severity") or "info"),
-            icon=str(data.get("icon") or "bell"),
+            severity=data.get("severity"),
+            icon=data.get("icon"),
             area=data.get("area"),
             room=data.get("room"),
             metric=data.get("metric"),
@@ -4070,11 +4123,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             camera_entity_id=data.get("camera_entity_id"),
             url=data.get("url"),
             tag=data.get("tag"),
+            audience=data.get("audience", "auto"),
             targets=data.get("targets"),
             actions=data.get("actions"),
-            persistent=bool(data.get("persistent", True)),
-            tts=bool(data.get("tts", False)),
+            actionable=data.get("actionable", "auto"),
+            snooze_minutes=int(data.get("snooze_minutes", 30)),
+            persistent=data.get("persistent", data.get("persist_in_ha", "auto")),
+            tts=data.get("tts", "auto"),
             tts_media_player=data.get("tts_media_player"),
+            media_url=data.get("media_url"),
             theme=data.get("theme"),
             render_banner=bool(data.get("render_banner", True)),
             respect_quiet_hours=bool(data.get("respect_quiet_hours", True)),
@@ -4123,14 +4180,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return audit_home_blueprint(hass, cap_map, packs=packs if isinstance(packs, list) else None)
 
     async def handle_categorize_automations(call: ServiceCall) -> dict[str, Any]:
-        """Auto-assign HA native automation categories via category_registry + entity_registry."""
+        """Auto-assign HA native categories across automations, scripts, and scenes via category_registry + entity_registry."""
         from .automation_categorizer import async_categorize_automations
 
         data = dict(call.data or {})
+        scopes_in = data.get("scopes")
         return await async_categorize_automations(
             hass,
             dry_run=bool(data.get("dry_run", False)),
             overwrite_existing=bool(data.get("overwrite_existing", False)),
+            scopes=scopes_in if isinstance(scopes_in, (list, tuple)) and scopes_in else ("automation", "script", "scene"),
         )
 
     async def handle_upgrade_automation_best_practices(call: ServiceCall) -> dict[str, Any]:
@@ -4241,6 +4300,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 guest_mode_manager.cancel_auto_off_timer()
             if hasattr(federation_manager, "async_stop_background_sync"):
                 await federation_manager.async_stop_background_sync()
+            if hasattr(notification_intake, "stop"):
+                notification_intake.stop()
+            if hasattr(notification_broker, "stop"):
+                notification_broker.stop()
 
         if hasattr(hass.bus, "async_listen_once"):
             stop_unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_on_ha_stop)
@@ -4288,6 +4351,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         fm = entry_data.get("federation_manager")
         if fm and hasattr(fm, "async_stop_background_sync"):
             await fm.async_stop_background_sync()
+        ni = domain_store.get("notification_intake")
+        if ni and hasattr(ni, "stop"):
+            ni.stop()
+        nb = domain_store.get("notification_broker")
+        if nb and hasattr(nb, "stop"):
+            nb.stop()
 
     # Remove all registered domain services when no active config entries remain
     has_remaining_entries = any(
@@ -7344,6 +7413,45 @@ class OtisAIConversationAgent(AbstractAgent):
             self._record_turn(session_data, user_input.text, speech)
             return self._create_response(user_input, speech)
 
+        # Deterministic Auto-Categorize Automations / Scripts / Scenes fast path (admin-gated)
+        from .automation_categorizer import (
+            async_categorize_automations,
+            format_categorize_automations_response,
+            is_categorize_automations_query,
+        )
+
+        is_cat_query, cat_opts = is_categorize_automations_query(user_input.text)
+        if is_cat_query:
+            if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                speech = "Administrator privileges are required to categorize Home Assistant automations, scripts, and scenes."
+                session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                session_data["last_failover_occurred"] = False
+                fire_progress(
+                    "agent_resolution",
+                    "Resolved by Otis Security Guardrail",
+                    "Admin check enforced for Auto-Categorization",
+                )
+                self._record_turn(session_data, user_input.text, speech)
+                return self._create_response(user_input, speech)
+            cat_result = await async_categorize_automations(
+                self.hass,
+                dry_run=bool(cat_opts.get("dry_run", False)),
+                overwrite_existing=bool(cat_opts.get("overwrite_existing", False)),
+                scopes=cat_opts.get("scopes") or ("automation", "script", "scene"),
+            )
+            speech = format_categorize_automations_response(cat_result)
+            session_data["last_resolved_agent"] = "Otis Automation Categorizer (Fast Path)"
+            session_data["last_resolved_agent_id"] = "otis_automation_categorizer"
+            session_data["last_failover_occurred"] = False
+            fire_progress(
+                "agent_resolution",
+                "Resolved by Otis Automation Categorizer (Fast Path)",
+                f"Categorized {cat_result.get('categorized_count', 0)} item(s) deterministically",
+            )
+            self._record_turn(session_data, user_input.text, speech)
+            return self._create_response(user_input, speech)
+
         if captured_pre_rules:
                 fire_progress(
                     "learned_rules",
@@ -10260,6 +10368,15 @@ class DiscoveryEngine:
                         "study", "office", "kitchen", "bathroom", "hallway", "bedroom", "garage", "mudroom",
                         "foyer", "theater", "guest", "dining", "basement", "laundry",
                     )
+                    presence_by_slug = {
+                        eid.split("binary_sensor.otis_presence_", 1)[1]: eid
+                        for eid in active_entity_ids
+                        if eid.startswith("binary_sensor.otis_presence_")
+                    }
+                    available_guards = {
+                        "guest_mode": "input_boolean.guest_mode" in active_entity_ids,
+                        "house_mode": "input_select.house_mode" in active_entity_ids,
+                    }
 
                     for auto in parsed_autos:
                         if not isinstance(auto, dict):
@@ -10269,15 +10386,38 @@ class DiscoveryEngine:
                         alias_low = str(alias).lower()
                         auto_str = yaml.dump(auto).lower()
 
-                        # Motion lighting automation -> recommend Otis Multimodal Presence Fusion
+                        # Simple single-room motion lighting automation -> recommend Otis Multimodal Presence Fusion
+                        # Never propose disabling complex, multi-domain, outdoor, security, cover, or guest/bedtime automations.
+                        _trig_raw = auto.get("triggers") or auto.get("trigger") or []
+                        _act_raw = auto.get("actions") or auto.get("action") or []
+                        _trig_cnt = len(_trig_raw) if isinstance(_trig_raw, list) else (1 if _trig_raw else 0)
+                        _act_cnt = len(_act_raw) if isinstance(_act_raw, list) else (1 if _act_raw else 0)
+                        _act_str = yaml.dump(_act_raw).lower() if _act_raw else ""
+                        _has_non_light_actions = any(
+                            dom in _act_str
+                            for dom in (
+                                "cover.", "climate.", "fan.", "media_player.",
+                                "lock.", "alarm_control_panel.", "vacuum.", "notify.",
+                            )
+                        )
                         already_presence_aware = (
-                            any(k in alias_low for k in ("vacancy", "presence", "mmwave", "otis"))
-                            or any(k in auto_str for k in ("mmwave", "otis_ai", "presence_fusion"))
+                            any(
+                                k in alias_low
+                                for k in (
+                                    "vacancy", "presence", "mmwave", "otis", "contextual pathway",
+                                    "cover", "shade", "blind", "guest", "bedtime", "sweep",
+                                    "backyard", "frontyard", "outdoor", "outside", "driveway", "guard", "security",
+                                )
+                            )
+                            or any(k in auto_str for k in ("mmwave", "otis_ai", "presence_fusion", "otis_presence_"))
                         )
                         if (
                             not already_presence_aware
+                            and not _has_non_light_actions
+                            and _trig_cnt <= 3
+                            and _act_cnt <= 4
                             and any(k in auto_str for k in ("motion", "pir", "occupancy"))
-                            and any(k in auto_str for k in ("light.turn_on", "light.turn_off", "light.toggle"))
+                            and any(k in _act_str for k in ("light.turn_on", "light.turn_off", "light.toggle"))
                         ):
                             alias_matches = [rk for rk in _room_keywords if rk in alias_low]
                             if alias_matches:
@@ -10350,13 +10490,18 @@ class DiscoveryEngine:
                                     },
                                 })
 
-                        # Legacy notify.* / persistent_notification.create calls -> surgical notification-only upgrade preview
+                        # Legacy notify.* / persistent_notification.create / script.notify_router calls -> surgical upgrade preview
+                        # Skip legacy notify-router plumbing automations (superseded natively by Otis NotificationBroker / IntakeWatcher).
+                        is_router_plumbing = any(
+                            k in alias_low for k in ("intake router", "notify router mobile actions")
+                        )
                         uses_legacy_notify = (
-                            "otis_ai.notify" not in auto_str
+                            not is_router_plumbing
                             and (
                                 "notify.mobile_app_" in auto_str
                                 or "notify.notify" in auto_str
                                 or "persistent_notification.create" in auto_str
+                                or "notify_router" in auto_str
                             )
                         )
                         if uses_legacy_notify:
@@ -10364,9 +10509,44 @@ class DiscoveryEngine:
                             if not any(s["id"] == sugg_id for s in result["improvement_suggestions"]):
                                 from .automation_architect import dump_raw_yaml, upgrade_notify_calls_surgically
 
-                                n_matches = [rk for rk in _room_keywords if rk in alias_low or rk in auto_str]
-                                n_area = n_matches[0].replace(" ", "_") if n_matches else None
-                                upgraded_auto, changes = upgrade_notify_calls_surgically(auto, area=n_area)
+                                # Build canonical HA Area Registry lookup (phrase -> real area_id slug)
+                                # so e.g. "Laundry Room" / "laundry" maps to "laundry_room", and only infer
+                                # an automation-level default area from the automation's own alias (never
+                                # from one choose-branch spilling onto unrelated branches like vacuums).
+                                _area_reg_lookup: dict[str, str] = {}
+                                try:
+                                    _ar_reg = ar.async_get(self.hass)
+                                    _ar_entries = list(_ar_reg.async_list_areas()) if _ar_reg and hasattr(_ar_reg, "async_list_areas") else []
+                                except Exception:
+                                    _ar_entries = []
+                                for _a_entry in _ar_entries:
+                                    _aslg = str(getattr(_a_entry, "id", "") or "").strip()
+                                    _aname = str(getattr(_a_entry, "name", "") or _aslg).strip().lower()
+                                    if _aslg:
+                                        _area_reg_lookup[_aslg.lower()] = _aslg
+                                        _area_reg_lookup[_aslg.lower().replace("_", " ")] = _aslg
+                                        if _aname:
+                                            _area_reg_lookup[_aname] = _aslg
+                                            # Map distinctive single-word prefix (e.g. "laundry" -> "laundry_room")
+                                            # when it ends with " room" so "Laundry Room" resolves cleanly.
+                                            if _aname.endswith(" room"):
+                                                _short = _aname[:-5].strip()
+                                                if _short and _short not in _area_reg_lookup:
+                                                    _area_reg_lookup[_short] = _aslg
+                                _sorted_area_keys = sorted(_area_reg_lookup.items(), key=lambda kv: len(kv[0]), reverse=True)
+                                n_area = next(
+                                    (
+                                        _slug
+                                        for _phrase, _slug in _sorted_area_keys
+                                        if re.search(rf"(?<![a-z0-9]){re.escape(_phrase)}(?![a-z0-9])", alias_low)
+                                    ),
+                                    None,
+                                )
+                                upgraded_auto, changes = upgrade_notify_calls_surgically(
+                                    auto,
+                                    area=n_area,
+                                    area_registry=_area_reg_lookup or None,
+                                )
                                 if changes:
                                     upgraded_yaml = dump_raw_yaml(upgraded_auto)
                                     area_note = f" with automatic deep-link to `/command-center/area_{n_area}`" if n_area else ""
@@ -10377,7 +10557,7 @@ class DiscoveryEngine:
                                         "priority": "medium",
                                         "icon": "mdi:bell-badge-outline",
                                         "description": (
-                                            f"Surgical update preview: replaces only {len(changes)} plain notification call(s) "
+                                            f"Surgical update preview: replaces only {len(changes)} legacy notification call(s) "
                                             f"in '{alias}' with `otis_ai.notify`{area_note}—without changing, adding, removing, "
                                             "or disabling anything else in your automation."
                                         ),
@@ -10390,8 +10570,58 @@ class DiscoveryEngine:
                                             "changes_count": len(changes),
                                             "changes": changes,
                                             "yaml": upgraded_yaml,
+                                            "automation_config": upgraded_auto,
                                         },
                                     })
+
+                        # Surgical HA Best-Practices Upgrade (missing mode, PIR -> Otis Presence, guest/house-mode guards)
+                        bp_sugg_id = f"upgrade_best_practices_{aid}"
+                        if not any(s["id"] == bp_sugg_id for s in result["improvement_suggestions"]):
+                            from .automation_categorizer import upgrade_automation_best_practices_surgically
+
+                            bp_res = upgrade_automation_best_practices_surgically(
+                                auto,
+                                presence_by_slug=presence_by_slug,
+                                available_guards=available_guards,
+                                upgrade_notify=False,
+                            )
+                            if bp_res.get("changed"):
+                                bp_changes = bp_res.get("changes") or []
+                                kind_labels = {
+                                    "pir_to_otis_presence": "swaps raw PIR trigger to Otis Presence Fusion",
+                                    "add_mode": "adds explicit execution mode",
+                                    "add_guest_mode_guard": "adds guest_mode guard",
+                                    "add_house_mode_guard": "adds house_mode guard",
+                                }
+                                summary_parts = list(
+                                    dict.fromkeys(
+                                        kind_labels.get(str(c.get("kind") or ""), str(c.get("kind") or ""))
+                                        for c in bp_changes
+                                        if isinstance(c, dict)
+                                    )
+                                )
+                                summary_txt = ", ".join(p for p in summary_parts if p) or "applies HA best practices"
+                                result["improvement_suggestions"].append({
+                                    "id": bp_sugg_id,
+                                    "title": f"Upgrade '{alias}' to HA Best Practices",
+                                    "category": "migration",
+                                    "priority": "medium",
+                                    "icon": "mdi:auto-fix",
+                                    "description": (
+                                        f"Surgical update preview for '{alias}': {summary_txt}—"
+                                        "preserving all existing triggers, targets, and logic untouched."
+                                    ),
+                                    "action_type": "upgrade_best_practices_yaml",
+                                    "action_payload": {
+                                        "alias": alias,
+                                        "automation_id": aid,
+                                        "target_coordinator": "best_practices",
+                                        "changes_count": len(bp_changes),
+                                        "changes": bp_changes,
+                                        "yaml": bp_res.get("upgraded_yaml") or "",
+                                        "automation_config": bp_res.get("upgraded_config"),
+                                    },
+                                })
             except Exception as err:
                 _LOGGER.debug("Could not inspect automations.yaml: %s", err)
 
@@ -10713,7 +10943,30 @@ class DiscoveryEngine:
                 _LOGGER.debug("Error generating Log Monitor suggestions: %s", l_err)
 
         # Surface Existing Automation Improvements, Proactive Migrations & HA System Optimizations
-        suggestions.extend(config_audit.get("improvement_suggestions", [])[:6])
+        # Filter hidden/dismissed IDs *before* capping and cap per action_type so notify/best-practice
+        # upgrades are never starved by other migration cards and rotate in as each one is applied.
+        _hidden_pre: set[str] = set()
+        _dismissed_pre: set[str] = set()
+        _show_ignored_pre = False
+        if getattr(self, "rules_manager", None):
+            try:
+                _hidden_pre = set(self.rules_manager.get_hidden_recommendations())
+                _dismissed_pre = set(self.rules_manager.get_dismissed_recommendations())
+                _show_ignored_pre = bool(self.rules_manager.get_rules().get("show_ignored_recommendations", False))
+            except Exception:
+                pass
+        _per_type_counts: dict[str, int] = {}
+        for _imp in config_audit.get("improvement_suggestions", []):
+            if not isinstance(_imp, dict):
+                continue
+            _imp_id = str(_imp.get("id") or "")
+            if _imp_id in _hidden_pre or (not _show_ignored_pre and _imp_id in _dismissed_pre):
+                continue
+            _atype = str(_imp.get("action_type") or "other")
+            if _per_type_counts.get(_atype, 0) >= 6:
+                continue
+            _per_type_counts[_atype] = _per_type_counts.get(_atype, 0) + 1
+            suggestions.append(_imp)
         suggestions.extend(config_audit.get("system_suggestions", []))
 
         # Surface Non-Destructive Restyling Cards for Existing User Dashboards
@@ -13208,6 +13461,49 @@ class DiscoveryEngine:
                     existing_ids.add(bp_sugg["id"])
         except Exception as err:
             _LOGGER.debug("Error generating deterministic blueprint suggestions: %s", err)
+
+        # Surface 1-click Auto-Categorization card when uncategorized automations/scripts/scenes exist
+        try:
+            from .automation_categorizer import count_uncategorized_items
+
+            uncat = count_uncategorized_items(self.hass)
+            uncat_total = int(uncat.get("total") or 0)
+            if uncat_total > 0:
+                by_s = uncat.get("by_scope") or {}
+                parts = [
+                    f"{cnt} {lbl}{'s' if cnt != 1 else ''}"
+                    for lbl, cnt in (
+                        ("automation", int(by_s.get("automation") or 0)),
+                        ("script", int(by_s.get("script") or 0)),
+                        ("scene", int(by_s.get("scene") or 0)),
+                    )
+                    if cnt > 0
+                ]
+                breakdown = ", ".join(parts)
+                cat_sugg_id = "categorize_uncategorized_items"
+                if not any(isinstance(s, dict) and s.get("id") == cat_sugg_id for s in suggestions):
+                    suggestions.append({
+                        "id": cat_sugg_id,
+                        "title": f"Auto-Categorize {uncat_total} Uncategorized Item{'s' if uncat_total != 1 else ''}",
+                        "category": "automation",
+                        "priority": "medium",
+                        "icon": "mdi:tag-multiple-outline",
+                        "description": (
+                            f"Found {breakdown} without a native Home Assistant category. "
+                            "Apply to organize them into standardized categories (Lighting, Safety & Security, "
+                            "Climate & Comfort, Presence & House Modes, Media & Audio, Appliances, Energy, "
+                            "Notifications, System) without overwriting any existing categories."
+                        ),
+                        "action_type": "categorize_automations",
+                        "action_payload": {
+                            "scopes": ["automation", "script", "scene"],
+                            "overwrite_existing": False,
+                            "uncategorized_count": uncat_total,
+                            "by_scope": by_s,
+                        },
+                    })
+        except Exception as err:
+            _LOGGER.debug("Error checking uncategorized automations/scripts/scenes: %s", err)
 
         # Surface Official Home Assistant News & Announcements
         try:

@@ -8,6 +8,7 @@ compliant — zero ``/config/www`` writes and zero blocking event-loop I/O).
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import hashlib
@@ -24,11 +25,29 @@ try:
     from homeassistant.components.http.auth import async_sign_path as _ha_async_sign_path
 except ImportError:  # pragma: no cover - lightweight test stubs
     _ha_async_sign_path = None
-from homeassistant.core import Context, HomeAssistant
+from homeassistant.core import Context, HomeAssistant, callback
+try:
+    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED as _HA_STARTED
+    from homeassistant.const import EVENT_STATE_CHANGED as _HA_STATE_CHANGED
+except ImportError:  # pragma: no cover - lightweight test stubs
+    _HA_STARTED = "homeassistant_started"
+    _HA_STATE_CHANGED = "state_changed"
 from homeassistant.helpers import area_registry as ar
+try:
+    from homeassistant.helpers.event import async_call_later as _ha_async_call_later
+except ImportError:  # pragma: no cover - lightweight test stubs
+    _ha_async_call_later = None
+try:
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+except ImportError:  # pragma: no cover - lightweight test stubs
+    dr = None  # type: ignore[assignment]
+    er = None  # type: ignore[assignment]
 
 from .const import DOMAIN
 from .theme_manager import PRESET_THEMES
+
+EVENT_HOMEASSISTANT_STARTED = _HA_STARTED if isinstance(_HA_STARTED, str) else "homeassistant_started"
+EVENT_STATE_CHANGED = _HA_STATE_CHANGED if isinstance(_HA_STATE_CHANGED, str) else "state_changed"
 
 try:
     from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -48,11 +67,49 @@ DEFAULT_MAX_BANNERS = 50
 DEFAULT_RETENTION_HOURS = 48
 DEFAULT_SIGNED_TTL_SECONDS = 86400
 DEFAULT_DEDUP_SECONDS = 120
+DEFAULT_SNOOZE_MINUTES = 30
 DEFAULT_DASHBOARD_PATH = "command-center"
+ACTION_PREFIX_DONE = "OTIS_DONE_"
+ACTION_PREFIX_SNOOZE = "OTIS_SNOOZE_"
+EVENT_MOBILE_APP_NOTIFICATION_ACTION = "mobile_app_notification_action"
 _SAFE_FILENAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 _ALLOWED_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 _CRITICAL_SEVERITIES = frozenset({"critical", "emergency", "alert"})
+_PERSIST_AUTO_SEVERITIES = frozenset({"warning", "high", "alert", "critical", "emergency"})
 _QUIET_SUPPRESS_SEVERITIES = frozenset({"info", "low", "success", "resolved"})
+_ADMIN_ONLY_ICONS = frozenset({"system", "backup", "update", "integration", "database", "automation", "wifi"})
+_ACTIONABLE_ICONS = frozenset({"trash", "wrench", "pill", "bill", "pet"})
+_NON_ACTIONABLE_ICONS = frozenset(
+    {"system", "backup", "update", "integration", "database", "automation", "wifi", "weather", "camera"}
+)
+_REMINDER_TAG_RE = re.compile(r"(?:^|\n)\s*reminder\s*:\s*", re.I)
+_APPLIANCE_DONE_RE = re.compile(
+    r"\b(?:dryer|washer|washing\s+machine|dishwasher|laundry)\b.*\b(?:stopped|finished|done|complete|completed|ready)\b"
+    r"|\b(?:stopped|finished|done|complete|completed|ready)\b.*\b(?:dryer|washer|washing\s+machine|dishwasher|laundry)\b",
+    re.I,
+)
+_APPLIANCE_RUNNING_RE = re.compile(
+    r"\b(?:dryer|washer|washing\s+machine|dishwasher|laundry)\b.*\b(?:running|started|starting|in\s+progress)\b",
+    re.I,
+)
+_PASSIVE_EVENT_RE = re.compile(
+    r"\b(?:holiday|birthday|anniversary|vacuum|is\s+now\s+running|started\s+running)\b",
+    re.I,
+)
+_ACTION_VERB_RE = re.compile(
+    r"\b(?:take\s+out|put\s+out|bring\s+in|feed|walk|pay|change\s+(?:the\s+)?|replace\s+(?:the\s+)?|"
+    r"clean\s+(?:the\s+)?|water\s+(?:the\s+)?|unload|empty\s+(?:the\s+)?|pick\s+up|drop\s+off|"
+    r"remember\s+to|don['’]t\s+forget|needs?\s+to\s+be|"
+    r"time\s+to\s+(?:take|give|feed|change|replace|pay|clean|water|empty|unload))\b",
+    re.I,
+)
+_SYSTEM_STUDIO_LINKS: dict[str, str] = {
+    "system_logs": "/config/logs",
+    "system_backups": "/config/backups",
+    "system_updates": "/config/updates",
+    "system_integrations": "/config/integrations",
+    "system_automations": "/config/automation/dashboard",
+}
 
 # Severity visual styles: (accent_hex, badge_label)
 SEVERITY_STYLES: dict[str, tuple[str, str]] = {
@@ -141,7 +198,159 @@ _ICON_ALIASES: dict[str, str] = {
     "media": "speaker",
     "audio": "speaker",
     "music": "speaker",
+    "calendar": "calendar",
+    "event": "calendar",
+    "reminder": "calendar",
+    "schedule": "calendar",
+    "appointment": "calendar",
+    "trash": "trash",
+    "garbage": "trash",
+    "recycling": "trash",
+    "bin": "trash",
+    "maintenance": "wrench",
+    "chore": "wrench",
+    "filter": "wrench",
+    "wrench": "wrench",
+    "package": "package",
+    "delivery": "package",
+    "mail": "package",
+    "pet": "pet",
+    "dog": "pet",
+    "cat": "pet",
+    "pill": "pill",
+    "medicine": "pill",
+    "medication": "pill",
+    "health": "pill",
+    "bill": "bill",
+    "payment": "bill",
+    "finance": "bill",
+    "weather": "weather",
+    "storm": "weather",
+    "rain": "weather",
+    "pool": "pool",
+    "spa": "pool",
+    "system": "system",
+    "logs": "system",
+    "startup": "system",
+    "backup": "backup",
+    "snapshot": "backup",
+    "update": "update",
+    "upgrade": "update",
+    "firmware": "update",
+    "integration": "integration",
+    "component": "integration",
+    "database": "database",
+    "recorder": "database",
+    "automation": "automation",
+    "script": "automation",
 }
+
+_MDI_ICON_MAP: dict[str, str] = {
+    "calendar": "mdi:calendar",
+    "trash": "mdi:trash-can",
+    "wrench": "mdi:wrench",
+    "package": "mdi:package-variant-closed",
+    "pet": "mdi:paw",
+    "pill": "mdi:pill",
+    "bill": "mdi:receipt-text",
+    "weather": "mdi:weather-partly-cloudy",
+    "pool": "mdi:pool",
+    "detector": "mdi:smoke-detector",
+    "flame": "mdi:fire",
+    "drop": "mdi:water-alert",
+    "garage": "mdi:garage",
+    "lock": "mdi:lock",
+    "camera": "mdi:cctv",
+    "drum": "mdi:washing-machine",
+    "dial": "mdi:thermostat",
+    "fan": "mdi:fan",
+    "bolt": "mdi:lightning-bolt",
+    "wifi": "mdi:wifi",
+    "speaker": "mdi:speaker",
+    "bell": "mdi:bell-ring",
+    "system": "mdi:home-assistant",
+    "backup": "mdi:backup-restore",
+    "update": "mdi:package-up",
+    "integration": "mdi:puzzle-outline",
+    "database": "mdi:database-alert",
+    "automation": "mdi:robot-outline",
+}
+
+_MONTH_NAME_MAP: dict[str, int] = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+_CALENDAR_DATE_TEXT_RE = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})\b",
+    re.I,
+)
+
+# Ordered smart inference rules: (regex_pattern, icon, category_label, studio_key)
+_SMART_TOPIC_RULES: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
+    (re.compile(r"\b(?:smoke|carbon\s+monoxide|co\s+alarm|co\s+detected)\b", re.I), "detector", "LIFE SAFETY", "security"),
+    (re.compile(r"\b(?:fire|flame|gas\s+leak|natural\s+gas|propane)\b", re.I), "flame", "LIFE SAFETY", "security"),
+    (re.compile(r"\b(?:water\s+leak|leak\s+detected|flood|flooding|sump|moisture)\b", re.I), "drop", "WATER ALERT", "security"),
+    (re.compile(r"\b(?:trash|garbage|recycl(?:ing|e)|compost|curb|bin\s+day|waste\s+pickup)\b", re.I), "trash", "TRASH & RECYCLING", "calendar"),
+    (re.compile(r"\b(?:package|deliver(?:y|ed)|amazon|ups|fedex|usps|courier|mail\s+arrived|parcel)\b", re.I), "package", "DELIVERY", "security"),
+    (re.compile(r"\b(?:vet|grooming|heartworm|flea|litter\s+box|walk\s+the\s+dog|feed\s+the|pet|dog|cat|puppy|kitten)\b", re.I), "pet", "PET CARE", "calendar"),
+    (re.compile(r"\b(?:medication|medicine|prescription|pharmacy|pill|vitamin|refill|dose|dosage|insulin|inhaler)\b", re.I), "pill", "HEALTH & CARE", "calendar"),
+    (re.compile(r"\b(?:bill|invoice|payment|mortgage|rent\s+due|property\s+tax|tax\s+due|subscription|renewal|auto-?pay)\b", re.I), "bill", "BILLING", "calendar"),
+    (re.compile(r"\b(?:hvac\s+filter|air\s+filter|water\s+filter|filter\s+change|salt\s+level|softener|maintenance|mow|lawn|fertilize|oil\s+change|service\s+due|clean\s+the|chore|descale|replace\s+filter)\b", re.I), "wrench", "MAINTENANCE", "calendar"),
+    (re.compile(r"\b(?:appointment|meeting|calendar|birthday|anniversary|flight|travel|school|soccer|practice|recital|reservation|reminder|holiday|event|doctor|dentist|orthodontist|checkup|clinic)\b", re.I), "calendar", "CALENDAR", "calendar"),
+    (re.compile(r"\b(?:pool|hot\s+tub|spa|chlorine|skimmer|pool\s+pump|pool\s+heater)\b", re.I), "pool", "POOL & SPA", "climate"),
+    (re.compile(r"\b(?:tornado|hurricane|severe\s+storm|thunderstorm|hail|freeze\s+warning|frost|blizzard|snow|rain|wind\s+advisory|heat\s+advisory|weather|forecast)\b", re.I), "weather", "WEATHER", "climate"),
+    (re.compile(r"\b(?:garage\s+door|garage|gate|blinds|shades|curtains|cover)\b", re.I), "garage", "ACCESS", "security"),
+    (re.compile(r"\b(?:lock|locked|unlocked|deadbolt|front\s+door|back\s+door|side\s+door|patio\s+door|alarm|armed|disarmed|intruder|burglar|security)\b", re.I), "lock", "SECURITY", "security"),
+    (re.compile(r"\b(?:camera|doorbell|motion|person\s+detected|vehicle|driveway|porch|yard|perimeter|visitor)\b", re.I), "camera", "PERIMETER", "security"),
+    (re.compile(r"\b(?:washer|washing\s+machine|dryer|dishwasher|laundry|oven|stove|fridge|refrigerator|freezer|espresso|coffee\s+maker)\b", re.I), "drum", "APPLIANCE", "home"),
+    (re.compile(r"\b(?:thermostat|hvac|furnace|air\s+condition|temperature|heating|cooling|heat\s+pump)\b", re.I), "dial", "CLIMATE", "climate"),
+    (re.compile(r"\b(?:air\s+purifier|air\s+quality|aqi|co2|humidity|humidifier|dehumidifier|fan)\b", re.I), "fan", "AIR QUALITY", "climate"),
+    (re.compile(r"\b(?:ev\s+charg|charger|electric\s+vehicle|solar|battery|power\s+outage|outage|ups|grid|tariff|kwh|energy|watt|peak\s+rate)\b", re.I), "bolt", "ENERGY", "energy"),
+    (re.compile(r"\b(?:wi-?fi|network|internet|router|switch|access\s+point|wan|isp|offline|dns|nas|server)\b", re.I), "wifi", "NETWORK", "home"),
+    (re.compile(r"\b(?:backup|snapshot)\b", re.I), "backup", "BACKUP", "system_backups"),
+    (re.compile(r"\b(?:update\s+available|pending\s+update|firmware\s+update|core\s+update|supervisor\s+update|os\s+update|hacs\s+update|new\s+release)\b", re.I), "update", "UPDATES", "system_updates"),
+    (re.compile(r"\b(?:recorder|sqlite|database)\b.*\b(?:error|corrupt|locked|purge|warning|slow|full|failed)\b|\b(?:error|corrupt|locked|failed)\b.*\b(?:recorder|sqlite|database)\b", re.I), "database", "RECORDER", "system_logs"),
+    (re.compile(r"\b(?:automation|script)\b.*\b(?:error|fail(?:ed|ure)?|exception|traceback|stopped)\b|\b(?:error|fail(?:ed|ure)?)\b.*\b(?:automation|script)\b", re.I), "automation", "AUTOMATION", "system_automations"),
+    (re.compile(r"\b(?:integration|config\s+entry|platform\s+error|failed\s+to\s+(?:setup|load|set\s+up)|setup\s+failed)\b", re.I), "integration", "INTEGRATION", "system_integrations"),
+    (re.compile(r"\b(?:home\s+assistant\s+started|system\s+log|traceback|unhandled\s+exception|core\s+restarted|ha\s+started)\b", re.I), "system", "SYSTEM", "system_logs"),
+    (re.compile(r"\b(?:music|audio|speaker|sonos|spotify|media\s+player|soundbar|tv|apple\s+tv|home\s+theater|cinema)\b", re.I), "speaker", "MEDIA", "media"),
+)
+
+_CRITICAL_TEXT_RE = re.compile(
+    r"\b(?:smoke\s+detect|carbon\s+monoxide|fire\s+detect|gas\s+leak|water\s+leak|flood|intruder|burglar|alarm\s+triggered|emergency|tornado\s+warning)\b",
+    re.I,
+)
+_WARNING_TEXT_RE = re.compile(
+    r"\b(?:left\s+open|still\s+open|unlocked|offline|disconnected|low\s+battery|overdue|failed|error|freeze|frost|storm\s+warning|severe|high\s+temp|high\s+humidity|unresponsive)\b",
+    re.I,
+)
+_SUCCESS_TEXT_RE = re.compile(
+    r"\b(?:finished|complete|completed|done|restored|back\s+online|fully\s+charged|resolved|cleared|all\s+clear)\b",
+    re.I,
+)
+_CAMERA_TRIGGER_RE = re.compile(
+    r"\b(?:camera|doorbell|motion|person|vehicle|package|deliver(?:y|ed)|driveway|porch|yard|front\s+door|back\s+door|garage|perimeter|visitor|intruder|arrived)\b",
+    re.I,
+)
+_METRIC_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(\$[0-9]{1,6}(?:,[0-9]{3})*(?:\.[0-9]{2})?)"), "AMOUNT"),
+    (re.compile(r"\b(\d{1,2}:\d{2}\s*(?:AM|PM|am|pm))\b"), "TIME"),
+    (re.compile(r"\b(-?\d{1,3}(?:\.\d)?\s*°\s*[FCfc])\b"), "TEMPERATURE"),
+    (re.compile(r"\b(\d{1,3}(?:\.\d)?\s*%)"), "LEVEL"),
+    (re.compile(r"\b(\d{1,4}(?:\.\d)?\s*(?:kW|kWh|W|ppm|dB))\b"), "READING"),
+    (re.compile(r"\b(\d{1,3}\s*(?:min|mins|minutes|hr|hrs|hours))\b", re.I), "DURATION"),
+)
 
 
 @dataclass(slots=True)
@@ -158,6 +367,8 @@ class NotificationBannerSpec:
     theme: str | None = None
     tag: str | None = None
     timestamp: str | None = None
+    category: str | None = None
+    calendar_date: tuple[str, str, str] | None = None
     snapshot_bytes: bytes | None = None
     camera_entity_id: str | None = None
 
@@ -375,6 +586,99 @@ def _draw_archetype_icon(
         ]
         draw.polygon(pts, fill=accent_rgb)
         draw.arc((cx + int(r * 0.02), cy - int(r * 0.28), cx + int(r * 0.44), cy + int(r * 0.28)), 305, 55, fill=accent_rgb, width=lw)
+    elif key == "calendar":
+        draw.rounded_rectangle(
+            (cx - int(r * 0.44), cy - int(r * 0.34), cx + int(r * 0.44), cy + int(r * 0.46)),
+            radius=6,
+            outline=accent_rgb,
+            width=lw,
+        )
+        draw.line((cx - int(r * 0.42), cy - int(r * 0.1), cx + int(r * 0.42), cy - int(r * 0.1)), fill=accent_rgb, width=lw)
+        draw.line((cx - int(r * 0.22), cy - int(r * 0.48), cx - int(r * 0.22), cy - int(r * 0.24)), fill=accent_rgb, width=lw)
+        draw.line((cx + int(r * 0.22), cy - int(r * 0.48), cx + int(r * 0.22), cy - int(r * 0.24)), fill=accent_rgb, width=lw)
+        for dx in (-0.22, 0.0, 0.22):
+            for dy in (0.08, 0.28):
+                draw.ellipse((cx + int(r * dx) - 4, cy + int(r * dy) - 4, cx + int(r * dx) + 4, cy + int(r * dy) + 4), fill=accent_rgb)
+    elif key == "trash":
+        draw.line((cx - int(r * 0.42), cy - int(r * 0.3), cx + int(r * 0.42), cy - int(r * 0.3)), fill=accent_rgb, width=lw)
+        draw.line((cx - int(r * 0.16), cy - int(r * 0.44), cx + int(r * 0.16), cy - int(r * 0.44)), fill=accent_rgb, width=lw)
+        bin_pts = [
+            (cx - int(r * 0.34), cy - int(r * 0.26)),
+            (cx + int(r * 0.34), cy - int(r * 0.26)),
+            (cx + int(r * 0.26), cy + int(r * 0.46)),
+            (cx - int(r * 0.26), cy + int(r * 0.46)),
+        ]
+        draw.polygon(bin_pts, outline=accent_rgb)
+        for dx in (-0.12, 0.0, 0.12):
+            draw.line((cx + int(r * dx), cy - int(r * 0.1), cx + int(r * dx), cy + int(r * 0.34)), fill=accent_rgb, width=max(2, lw - 1))
+    elif key == "wrench":
+        draw.line((cx - int(r * 0.36), cy + int(r * 0.36), cx + int(r * 0.18), cy - int(r * 0.18)), fill=accent_rgb, width=lw + 2)
+        draw.arc((cx - int(r * 0.02), cy - int(r * 0.52), cx + int(r * 0.52), cy + int(r * 0.02)), 30, 300, fill=accent_rgb, width=lw)
+        draw.ellipse((cx - int(r * 0.44), cy + int(r * 0.24), cx - int(r * 0.24), cy + int(r * 0.44)), fill=accent_rgb)
+    elif key == "package":
+        draw.rounded_rectangle(
+            (cx - int(r * 0.44), cy - int(r * 0.34), cx + int(r * 0.44), cy + int(r * 0.44)),
+            radius=6,
+            outline=accent_rgb,
+            width=lw,
+        )
+        draw.line((cx - int(r * 0.42), cy - int(r * 0.06), cx + int(r * 0.42), cy - int(r * 0.06)), fill=accent_rgb, width=lw)
+        draw.line((cx, cy - int(r * 0.34), cx, cy + int(r * 0.08)), fill=accent_rgb, width=lw)
+    elif key == "pet":
+        draw.ellipse((cx - int(r * 0.26), cy + int(r * 0.02), cx + int(r * 0.26), cy + int(r * 0.42)), fill=accent_rgb)
+        for dx, dy in ((-0.32, -0.06), (-0.12, -0.26), (0.12, -0.26), (0.32, -0.06)):
+            draw.ellipse((cx + int(r * dx) - 7, cy + int(r * dy) - 8, cx + int(r * dx) + 7, cy + int(r * dy) + 8), fill=accent_rgb)
+    elif key == "pill":
+        draw.rounded_rectangle((cx - int(r * 0.14), cy - int(r * 0.42), cx + int(r * 0.14), cy + int(r * 0.42)), radius=4, fill=accent_rgb)
+        draw.rounded_rectangle((cx - int(r * 0.42), cy - int(r * 0.14), cx + int(r * 0.42), cy + int(r * 0.14)), radius=4, fill=accent_rgb)
+    elif key == "bill":
+        draw.rounded_rectangle(
+            (cx - int(r * 0.36), cy - int(r * 0.46), cx + int(r * 0.36), cy + int(r * 0.46)),
+            radius=6,
+            outline=accent_rgb,
+            width=lw,
+        )
+        for dy in (-0.2, 0.0, 0.2):
+            draw.line((cx - int(r * 0.2), cy + int(r * dy), cx + int(r * 0.2), cy + int(r * dy)), fill=accent_rgb, width=max(2, lw - 1))
+    elif key == "weather":
+        draw.ellipse((cx - int(r * 0.42), cy - int(r * 0.42), cx - int(r * 0.02), cy - int(r * 0.02)), outline=accent_rgb, width=lw)
+        draw.rounded_rectangle(
+            (cx - int(r * 0.26), cy - int(r * 0.04), cx + int(r * 0.46), cy + int(r * 0.36)),
+            radius=14,
+            fill=accent_rgb,
+        )
+    elif key == "pool":
+        for dy in (-0.2, 0.06, 0.3):
+            draw.arc((cx - int(r * 0.46), cy + int(r * dy) - 10, cx, cy + int(r * dy) + 10), 180, 360, fill=accent_rgb, width=lw)
+            draw.arc((cx, cy + int(r * dy) - 10, cx + int(r * 0.46), cy + int(r * dy) + 10), 0, 180, fill=accent_rgb, width=lw)
+    elif key == "system":
+        draw.rounded_rectangle((cx - int(r * 0.44), cy - int(r * 0.38), cx + int(r * 0.44), cy + int(r * 0.24)), radius=8, outline=accent_rgb, width=lw)
+        draw.line((cx - int(r * 0.2), cy + int(r * 0.42), cx + int(r * 0.2), cy + int(r * 0.42)), fill=accent_rgb, width=lw)
+        draw.line((cx, cy + int(r * 0.24), cx, cy + int(r * 0.42)), fill=accent_rgb, width=lw)
+        draw.line((cx - int(r * 0.24), cy - int(r * 0.08), cx - int(r * 0.06), cy + int(r * 0.04)), fill=accent_rgb, width=lw)
+        draw.line((cx - int(r * 0.06), cy + int(r * 0.04), cx + int(r * 0.22), cy - int(r * 0.16)), fill=accent_rgb, width=lw)
+    elif key == "backup":
+        draw.arc((cx - int(r * 0.42), cy - int(r * 0.42), cx + int(r * 0.42), cy + int(r * 0.42)), 40, 320, fill=accent_rgb, width=lw)
+        draw.line((cx, cy - int(r * 0.22), cx, cy + int(r * 0.04)), fill=accent_rgb, width=lw)
+        draw.line((cx, cy + int(r * 0.04), cx + int(r * 0.18), cy + int(r * 0.14)), fill=accent_rgb, width=lw)
+    elif key == "update":
+        draw.line((cx, cy - int(r * 0.42), cx, cy + int(r * 0.22)), fill=accent_rgb, width=lw)
+        draw.line((cx - int(r * 0.24), cy - int(r * 0.18), cx, cy - int(r * 0.42)), fill=accent_rgb, width=lw)
+        draw.line((cx + int(r * 0.24), cy - int(r * 0.18), cx, cy - int(r * 0.42)), fill=accent_rgb, width=lw)
+        draw.line((cx - int(r * 0.36), cy + int(r * 0.38), cx + int(r * 0.36), cy + int(r * 0.38)), fill=accent_rgb, width=lw)
+    elif key == "database":
+        draw.ellipse((cx - int(r * 0.38), cy - int(r * 0.44), cx + int(r * 0.38), cy - int(r * 0.16)), outline=accent_rgb, width=lw)
+        draw.line((cx - int(r * 0.38), cy - int(r * 0.30), cx - int(r * 0.38), cy + int(r * 0.30)), fill=accent_rgb, width=lw)
+        draw.line((cx + int(r * 0.38), cy - int(r * 0.30), cx + int(r * 0.38), cy + int(r * 0.30)), fill=accent_rgb, width=lw)
+        draw.arc((cx - int(r * 0.38), cy + int(r * 0.16), cx + int(r * 0.38), cy + int(r * 0.44)), 0, 180, fill=accent_rgb, width=lw)
+    elif key == "integration":
+        draw.rounded_rectangle((cx - int(r * 0.38), cy - int(r * 0.38), cx + int(r * 0.38), cy + int(r * 0.38)), radius=10, outline=accent_rgb, width=lw)
+        draw.ellipse((cx - 8, cy - 8, cx + 8, cy + 8), fill=accent_rgb)
+    elif key == "automation":
+        draw.rounded_rectangle((cx - int(r * 0.36), cy - int(r * 0.26), cx + int(r * 0.36), cy + int(r * 0.36)), radius=10, outline=accent_rgb, width=lw)
+        draw.line((cx, cy - int(r * 0.44), cx, cy - int(r * 0.26)), fill=accent_rgb, width=lw)
+        draw.ellipse((cx - int(r * 0.18), cy - int(r * 0.06), cx - int(r * 0.06), cy + int(r * 0.06)), fill=accent_rgb)
+        draw.ellipse((cx + int(r * 0.06), cy - int(r * 0.06), cx + int(r * 0.18), cy + int(r * 0.06)), fill=accent_rgb)
     else:
         # Default notification bell
         draw.arc((cx - int(r * 0.34), cy - int(r * 0.46), cx + int(r * 0.34), cy + int(r * 0.22)), 180, 0, fill=accent_rgb, width=lw)
@@ -448,8 +752,13 @@ def render_banner_png_bytes(
             snap_img = None
 
     has_snapshot = snap_img is not None
+    has_visual_panel = (not has_snapshot) and bool(spec.calendar_date or spec.category or (spec.icon and spec.icon != "bell"))
     content_left = bar_x2 + 28
-    content_right = int(width * 0.56) if has_snapshot else (width - pad - 34)
+    content_right = (
+        int(width * 0.56)
+        if has_snapshot
+        else (int(width * 0.72) if has_visual_panel else (width - pad - 34))
+    )
 
     # Fonts
     font_pill = _load_font(22, bold=True)
@@ -487,6 +796,16 @@ def render_banner_png_bytes(
             cursor_x,
             header_y,
             room_txt,
+            (*_blend(surface, text_rgb, 0.08), 255),
+            (*border, 255),
+            text_rgb,
+        )
+    elif spec.category:
+        cat_txt = str(spec.category).strip().upper()[:24]
+        cursor_x = _draw_pill(
+            cursor_x,
+            header_y,
+            cat_txt,
             (*_blend(surface, text_rgb, 0.08), 255),
             (*border, 255),
             text_rgb,
@@ -570,6 +889,43 @@ def render_banner_png_bytes(
         )
         draw.ellipse((snap_x1 + 26, snap_y1 + 25, snap_x1 + 38, snap_y1 + 37), fill=(*accent_rgb, 255))
         draw.text((snap_x1 + 46, snap_y1 + 20), "LIVE SNAPSHOT", font=font_metric_lbl, fill=(248, 250, 252, 255))
+    elif has_visual_panel:
+        # Thematic right-side visual card (Calendar date tile or enlarged vector emblem)
+        vis_x1 = content_right + 24
+        vis_y1 = pad + 28
+        vis_x2 = width - pad - 26
+        vis_y2 = height - pad - 28
+        vis_cx = (vis_x1 + vis_x2) // 2
+        vis_cy = (vis_y1 + vis_y2) // 2
+        draw.rounded_rectangle(
+            (vis_x1, vis_y1, vis_x2, vis_y2),
+            radius=20,
+            fill=(*_blend(surface, accent_rgb, 0.12), 245),
+            outline=(*accent_rgb, 150),
+            width=2,
+        )
+        if spec.calendar_date and len(spec.calendar_date) == 3:
+            mon_txt, day_txt, dow_txt = spec.calendar_date
+            hdr_h = 64
+            draw.rounded_rectangle(
+                (vis_x1 + 2, vis_y1 + 2, vis_x2 - 2, vis_y1 + hdr_h),
+                radius=18,
+                fill=(*accent_rgb, 235),
+            )
+            font_mon = _load_font(28, bold=True)
+            font_day = _load_font(96, bold=True)
+            font_dow = _load_font(24, bold=True)
+            mb = draw.textbbox((0, 0), mon_txt, font=font_mon)
+            draw.text((vis_cx - (mb[2] - mb[0]) // 2, vis_y1 + 16), mon_txt, font=font_mon, fill=(255, 255, 255, 255))
+            db = draw.textbbox((0, 0), day_txt, font=font_day)
+            draw.text((vis_cx - (db[2] - db[0]) // 2, vis_cy - (db[3] - db[1]) // 2 - 6), day_txt, font=font_day, fill=(*text_rgb, 255))
+            wb = draw.textbbox((0, 0), dow_txt, font=font_dow)
+            draw.text((vis_cx - (wb[2] - wb[0]) // 2, vis_y2 - 54), dow_txt, font=font_dow, fill=(*muted_rgb, 255))
+        else:
+            _draw_archetype_icon(draw, vis_cx, vis_cy - 22, 66, spec.icon, accent_rgb, soft_accent)
+            cat_txt = str(spec.category or spec.icon or "OTIS").strip().upper()[:18]
+            cb = draw.textbbox((0, 0), cat_txt, font=font_metric_lbl)
+            draw.text((vis_cx - (cb[2] - cb[0]) // 2, vis_y2 - 58), cat_txt, font=font_metric_lbl, fill=(*accent_rgb, 240))
 
     # 8. Footer strip
     footer_left = "Otis AI Companion"
@@ -654,6 +1010,138 @@ class OtisNotificationMediaView(HomeAssistantView):
         )
 
 
+def strip_reminder_prefix(title: str, message: str) -> tuple[str, str, bool]:
+    """Detect and cleanly strip leading 'REMINDER:' prefix from title or message."""
+    raw_title = str(title or "")
+    raw_msg = str(message or "")
+    has_tag = bool(_REMINDER_TAG_RE.search(raw_title) or _REMINDER_TAG_RE.search(raw_msg))
+    if not has_tag:
+        return raw_title, raw_msg, False
+    clean_title = _REMINDER_TAG_RE.sub("", raw_title, count=1).strip() or raw_title.strip()
+    clean_msg = _REMINDER_TAG_RE.sub("", raw_msg, count=1).strip()
+    return clean_title, clean_msg, True
+
+
+def classify_actionable(
+    title: str,
+    message: str,
+    *,
+    canonical_icon: str,
+    severity: str,
+    explicit_actionable: bool | str | None = "auto",
+    has_reminder_tag: bool = False,
+    custom_actions: list[dict[str, Any]] | None = None,
+) -> tuple[bool, str]:
+    """Intelligently classify whether a notification requires user action (Done / Snooze)."""
+    if isinstance(explicit_actionable, bool):
+        return (explicit_actionable, "explicit actionable" if explicit_actionable else "explicit non-actionable")
+    if explicit_actionable is not None:
+        mode = str(explicit_actionable).strip().lower()
+        if mode in ("always", "true", "1", "yes", "on"):
+            return True, "explicit actionable"
+        if mode in ("never", "false", "0", "no", "off"):
+            return False, "explicit non-actionable"
+
+    # Auto mode: never auto-attach chore buttons to emergencies, resolved notices, or custom-actioned cards
+    sev_low = str(severity or "info").strip().lower()
+    if sev_low in ("critical", "emergency", "success", "resolved"):
+        return False, f"severity {sev_low} excluded"
+    if custom_actions:
+        return False, "custom actions supplied"
+
+    if has_reminder_tag:
+        return True, "REMINDER keyword"
+
+    if canonical_icon in _NON_ACTIONABLE_ICONS:
+        return False, f"non-actionable category ({canonical_icon})"
+
+    combined = f"{title or ''} {message or ''}".strip()
+    if _APPLIANCE_DONE_RE.search(combined):
+        return True, "appliance cycle finished"
+
+    if _APPLIANCE_RUNNING_RE.search(combined) or _PASSIVE_EVENT_RE.search(combined):
+        return False, "passive or in-progress event"
+
+    if canonical_icon in _ACTIONABLE_ICONS:
+        return True, f"actionable category ({canonical_icon})"
+
+    if _ACTION_VERB_RE.search(combined):
+        return True, "actionable task phrasing"
+
+    return False, "informational"
+
+
+DEFAULT_ANNOUNCEMENT_AUTO_CATEGORIES: tuple[str, ...] = (
+    "critical",
+    "security",
+    "doorbell",
+    "reminder",
+    "appliance_done",
+)
+_SECURITY_AUDIO_ICONS = frozenset({"detector", "flame", "drop", "lock", "garage", "camera"})
+
+
+def classify_audio_announcement(
+    *,
+    tts: bool | str | None = "auto",
+    severity: str,
+    canonical_icon: str,
+    is_actionable: bool,
+    has_reminder_tag: bool,
+    has_media_url: bool,
+    combined_text: str,
+    auto_categories: list[str] | tuple[str, ...] | None = None,
+) -> tuple[bool, str]:
+    """Intelligently classify whether a notification should be spoken aloud."""
+    if isinstance(tts, bool):
+        return (tts, "explicit tts" if tts else "explicit silent")
+    if tts is not None:
+        mode = str(tts).strip().lower()
+        if mode in ("always", "true", "1", "yes", "on"):
+            return True, "explicit tts"
+        if mode in ("never", "false", "0", "no", "off"):
+            return False, "explicit silent"
+
+    cats = {
+        str(c).strip().lower()
+        for c in (auto_categories if auto_categories is not None else DEFAULT_ANNOUNCEMENT_AUTO_CATEGORIES)
+        if str(c).strip()
+    }
+    if has_media_url:
+        return True, "media_url chime"
+
+    sev_low = str(severity or "info").strip().lower()
+    if sev_low in ("success", "resolved"):
+        return False, f"severity {sev_low} silent"
+    if canonical_icon in _ADMIN_ONLY_ICONS:
+        return False, f"admin/system category ({canonical_icon}) silent"
+
+    if sev_low in ("critical", "emergency") and "critical" in cats:
+        return True, f"critical alert ({sev_low})"
+
+    text_low = str(combined_text or "").lower()
+    if "doorbell" in text_low and "doorbell" in cats:
+        return True, "doorbell alert"
+
+    if (
+        canonical_icon in _SECURITY_AUDIO_ICONS
+        and sev_low in ("alert", "warning", "high", "critical", "emergency")
+        and "security" in cats
+    ):
+        return True, f"security/safety alert ({canonical_icon})"
+
+    if _APPLIANCE_DONE_RE.search(combined_text or "") and "appliance_done" in cats:
+        return True, "appliance cycle finished"
+
+    if (
+        has_reminder_tag
+        or (is_actionable and canonical_icon in (_ACTIONABLE_ICONS | {"calendar"}))
+    ) and "reminder" in cats:
+        return True, "actionable reminder"
+
+    return False, "silent by default"
+
+
 class NotificationBroker:
     """Renders, stores, signs, and prunes rich Otis AI notification banners."""
 
@@ -668,6 +1156,252 @@ class NotificationBroker:
         self.theme_manager = theme_manager
         self.rules_manager = rules_manager
         self._recent_tags: dict[str, tuple[float, str]] = {}
+        self._recent_device_tags: dict[tuple[str, str], tuple[float, str]] = {}
+        self._pending_actions: dict[str, dict[str, Any]] = {}
+        self._snooze_cancels: dict[str, Any] = {}
+        self._action_unsub: Any = None
+        self._prune_task: Any = None
+
+    def start(self) -> None:
+        """Register the mobile_app_notification_action listener and prune stale banners."""
+        if self._action_unsub is None:
+            bus = getattr(self.hass, "bus", None)
+            if bus is not None and hasattr(bus, "async_listen"):
+                try:
+                    self._action_unsub = bus.async_listen(
+                        EVENT_MOBILE_APP_NOTIFICATION_ACTION,
+                        self._on_mobile_action,
+                    )
+                except Exception as err:
+                    _LOGGER.debug("Could not register mobile action listener: %s", err)
+        if self._prune_task is None and hasattr(self.hass, "async_create_background_task"):
+            try:
+                self._prune_task = self.hass.async_create_background_task(
+                    self.async_prune_old_banners(),
+                    "otis_ai_prune_notification_banners",
+                )
+            except Exception as err:
+                _LOGGER.debug("Could not schedule startup banner prune: %s", err)
+
+    def stop(self) -> None:
+        """Unsubscribe action listener and cancel pending snooze/prune tasks."""
+        if callable(self._action_unsub):
+            try:
+                self._action_unsub()
+            except Exception:
+                pass
+        self._action_unsub = None
+        if self._prune_task is not None and hasattr(self._prune_task, "cancel"):
+            try:
+                if not self._prune_task.done():
+                    self._prune_task.cancel()
+            except Exception:
+                pass
+        self._prune_task = None
+        for cancel_cb in list(self._snooze_cancels.values()):
+            if callable(cancel_cb):
+                try:
+                    cancel_cb()
+                except Exception:
+                    pass
+        self._snooze_cancels.clear()
+
+    @callback
+    def _on_mobile_action(self, event: Any) -> None:
+        """Handle HA Companion App actionable notification taps on the event loop."""
+        data = getattr(event, "data", None) or {}
+        if not isinstance(data, dict):
+            return
+        action = str(data.get("action") or "").strip()
+        if not (action.startswith(ACTION_PREFIX_DONE) or action.startswith(ACTION_PREFIX_SNOOZE)):
+            return
+        create_bg = getattr(self.hass, "async_create_background_task", None)
+        if callable(create_bg):
+            create_bg(
+                self._async_handle_mobile_action(event),
+                name=f"otis_notify_action_{action[:24]}",
+            )
+        elif hasattr(self.hass, "async_create_task"):
+            self.hass.async_create_task(self._async_handle_mobile_action(event))
+
+    async def _async_resolve_actor_name(self, event: Any) -> str:
+        """Resolve the human display name of the user/device that tapped a notification action."""
+        ctx = getattr(event, "context", None)
+        user_id = str(getattr(ctx, "user_id", "") or "").strip() if ctx is not None else ""
+
+        if user_id:
+            # Prefer matching person.* friendly_name for natural household names
+            states_api = getattr(self.hass, "states", None)
+            if states_api is not None and hasattr(states_api, "async_all"):
+                try:
+                    for st in list(states_api.async_all("person") or []):
+                        attrs = getattr(st, "attributes", None) or {}
+                        if str(attrs.get("user_id") or "").strip() == user_id:
+                            fname = str(attrs.get("friendly_name") or "").strip()
+                            if fname:
+                                return fname
+                except Exception:
+                    pass
+            auth_api = getattr(self.hass, "auth", None)
+            if auth_api is not None and hasattr(auth_api, "async_get_user"):
+                try:
+                    user_obj = await auth_api.async_get_user(user_id)
+                    uname = str(getattr(user_obj, "name", "") or "").strip() if user_obj else ""
+                    if uname:
+                        return uname
+                except Exception:
+                    pass
+
+        # Fallback: inspect device_id in event.data via Device Registry
+        data = getattr(event, "data", None) or {}
+        dev_id = str(data.get("device_id") or "").strip() if isinstance(data, dict) else ""
+        if dev_id and dr is not None and hasattr(dr, "async_get"):
+            try:
+                dev = dr.async_get(self.hass).async_get(dev_id)
+                if dev is not None:
+                    dname = str(getattr(dev, "name_by_user", None) or getattr(dev, "name", None) or "").strip()
+                    if dname:
+                        return dname
+            except Exception:
+                pass
+        return "Someone"
+
+    def _schedule_snooze_timer(self, action_id: str, delay_seconds: float) -> None:
+        """Schedule a non-blocking one-shot snooze replay timer tracked for clean unload."""
+        prev_cancel = self._snooze_cancels.pop(action_id, None)
+        if callable(prev_cancel):
+            try:
+                prev_cancel()
+            except Exception:
+                pass
+
+        @callback
+        def _on_snooze_due(_now: Any = None) -> None:
+            self._snooze_cancels.pop(action_id, None)
+            create_bg = getattr(self.hass, "async_create_background_task", None)
+            if callable(create_bg):
+                create_bg(
+                    self._async_replay_snoozed_action(action_id),
+                    name=f"otis_notify_snooze_{action_id}",
+                )
+            elif hasattr(self.hass, "async_create_task"):
+                self.hass.async_create_task(self._async_replay_snoozed_action(action_id))
+
+        if callable(_ha_async_call_later):
+            self._snooze_cancels[action_id] = _ha_async_call_later(
+                self.hass,
+                max(1.0, float(delay_seconds)),
+                _on_snooze_due,
+            )
+        else:
+            loop = asyncio.get_running_loop()
+            handle = loop.call_later(max(1.0, float(delay_seconds)), _on_snooze_due)
+            self._snooze_cancels[action_id] = handle.cancel
+
+    async def _async_replay_snoozed_action(self, action_id: str) -> dict[str, Any] | None:
+        """Re-deliver a snoozed actionable notification to all originally notified devices."""
+        record = self._pending_actions.get(action_id)
+        if not record or record.get("completed"):
+            return None
+        targets = list(record.get("mobile_services") or [])
+        if not targets:
+            return None
+        base_title = str(record.get("title") or "Reminder")
+        replay_title = base_title if "(Snoozed)" in base_title else f"{base_title} (Snoozed)"
+        return await self.async_notify(
+            title=replay_title,
+            message=str(record.get("message") or ""),
+            severity=record.get("severity"),
+            icon=record.get("icon"),
+            area=record.get("area"),
+            room=record.get("room"),
+            url=record.get("deep_link"),
+            tag=record.get("tag"),
+            targets=targets,
+            persistent=bool(record.get("persisted_in_ha", False)),
+            actionable=True,
+            snooze_minutes=int(record.get("snooze_minutes") or DEFAULT_SNOOZE_MINUTES),
+            dedup_seconds=0,
+            _action_id_override=action_id,
+        )
+
+    async def _async_handle_mobile_action(self, event: Any) -> dict[str, Any]:
+        """Process a Done or Snooze tap from a Companion App notification."""
+        data = getattr(event, "data", None) or {}
+        action = str(data.get("action") or "").strip() if isinstance(data, dict) else ""
+
+        if action.startswith(ACTION_PREFIX_DONE):
+            action_id = action.removeprefix(ACTION_PREFIX_DONE).strip()
+            record = self._pending_actions.get(action_id)
+            if not record or record.get("completed"):
+                return {"handled": False, "reason": "unknown_or_already_completed", "action_id": action_id}
+            record["completed"] = True
+            prev_cancel = self._snooze_cancels.pop(action_id, None)
+            if callable(prev_cancel):
+                try:
+                    prev_cancel()
+                except Exception:
+                    pass
+            actor = await self._async_resolve_actor_name(event)
+            record["completed_by"] = actor
+            record["completed_at"] = time.time()
+
+            # Dismiss persistent HA drawer notification if one was created
+            raw_tag = str(record.get("clean_tag") or "").strip()
+            if record.get("persisted_in_ha") and raw_tag:
+                try:
+                    await self.hass.services.async_call(
+                        "persistent_notification",
+                        "dismiss",
+                        {"notification_id": f"otis_{raw_tag}"},
+                        blocking=False,
+                    )
+                except Exception:
+                    pass
+
+            task_title = str(record.get("title") or "this task")
+            targets = list(record.get("mobile_services") or [])
+            broadcast_res = await self.async_notify(
+                title=f"Completed: {task_title}",
+                message=f"{actor} completed {task_title}.",
+                severity="success",
+                icon=record.get("icon"),
+                area=record.get("area"),
+                room=record.get("room"),
+                url=record.get("deep_link"),
+                tag=record.get("tag"),
+                targets=targets,
+                persistent=False,
+                tts=False,
+                actionable=False,
+                dedup_seconds=0,
+                _is_completion_broadcast=True,
+            )
+            return {
+                "handled": True,
+                "action": "done",
+                "action_id": action_id,
+                "actor": actor,
+                "broadcast": broadcast_res,
+            }
+
+        if action.startswith(ACTION_PREFIX_SNOOZE):
+            action_id = action.removeprefix(ACTION_PREFIX_SNOOZE).strip()
+            record = self._pending_actions.get(action_id)
+            if not record or record.get("completed"):
+                return {"handled": False, "reason": "unknown_or_already_completed", "action_id": action_id}
+            snooze_min = max(1, int(record.get("snooze_minutes") or DEFAULT_SNOOZE_MINUTES))
+            record["snooze_count"] = int(record.get("snooze_count") or 0) + 1
+            self._schedule_snooze_timer(action_id, snooze_min * 60)
+            return {
+                "handled": True,
+                "action": "snooze",
+                "action_id": action_id,
+                "snooze_minutes": snooze_min,
+                "snooze_count": record["snooze_count"],
+            }
+
+        return {"handled": False, "reason": "unrecognized_action"}
 
     @property
     def media_dir(self) -> str:
@@ -731,6 +1465,16 @@ class NotificationBroker:
 
         if rules.get("quiet_hours_enabled") is False:
             return False
+        quiet_sensor = str(rules.get("announcement_quiet_sensor") or "").strip()
+        if quiet_sensor:
+            states_api = getattr(self.hass, "states", None)
+            if states_api is not None and hasattr(states_api, "get"):
+                try:
+                    st = states_api.get(quiet_sensor)
+                    if st is not None and str(getattr(st, "state", "") or "").strip().lower() == "on":
+                        return True
+                except Exception:
+                    pass
         start_str = str(rules.get("quiet_hours_start") or "22:00").strip()
         end_str = str(rules.get("quiet_hours_end") or "07:00").strip()
         try:
@@ -748,17 +1492,32 @@ class NotificationBroker:
         return cur_min >= start_min or cur_min < end_min
 
     def _check_and_record_dedup(self, tag: str | None, fingerprint: str, dedup_seconds: int) -> bool:
-        """Return True if this (tag, fingerprint) was already sent within dedup_seconds."""
-        if not tag or dedup_seconds <= 0:
+        """Return True if this (tag or content fingerprint) was already sent within dedup_seconds."""
+        if dedup_seconds <= 0:
             return False
+        dedup_key = tag or f"auto_{fingerprint}"
         now_ts = time.monotonic()
         # Prune stale entries so map stays tiny
         if len(self._recent_tags) > 200:
             self._recent_tags = {k: v for k, v in self._recent_tags.items() if now_ts - v[0] < 3600}
-        prev = self._recent_tags.get(tag)
+        prev = self._recent_tags.get(dedup_key)
         if prev and (now_ts - prev[0]) < dedup_seconds and prev[1] == fingerprint:
             return True
-        self._recent_tags[tag] = (now_ts, fingerprint)
+        self._recent_tags[dedup_key] = (now_ts, fingerprint)
+        return False
+
+    def _is_device_deduped(self, svc_name: str, dedup_key: str, fingerprint: str, dedup_seconds: int) -> bool:
+        """Return True if svc_name already received this notification within dedup_seconds."""
+        if dedup_seconds <= 0:
+            return False
+        now_ts = time.monotonic()
+        if len(self._recent_device_tags) > 400:
+            self._recent_device_tags = {k: v for k, v in self._recent_device_tags.items() if now_ts - v[0] < 3600}
+        key = (svc_name, dedup_key)
+        prev = self._recent_device_tags.get(key)
+        if prev and (now_ts - prev[0]) < dedup_seconds and prev[1] == fingerprint:
+            return True
+        self._recent_device_tags[key] = (now_ts, fingerprint)
         return False
 
     def _discover_mobile_notify_services(self, explicit_targets: list[str] | str | None = None) -> list[str]:
@@ -786,13 +1545,814 @@ class NotificationBroker:
         except Exception:
             return []
 
+    def _infer_area_from_text(self, text: str) -> tuple[str | None, str | None]:
+        """Match the longest HA Area Registry name mentioned in text (word-boundary safe)."""
+        if not text:
+            return None, None
+        try:
+            area_reg = ar.async_get(self.hass)
+            areas = list(area_reg.async_list_areas())
+        except Exception:
+            return None, None
+
+        candidates: list[tuple[str, str]] = []
+        for entry in areas:
+            aid = str(getattr(entry, "id", "") or "").strip()
+            aname = str(getattr(entry, "name", "") or "").strip()
+            if aid and aname and len(aname) >= 3:
+                candidates.append((aid, aname))
+
+        candidates.sort(key=lambda item: len(item[1]), reverse=True)
+        for aid, aname in candidates:
+            if re.search(rf"(?:^|[^a-z0-9]){re.escape(aname.lower())}(?:$|[^a-z0-9])", text.lower()):
+                return aid, aname
+        return None, None
+
+    def _infer_camera_from_text(
+        self,
+        text: str,
+        *,
+        matched_area_id: str | None = None,
+        matched_area_name: str | None = None,
+        ha_user: Any = None,
+    ) -> str | None:
+        """Select the best matching live camera.* entity for a perimeter/camera notification."""
+        states_api = getattr(self.hass, "states", None)
+        if states_api is None or not hasattr(states_api, "async_all"):
+            return None
+        try:
+            cams = list(states_api.async_all("camera"))
+        except TypeError:
+            cams = [s for s in states_api.async_all() if str(getattr(s, "entity_id", "")).startswith("camera.")]
+        except Exception:
+            return None
+
+        if not cams:
+            return None
+
+        is_admin = ha_user is None or bool(getattr(ha_user, "is_admin", False) or getattr(ha_user, "is_owner", False))
+        perms = getattr(ha_user, "permissions", None) if ha_user is not None else None
+        text_low = text.lower()
+        text_tokens = {tok for tok in re.findall(r"[a-z0-9]{3,}", text_low) if tok not in {"the", "and", "for", "with", "from", "camera", "alert", "detected", "motion", "person"}}
+        area_tokens = {tok for tok in re.findall(r"[a-z0-9]{3,}", f"{matched_area_id or ''} {matched_area_name or ''}".lower())}
+
+        best_eid: str | None = None
+        best_score = 0
+        for st in cams:
+            eid = str(getattr(st, "entity_id", "") or "")
+            if not eid.startswith("camera."):
+                continue
+            if str(getattr(st, "state", "")).lower() in ("unavailable", "unknown"):
+                continue
+            if not is_admin:
+                if perms is None or not hasattr(perms, "check_entity"):
+                    continue
+                try:
+                    if not perms.check_entity(eid, "read"):
+                        continue
+                except Exception:
+                    continue
+            attrs = getattr(st, "attributes", None) or {}
+            fname = str(attrs.get("friendly_name") or "").lower()
+            cam_hay = f"{eid.lower()} {fname}"
+            if any(skip in cam_hay for skip in ("map", "vacuum", "floorplan")):
+                continue
+
+            score = 0
+            if fname and fname in text_low:
+                score += 10
+            cam_tokens = {tok for tok in re.findall(r"[a-z0-9]{3,}", cam_hay) if tok not in {"camera", "cam", "fluent", "clear", "sub", "main", "hd"}}
+            score += 3 * len(cam_tokens & text_tokens)
+            if area_tokens:
+                score += 4 * len(cam_tokens & area_tokens)
+            if "doorbell" in text_low and "doorbell" in cam_hay:
+                score += 6
+            if "front door" in text_low and ("front" in cam_hay or "doorbell" in cam_hay or "porch" in cam_hay):
+                score += 5
+            if "driveway" in text_low and "driveway" in cam_hay:
+                score += 6
+            if "garage" in text_low and "garage" in cam_hay:
+                score += 5
+            if score > best_score:
+                best_score = score
+                best_eid = eid
+
+        return best_eid if best_score >= 3 else None
+
+    def _has_calendar_entities(self) -> bool:
+        """Return True if Home Assistant has at least one calendar.* entity."""
+        states_api = getattr(self.hass, "states", None)
+        if states_api is None or not hasattr(states_api, "async_all"):
+            return False
+        try:
+            cals = list(states_api.async_all("calendar"))
+        except TypeError:
+            cals = [s for s in states_api.async_all() if str(getattr(s, "entity_id", "")).startswith("calendar.")]
+        except Exception:
+            return False
+        return len(cals) > 0
+
+    def infer_context(
+        self,
+        *,
+        title: str,
+        message: str = "",
+        severity: str | None = None,
+        icon: str | None = None,
+        area: str | None = None,
+        room: str | None = None,
+        metric: str | None = None,
+        metric_label: str | None = None,
+        camera_entity_id: str | None = None,
+        snapshot_bytes: bytes | None = None,
+        explicit_url: str | None = None,
+        dashboard_url_path: str = DEFAULT_DASHBOARD_PATH,
+        ha_user: Any = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Intelligently infer icon, severity, category, area, metric, camera, and deep link from title & message."""
+        combined = f"{title or ''} {message or ''}".strip()
+
+        # 1. Infer topic -> icon, category, studio_key
+        inferred_icon = "bell"
+        inferred_category: str | None = None
+        studio_key = "home"
+        for rx, ic, cat, st_key in _SMART_TOPIC_RULES:
+            if rx.search(combined):
+                inferred_icon = ic
+                inferred_category = cat
+                studio_key = st_key
+                break
+
+        raw_icon = str(icon or "").strip().lower()
+        final_icon = inferred_icon if raw_icon in ("", "auto") else raw_icon
+        if final_icon != "bell" and not inferred_category:
+            norm_ic = _ICON_ALIASES.get(final_icon, final_icon)
+            inferred_category = norm_ic.replace("_", " ").upper()
+
+        # 2. Infer severity only when omitted or "auto"
+        raw_sev = str(severity or "").strip().lower()
+        if raw_sev in ("", "auto"):
+            if _CRITICAL_TEXT_RE.search(combined):
+                final_sev = "critical"
+            elif _WARNING_TEXT_RE.search(combined):
+                final_sev = "warning"
+            elif _SUCCESS_TEXT_RE.search(combined):
+                final_sev = "success"
+            else:
+                final_sev = "info"
+        else:
+            final_sev = raw_sev if raw_sev in SEVERITY_STYLES else "info"
+
+        # 3. Infer HA Area from text when area & room are omitted
+        final_area = area
+        final_room = room
+        inferred_area_id: str | None = None
+        if not str(area or "").strip() and not str(room or "").strip():
+            inferred_area_id, inferred_area_name = self._infer_area_from_text(combined)
+            if inferred_area_id:
+                final_area = inferred_area_id
+                final_room = inferred_area_name
+
+        # 4. Auto-extract headline metric when omitted
+        final_metric = metric
+        final_metric_label = metric_label
+        if not final_metric:
+            for pat, lbl in _METRIC_PATTERNS:
+                m = pat.search(combined)
+                if m:
+                    final_metric = m.group(1).strip()
+                    if not final_metric_label:
+                        final_metric_label = lbl
+                    break
+
+        # 5. Auto-resolve camera snapshot for perimeter/doorbell/delivery/camera alerts
+        final_camera = camera_entity_id
+        if not final_camera and not snapshot_bytes and (
+            final_icon in ("camera", "package", "garage", "lock") or _CAMERA_TRIGGER_RE.search(combined)
+        ):
+            final_camera = self._infer_camera_from_text(
+                combined,
+                matched_area_id=inferred_area_id or (str(final_area) if final_area else None),
+                matched_area_name=final_room,
+                ha_user=ha_user,
+            )
+
+        # 6. Resolve deep link: explicit URL -> matched Area -> Studio / Calendar -> Home
+        deep_link, display_room = self.resolve_area_deep_link(
+            area=final_area,
+            room=final_room,
+            explicit_url=explicit_url,
+            dashboard_url_path=dashboard_url_path,
+        )
+        dash = str(dashboard_url_path or DEFAULT_DASHBOARD_PATH).strip("/") or DEFAULT_DASHBOARD_PATH
+        has_explicit_url = bool(explicit_url and str(explicit_url).strip().startswith("/") and not str(explicit_url).strip().startswith("//"))
+        if not has_explicit_url and not display_room:
+            if studio_key in _SYSTEM_STUDIO_LINKS:
+                deep_link = _SYSTEM_STUDIO_LINKS[studio_key]
+            elif studio_key == "calendar" and self._has_calendar_entities():
+                deep_link = "/calendar"
+            elif studio_key in ("security", "energy", "climate", "media"):
+                deep_link = f"/{dash}/{studio_key}"
+            else:
+                deep_link = f"/{dash}"
+
+        # 7. Calendar date tile for calendar-icon banners
+        calendar_date: tuple[str, str, str] | None = None
+        if _ICON_ALIASES.get(final_icon, final_icon) == "calendar":
+            dt = now or datetime.now()
+            date_match = _CALENDAR_DATE_TEXT_RE.search(combined)
+            if date_match:
+                mon_num = _MONTH_NAME_MAP.get(date_match.group(1).lower())
+                day_num = int(date_match.group(2))
+                if mon_num and 1 <= day_num <= 31:
+                    try:
+                        dt = dt.replace(month=mon_num, day=day_num)
+                    except ValueError:
+                        pass
+            elif re.search(r"\btomorrow\b", combined, re.I):
+                dt = dt + timedelta(days=1)
+            calendar_date = (
+                dt.strftime("%b").upper(),
+                str(dt.day),
+                dt.strftime("%a").upper(),
+            )
+
+        return {
+            "icon": final_icon,
+            "severity": final_sev,
+            "category": inferred_category,
+            "studio": studio_key,
+            "room": display_room,
+            "deep_link": deep_link,
+            "metric": final_metric,
+            "metric_label": final_metric_label,
+            "camera_entity_id": final_camera,
+            "calendar_date": calendar_date,
+        }
+
+    async def _async_build_user_device_map(self, all_mobile_services: list[str]) -> list[dict[str, Any]]:
+        """Build dynamic HA User + Person -> notify.mobile_app_* profiles (zero hardcoding)."""
+        profiles: list[dict[str, Any]] = []
+        users_by_id: dict[str, Any] = {}
+        auth_api = getattr(self.hass, "auth", None)
+        if auth_api is not None and hasattr(auth_api, "async_get_users"):
+            try:
+                raw_users = await auth_api.async_get_users()
+                for user in raw_users or []:
+                    if getattr(user, "system_generated", False) or not getattr(user, "is_active", True):
+                        continue
+                    uid = str(getattr(user, "id", "") or "").strip()
+                    if uid:
+                        users_by_id[uid] = user
+            except Exception:
+                pass
+
+        ent_reg = None
+        dev_reg = None
+        if er is not None and hasattr(er, "async_get"):
+            try:
+                ent_reg = er.async_get(self.hass)
+            except Exception:
+                ent_reg = None
+        if dr is not None and hasattr(dr, "async_get"):
+            try:
+                dev_reg = dr.async_get(self.hass)
+            except Exception:
+                dev_reg = None
+
+        def _slug(val: str) -> str:
+            return re.sub(r"[^a-z0-9]+", "_", str(val or "").strip().lower()).strip("_")
+
+        def _match_trackers_to_services(trackers: list[str]) -> list[str]:
+            found: list[str] = []
+            for tid in trackers:
+                t_str = str(tid or "").strip()
+                if not t_str:
+                    continue
+                candidates: list[str] = []
+                if ent_reg is not None and dev_reg is not None:
+                    try:
+                        ent = ent_reg.async_get(t_str)
+                        dev_id = getattr(ent, "device_id", None) if ent is not None else None
+                        dev = dev_reg.async_get(dev_id) if dev_id else None
+                        if dev is not None:
+                            for dname in (getattr(dev, "name_by_user", None), getattr(dev, "name", None)):
+                                s = _slug(dname or "")
+                                if s:
+                                    candidates.append(f"mobile_app_{s}")
+                    except Exception:
+                        pass
+                if "." in t_str:
+                    tslug = _slug(t_str.split(".", 1)[1])
+                    if tslug:
+                        candidates.append(f"mobile_app_{tslug}")
+                for cand in candidates:
+                    if cand in all_mobile_services and cand not in found:
+                        found.append(cand)
+            return found
+
+        def _match_name_to_services(name: str) -> list[str]:
+            parts = [p for p in re.split(r"[^a-z0-9]+", str(name or "").strip().lower()) if len(p) >= 3]
+            if not parts:
+                return []
+            first = parts[0]
+            matched: list[str] = []
+            pat = re.compile(rf"(?:^|_){re.escape(first)}s?(?:_|$)")
+            for svc in all_mobile_services:
+                body = svc.removeprefix("mobile_app_")
+                if pat.search(body) and svc not in matched:
+                    matched.append(svc)
+            return matched
+
+        seen_user_ids: set[str] = set()
+        states_api = getattr(self.hass, "states", None)
+        person_states = []
+        if states_api is not None and hasattr(states_api, "async_all"):
+            try:
+                person_states = list(states_api.async_all("person") or [])
+            except Exception:
+                person_states = []
+
+        for st in person_states:
+            attrs = getattr(st, "attributes", None) or {}
+            uid = str(attrs.get("user_id") or "").strip()
+            user_obj = users_by_id.get(uid) if uid else None
+            if uid:
+                seen_user_ids.add(uid)
+            eid = str(getattr(st, "entity_id", "") or "").strip()
+            name = str(attrs.get("friendly_name") or (getattr(user_obj, "name", "") if user_obj else "") or eid.split(".")[-1]).strip()
+            trackers = attrs.get("device_trackers") or []
+            if isinstance(trackers, str):
+                trackers = [trackers]
+            svcs = _match_trackers_to_services(list(trackers))
+            if not svcs and name:
+                svcs = _match_name_to_services(name)
+            profiles.append({
+                "name": name,
+                "entity_id": eid,
+                "user_id": uid or None,
+                "is_admin": bool(getattr(user_obj, "is_admin", False)) if user_obj else False,
+                "is_home": str(getattr(st, "state", "") or "").strip().lower() == "home",
+                "services": svcs,
+            })
+
+        for uid, user_obj in users_by_id.items():
+            if uid in seen_user_ids:
+                continue
+            name = str(getattr(user_obj, "name", "") or "").strip()
+            svcs = _match_name_to_services(name) if name else []
+            profiles.append({
+                "name": name,
+                "entity_id": None,
+                "user_id": uid,
+                "is_admin": bool(getattr(user_obj, "is_admin", False)),
+                "is_home": False,
+                "services": svcs,
+            })
+
+        return profiles
+
+    async def _async_resolve_audience(
+        self,
+        *,
+        audience: str | list[str] | None,
+        explicit_targets: list[str] | str | None,
+        combined_text: str,
+        canonical_icon: str,
+        studio_key: str,
+        is_critical: bool,
+    ) -> tuple[list[str], str, str]:
+        """Resolve (mobile_services, resolved_audience, reason) dynamically."""
+        if explicit_targets:
+            svcs = self._discover_mobile_notify_services(explicit_targets)
+            return svcs, "explicit", "explicit targets provided"
+
+        all_mobile = self._discover_mobile_notify_services(None)
+        if not all_mobile:
+            return [], "everyone", "no mobile_app notify services discovered"
+
+        profiles = await self._async_build_user_device_map(all_mobile)
+
+        # Exclude Guest user / guest mobile_app devices from default household broadcasts
+        # unless explicitly targeted (e.g. audience="guest" or explicit targets).
+        def _is_guest_profile(prof: dict[str, Any]) -> bool:
+            if prof.get("is_admin"):
+                return False
+            pname = str(prof.get("name") or "").strip().lower()
+            peid = str(prof.get("entity_id") or "").strip().lower()
+            return bool(re.search(r"(?:^|[^a-z])guest(?:$|[^a-z])", pname)) or bool(
+                re.search(r"(?:^|[^a-z])guest(?:$|[^a-z])", peid)
+            )
+
+        guest_services: set[str] = {
+            s for s in all_mobile if re.search(r"(?:^|_)guest(?:$|_)", s.lower())
+        }
+        for prof in profiles:
+            if _is_guest_profile(prof):
+                for s in prof.get("services") or []:
+                    guest_services.add(s)
+
+        household_mobile = [s for s in all_mobile if s not in guest_services] or all_mobile
+
+        raw_aud = audience
+        if isinstance(raw_aud, list):
+            aud_tokens = [str(x or "").strip() for x in raw_aud if str(x or "").strip()]
+        else:
+            aud_str = str(raw_aud or "").strip()
+            aud_tokens = [aud_str] if aud_str else []
+
+        aud_mode = aud_tokens[0].lower() if len(aud_tokens) == 1 else ("list" if aud_tokens else "auto")
+
+        # Auto-infer audience when omitted or 'auto'
+        if aud_mode == "auto":
+            if studio_key.startswith("system_") or canonical_icon in _ADMIN_ONLY_ICONS:
+                aud_mode = "admins"
+                auto_reason = f"admin/system topic ({canonical_icon})"
+            else:
+                # Check if any non-guest HA person/user is explicitly named in title/message
+                mentioned_profiles: list[dict[str, Any]] = []
+                sorted_profiles = sorted(
+                    (
+                        p
+                        for p in profiles
+                        if len(str(p.get("name") or "").strip()) >= 3 and not _is_guest_profile(p)
+                    ),
+                    key=lambda p: len(str(p["name"])),
+                    reverse=True,
+                )
+                for prof in sorted_profiles:
+                    pname = str(prof["name"]).strip()
+                    first = pname.split()[0]
+                    for cand_name in (pname, first):
+                        if len(cand_name) < 3:
+                            continue
+                        if re.search(rf"\b{re.escape(cand_name)}(?:'s)?\b", combined_text, re.I):
+                            if prof not in mentioned_profiles:
+                                mentioned_profiles.append(prof)
+                            break
+                if mentioned_profiles:
+                    matched_svcs: list[str] = []
+                    for prof in mentioned_profiles:
+                        for s in prof.get("services") or []:
+                            if s not in matched_svcs:
+                                matched_svcs.append(s)
+                    names_lbl = ", ".join(str(p["name"]) for p in mentioned_profiles)
+                    if matched_svcs:
+                        return matched_svcs, f"user:{names_lbl}", f"mentioned user(s) ({names_lbl})"
+                    return household_mobile, "everyone", f"mentioned user(s) ({names_lbl}) had no mapped device; fallback to household"
+                return household_mobile, "everyone", "household-wide topic (excluding guest devices)"
+        else:
+            auto_reason = f"explicit audience={aud_mode}"
+
+        if aud_mode == "all_including_guests":
+            return all_mobile, "all_including_guests", auto_reason
+
+        if aud_mode in ("everyone", "all", "household"):
+            return household_mobile, "everyone", auto_reason
+
+        if aud_mode in ("admins", "admin"):
+            admin_svcs: list[str] = []
+            for prof in profiles:
+                if prof.get("is_admin"):
+                    for s in prof.get("services") or []:
+                        if s not in admin_svcs:
+                            admin_svcs.append(s)
+            if admin_svcs:
+                return admin_svcs, "admins", auto_reason
+            return household_mobile, "admins", f"{auto_reason} (no admin device mapped; fallback to household devices)"
+
+        if aud_mode in ("home", "present"):
+            person_profiles = [p for p in profiles if p.get("entity_id") and not _is_guest_profile(p)]
+            if not person_profiles:
+                return household_mobile, "home", "no non-guest person entities found; fallback to household"
+            home_svcs: list[str] = []
+            for prof in person_profiles:
+                if prof.get("is_home"):
+                    for s in prof.get("services") or []:
+                        if s not in home_svcs and s not in guest_services:
+                            home_svcs.append(s)
+            if home_svcs:
+                return home_svcs, "home", "household users currently home"
+            if is_critical:
+                return household_mobile, "everyone", "critical override (nobody home)"
+            return [], "home", "nobody currently home"
+
+        # Specific user(s) / person entity / device name(s) (including explicit "guest")
+        resolved: list[str] = []
+        for tok in aud_tokens:
+            low = tok.lower()
+            clean_svc = low.removeprefix("notify.")
+            if clean_svc in all_mobile and clean_svc not in resolved:
+                resolved.append(clean_svc)
+                continue
+            if f"mobile_app_{clean_svc}" in all_mobile and f"mobile_app_{clean_svc}" not in resolved:
+                resolved.append(f"mobile_app_{clean_svc}")
+                continue
+            for prof in profiles:
+                pname = str(prof.get("name") or "").strip().lower()
+                peid = str(prof.get("entity_id") or "").strip().lower()
+                pfirst = pname.split()[0] if pname else ""
+                if low in (pname, peid, pfirst) and low:
+                    for s in prof.get("services") or []:
+                        if s not in resolved:
+                            resolved.append(s)
+        if resolved:
+            return resolved, ",".join(aud_tokens), "matched requested user/device"
+        if is_critical:
+            return household_mobile, "everyone", f"critical fallback (unresolved audience: {','.join(aud_tokens)})"
+        return [], ",".join(aud_tokens), f"no matching device for audience: {','.join(aud_tokens)}"
+
+    def _get_rules(self) -> dict[str, Any]:
+        """Safely retrieve current Otis rules dict."""
+        if self.rules_manager is not None and hasattr(self.rules_manager, "get_rules"):
+            try:
+                loaded = self.rules_manager.get_rules()
+                if isinstance(loaded, dict):
+                    return loaded
+            except Exception:
+                pass
+        return {}
+
+    def _are_humans_home(self, rules: dict[str, Any]) -> bool:
+        """Return True if at least one human person.* is home (or if no human person entities exist)."""
+        states_api = getattr(self.hass, "states", None)
+        if states_api is None or not hasattr(states_api, "async_all"):
+            return True
+        try:
+            persons = list(states_api.async_all("person") or [])
+        except Exception:
+            return True
+        if not persons:
+            return True
+        excluded: set[str] = set()
+        for key in ("announcement_pet_entities", "ignored_persons"):
+            raw = rules.get(key) or []
+            if isinstance(raw, str):
+                raw = [x.strip() for x in raw.split(",") if x.strip()]
+            for item in raw:
+                val = str(item or "").strip().lower()
+                if val:
+                    excluded.add(val)
+        human_persons = [
+            st for st in persons
+            if str(getattr(st, "entity_id", "") or "").strip().lower() not in excluded
+        ]
+        if not human_persons:
+            return True
+        return any(str(getattr(st, "state", "") or "").strip().lower() == "home" for st in human_persons)
+
+    @staticmethod
+    def _normalize_entity_list(raw: Any) -> list[str]:
+        if isinstance(raw, str):
+            items = [x.strip() for x in raw.split(",") if x.strip()]
+        elif isinstance(raw, (list, tuple, set)):
+            items = [str(x or "").strip() for x in raw if str(x or "").strip()]
+        else:
+            items = []
+        out: list[str] = []
+        for item in items:
+            if item not in out:
+                out.append(item)
+        return out
+
+    async def _async_announce_audio(
+        self,
+        *,
+        spoken_text: str,
+        media_url: str | None = None,
+        explicit_player: str | None = None,
+        quiet_active: bool = False,
+        is_critical: bool = False,
+        explicit_tts_forced: bool = False,
+        context: Context | None = None,
+    ) -> dict[str, Any]:
+        """Orchestrate smart TTS / chime announcement with optional multi-zone amp pre/post-flight."""
+        rules = self._get_rules()
+        if not rules.get("announcements_enabled", True) and not (explicit_tts_forced and explicit_player):
+            return {"announced": False, "suppressed": True, "reason": "announcements disabled in rules", "target": None}
+
+        player = (
+            str(explicit_player or "").strip()
+            or str(rules.get("announcement_tts_player") or "").strip()
+            or str(rules.get("preferred_speaker") or "").strip()
+        )
+        if not player:
+            return {"announced": False, "suppressed": False, "reason": "no announcement_tts_player configured", "target": None}
+
+        if quiet_active and not is_critical:
+            return {"announced": False, "suppressed": True, "reason": "quiet hours active", "target": player}
+
+        if rules.get("announcement_suppress_when_no_humans_home", True) and not is_critical:
+            if not self._are_humans_home(rules):
+                return {"announced": False, "suppressed": True, "reason": "no humans currently home", "target": player}
+
+        zones = self._normalize_entity_list(rules.get("announcement_zones"))
+        excluded_zones = self._normalize_entity_list(rules.get("announcement_excluded_zones"))
+        pause_targets = self._normalize_entity_list(rules.get("announcement_pause_targets"))
+        zone_source = str(rules.get("announcement_zone_source_name") or "").strip()
+        restore_state = bool(rules.get("announcement_restore_state", True))
+        raw_vol = rules.get("announcement_tts_volume")
+        target_vol: float | None = None
+        if raw_vol is not None and raw_vol != "":
+            try:
+                v = float(raw_vol)
+                if 0.0 <= v <= 1.0:
+                    target_vol = v
+                elif 1.0 < v <= 100.0:
+                    target_vol = round(v / 100.0, 2)
+            except (TypeError, ValueError):
+                target_vol = None
+
+        states_api = getattr(self.hass, "states", None)
+        has_state_get = states_api is not None and hasattr(states_api, "get")
+
+        def _get_state(eid: str) -> Any:
+            if not has_state_get:
+                return None
+            try:
+                return states_api.get(eid)
+            except Exception:
+                return None
+
+        # 1. Pre-flight snapshot for restore
+        snapshots: dict[str, dict[str, Any]] = {}
+        active_zones = [z for z in zones if z not in excluded_zones]
+        needs_orchestration = bool(active_zones or excluded_zones or pause_targets)
+        if restore_state and needs_orchestration:
+            for eid in list(dict.fromkeys([player, *active_zones, *excluded_zones])):
+                st = _get_state(eid)
+                if st is not None:
+                    attrs = getattr(st, "attributes", None) or {}
+                    snapshots[eid] = {
+                        "state": str(getattr(st, "state", "") or "").lower(),
+                        "volume_level": attrs.get("volume_level"),
+                        "source": attrs.get("source"),
+                    }
+
+        # 2. Pause currently playing media targets
+        paused_entities: list[str] = []
+        for eid in pause_targets:
+            st = _get_state(eid)
+            if st is not None and str(getattr(st, "state", "") or "").lower() == "playing":
+                try:
+                    await self.hass.services.async_call(
+                        "media_player", "media_pause", {"entity_id": eid}, blocking=False, context=context
+                    )
+                    paused_entities.append(eid)
+                except Exception as err:
+                    _LOGGER.debug("Announcement pause failed for %s: %s", eid, err)
+
+        # 3. Power on / route active multi-zone amp zones & mute excluded zones
+        for eid in active_zones:
+            st = _get_state(eid)
+            st_val = str(getattr(st, "state", "") or "").lower() if st is not None else ""
+            if st_val in ("off", "standby"):
+                try:
+                    await self.hass.services.async_call(
+                        "media_player", "turn_on", {"entity_id": eid}, blocking=False, context=context
+                    )
+                except Exception as err:
+                    _LOGGER.debug("Announcement turn_on failed for %s: %s", eid, err)
+            if zone_source:
+                cur_src = str((getattr(st, "attributes", None) or {}).get("source") or "") if st is not None else ""
+                if cur_src != zone_source:
+                    try:
+                        await self.hass.services.async_call(
+                            "media_player",
+                            "select_source",
+                            {"entity_id": eid, "source": zone_source},
+                            blocking=False,
+                            context=context,
+                        )
+                    except Exception as err:
+                        _LOGGER.debug("Announcement select_source failed for %s: %s", eid, err)
+
+        for eid in excluded_zones:
+            st = _get_state(eid)
+            st_val = str(getattr(st, "state", "") or "").lower() if st is not None else ""
+            if st_val not in ("off", "standby", "unavailable", "unknown"):
+                try:
+                    await self.hass.services.async_call(
+                        "media_player",
+                        "volume_set",
+                        {"entity_id": eid, "volume_level": 0.0},
+                        blocking=False,
+                        context=context,
+                    )
+                except Exception as err:
+                    _LOGGER.debug("Announcement mute failed for %s: %s", eid, err)
+
+        # 4. Set TTS player volume if configured and different
+        if target_vol is not None and needs_orchestration:
+            pst = _get_state(player)
+            cur_v = (getattr(pst, "attributes", None) or {}).get("volume_level") if pst is not None else None
+            if cur_v is None or abs(float(cur_v) - target_vol) > 0.01:
+                try:
+                    await self.hass.services.async_call(
+                        "media_player",
+                        "volume_set",
+                        {"entity_id": player, "volume_level": target_vol},
+                        blocking=False,
+                        context=context,
+                    )
+                except Exception as err:
+                    _LOGGER.debug("Announcement volume_set failed for %s: %s", player, err)
+
+        # 5. Play media_url chime OR TTS speech
+        clean_media_url = str(media_url or "").strip()
+        delivered_label = ""
+        try:
+            if clean_media_url:
+                await self.hass.services.async_call(
+                    "media_player",
+                    "play_media",
+                    {
+                        "entity_id": player,
+                        "media_content_id": clean_media_url,
+                        "media_content_type": "music",
+                    },
+                    blocking=False,
+                    context=context,
+                )
+                delivered_label = f"media_player.play_media:{player}"
+            else:
+                tts_svc_raw = str(rules.get("announcement_tts_service") or "tts.cloud_say").strip()
+                if "." in tts_svc_raw:
+                    tts_domain, tts_service = tts_svc_raw.split(".", 1)
+                else:
+                    tts_domain, tts_service = "tts", tts_svc_raw or "cloud_say"
+                if tts_domain not in ("tts", "notify"):
+                    tts_domain, tts_service = "tts", "cloud_say"
+                payload: dict[str, Any] = (
+                    {"media_player_entity_id": player, "message": spoken_text}
+                    if tts_service == "speak"
+                    else {"entity_id": player, "message": spoken_text}
+                )
+                await self.hass.services.async_call(
+                    tts_domain,
+                    tts_service,
+                    payload,
+                    blocking=False,
+                    context=context,
+                )
+                delivered_label = f"{tts_domain}.{tts_service}:{player}"
+        except Exception as err:
+            _LOGGER.debug("Announcement playback failed for %s: %s", player, err)
+            return {"announced": False, "suppressed": False, "reason": f"playback error: {err}", "target": player, "error": str(err)}
+
+        # 6. Post-flight: wait briefly if player is actively playing, then resume paused targets & restore zones
+        if needs_orchestration:
+            for _ in range(20):
+                pst = _get_state(player)
+                if pst is None or str(getattr(pst, "state", "") or "").lower() != "playing":
+                    break
+                await asyncio.sleep(0.5)
+
+            for eid in paused_entities:
+                try:
+                    await self.hass.services.async_call(
+                        "media_player", "media_play", {"entity_id": eid}, blocking=False, context=context
+                    )
+                except Exception as err:
+                    _LOGGER.debug("Announcement resume failed for %s: %s", eid, err)
+
+            if restore_state and snapshots:
+                for eid, snap in snapshots.items():
+                    try:
+                        if snap.get("state") in ("off", "standby") and eid in active_zones:
+                            await self.hass.services.async_call(
+                                "media_player", "turn_off", {"entity_id": eid}, blocking=False, context=context
+                            )
+                            continue
+                        if snap.get("source") and eid in active_zones and zone_source and snap["source"] != zone_source:
+                            await self.hass.services.async_call(
+                                "media_player",
+                                "select_source",
+                                {"entity_id": eid, "source": snap["source"]},
+                                blocking=False,
+                                context=context,
+                            )
+                        if snap.get("volume_level") is not None and (eid in excluded_zones or eid == player):
+                            await self.hass.services.async_call(
+                                "media_player",
+                                "volume_set",
+                                {"entity_id": eid, "volume_level": float(snap["volume_level"])},
+                                blocking=False,
+                                context=context,
+                            )
+                    except Exception as err:
+                        _LOGGER.debug("Announcement restore failed for %s: %s", eid, err)
+
+        return {"announced": True, "suppressed": False, "reason": "announced", "target": delivered_label}
+
     async def async_notify(
         self,
         *,
         title: str,
         message: str = "",
-        severity: str = "info",
-        icon: str = "bell",
+        severity: str | None = None,
+        icon: str | None = None,
         area: str | None = None,
         room: str | None = None,
         metric: str | None = None,
@@ -802,11 +2362,15 @@ class NotificationBroker:
         url: str | None = None,
         dashboard_url_path: str = DEFAULT_DASHBOARD_PATH,
         tag: str | None = None,
+        audience: str | list[str] | None = "auto",
         targets: list[str] | str | None = None,
         actions: list[dict[str, Any]] | None = None,
-        persistent: bool = True,
-        tts: bool = False,
+        actionable: bool | str | None = "auto",
+        snooze_minutes: int = DEFAULT_SNOOZE_MINUTES,
+        persistent: bool | str | None = "auto",
+        tts: bool | str | None = "auto",
         tts_media_player: str | None = None,
+        media_url: str | None = None,
         theme: str | None = None,
         render_banner: bool = True,
         respect_quiet_hours: bool = True,
@@ -814,23 +2378,39 @@ class NotificationBroker:
         context: Context | None = None,
         ha_user: Any = None,
         now: datetime | None = None,
+        _is_completion_broadcast: bool = False,
+        _action_id_override: str | None = None,
     ) -> dict[str, Any]:
         """Render banner (optional) and route notification across Companion App, Drawer, and TTS."""
-        sev = str(severity or "info").strip().lower()
-        if sev not in SEVERITY_STYLES:
-            sev = "info"
-        is_critical = sev in _CRITICAL_SEVERITIES
-
-        deep_link, display_room = self.resolve_area_deep_link(
+        clean_title, clean_message, has_reminder_tag = strip_reminder_prefix(title, message)
+        inferred = self.infer_context(
+            title=clean_title,
+            message=clean_message,
+            severity=severity,
+            icon=icon,
             area=area,
             room=room,
+            metric=metric,
+            metric_label=metric_label,
+            camera_entity_id=camera_entity_id,
+            snapshot_bytes=snapshot_bytes,
             explicit_url=url,
             dashboard_url_path=dashboard_url_path,
+            ha_user=ha_user,
+            now=now,
         )
+        sev = inferred["severity"]
+        eff_icon = inferred["icon"]
+        deep_link = inferred["deep_link"]
+        display_room = inferred["room"]
+        eff_metric = inferred["metric"]
+        eff_metric_label = inferred["metric_label"]
+        eff_camera = inferred["camera_entity_id"]
+        is_critical = sev in _CRITICAL_SEVERITIES
 
         # Tag deduplication (critical/emergency alerts always deliver)
         clean_tag = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(tag or "").strip()).strip("_")[:48] or None
-        fingerprint = hashlib.sha256(f"{title}|{message}|{sev}|{display_room}|{metric}".encode()).hexdigest()[:16]
+        fingerprint = hashlib.sha256(f"{clean_title}|{clean_message}|{sev}|{display_room}|{eff_metric}".encode()).hexdigest()[:16]
         if not is_critical and self._check_and_record_dedup(clean_tag, fingerprint, int(dedup_seconds)):
             return {
                 "success": True,
@@ -848,24 +2428,28 @@ class NotificationBroker:
         signed_url: str | None = None
         if render_banner and HAS_PILLOW:
             spec = NotificationBannerSpec(
-                title=title,
-                message=message,
+                title=clean_title,
+                message=clean_message,
                 severity=sev,
-                icon=icon,
+                icon=eff_icon,
                 room=display_room,
-                metric=metric,
-                metric_label=metric_label,
+                metric=eff_metric,
+                metric_label=eff_metric_label,
                 theme=theme,
                 tag=clean_tag,
+                category=inferred["category"],
+                calendar_date=inferred["calendar_date"],
                 snapshot_bytes=snapshot_bytes,
-                camera_entity_id=camera_entity_id,
+                camera_entity_id=eff_camera,
             )
             banner_info = await self.async_render_banner(spec, ha_user=ha_user)
             if banner_info.get("success"):
                 signed_url = banner_info.get("signed_url")
 
-        # 2. Build contextual action buttons + automatic "Open <Room>" URI action
-        norm_actions: list[dict[str, str]] = []
+        # 2. Build contextual action buttons + intelligent Done/Snooze + automatic "Open <Room>" URI action
+        canonical_icon = _ICON_ALIASES.get(str(eff_icon or "bell").strip().lower(), str(eff_icon or "bell").strip().lower())
+        mobile_tag = clean_tag or f"otis_{fingerprint}"
+        raw_custom_actions: list[dict[str, str]] = []
         for act in actions or []:
             if not isinstance(act, dict):
                 continue
@@ -877,9 +2461,40 @@ class NotificationBroker:
             act_uri = str(act.get("uri") or "").strip()
             if act_uri.startswith("/") and not act_uri.startswith("//"):
                 entry["uri"] = act_uri
-            norm_actions.append(entry)
-        if display_room and len(norm_actions) < 3 and not any(a.get("uri") == deep_link for a in norm_actions):
-            norm_actions.append({"action": "URI", "title": f"Open {display_room}", "uri": deep_link})
+            raw_custom_actions.append(entry)
+
+        if _is_completion_broadcast:
+            is_actionable, actionable_reason = False, "completion broadcast"
+        else:
+            is_actionable, actionable_reason = classify_actionable(
+                clean_title,
+                clean_message,
+                canonical_icon=canonical_icon,
+                severity=sev,
+                explicit_actionable=actionable,
+                has_reminder_tag=has_reminder_tag,
+                custom_actions=raw_custom_actions,
+            )
+
+        eff_snooze_min = max(1, int(snooze_minutes or DEFAULT_SNOOZE_MINUTES))
+        action_id: str | None = None
+        norm_actions: list[dict[str, str]] = []
+        if is_actionable:
+            action_id = (
+                str(_action_id_override).strip()
+                if _action_id_override
+                else hashlib.sha256(f"{mobile_tag}|{time.time_ns()}".encode()).hexdigest()[:10]
+            )
+            norm_actions.append({"action": f"{ACTION_PREFIX_DONE}{action_id}", "title": "Done"})
+            norm_actions.append({"action": f"{ACTION_PREFIX_SNOOZE}{action_id}", "title": f"Snooze {eff_snooze_min}m"})
+            for custom_act in raw_custom_actions:
+                if len(norm_actions) < 3:
+                    norm_actions.append(custom_act)
+        else:
+            norm_actions.extend(raw_custom_actions)
+
+        if deep_link and len(norm_actions) < 3 and not any(a.get("uri") == deep_link for a in norm_actions):
+            norm_actions.append({"action": "URI", "title": f"Open {display_room}" if display_room else "Open", "uri": deep_link})
 
         sev_hex, _sev_lbl = SEVERITY_STYLES.get(sev, SEVERITY_STYLES["info"])
         interruption = (
@@ -896,6 +2511,7 @@ class NotificationBroker:
         mobile_data: dict[str, Any] = {
             "url": deep_link,
             "clickAction": deep_link,
+            "notification_icon": _MDI_ICON_MAP.get(canonical_icon, "mdi:bell-ring"),
             "color": sev_hex,
             "channel": f"otis_{sev}",
             "importance": "low" if silent_push else ("high" if is_critical else "default"),
@@ -904,49 +2520,72 @@ class NotificationBroker:
         if is_critical:
             mobile_data["priority"] = "high"
             mobile_data["ttl"] = 0
-        if clean_tag:
-            mobile_data["tag"] = clean_tag
-            mobile_data["group"] = f"otis_{sev}"
+        mobile_data["tag"] = mobile_tag
+        mobile_data["group"] = f"otis_{sev}"
         if signed_url:
             mobile_data["image"] = signed_url
+            mobile_data["icon_url"] = signed_url
             mobile_data["attachment"] = {"url": signed_url, "content-type": "png"}
         if norm_actions:
             mobile_data["actions"] = norm_actions[:3]
 
         delivered: list[str] = []
         errors: list[str] = []
-        mobile_services = self._discover_mobile_notify_services(targets)
-        body_text = message or title
+        mobile_services, resolved_audience, audience_reason = await self._async_resolve_audience(
+            audience=audience,
+            explicit_targets=targets,
+            combined_text=f"{clean_title or ''} {clean_message or ''}",
+            canonical_icon=canonical_icon,
+            studio_key=str(inferred.get("studio") or "home"),
+            is_critical=is_critical,
+        )
+        body_text = clean_message or clean_title
         if metric:
-            body_text = f"{body_text} ({metric})" if message else f"{metric_label + ': ' if metric_label else ''}{metric}"
+            body_text = f"{body_text} ({metric})" if clean_message else f"{metric_label + ': ' if metric_label else ''}{metric}"
 
+        seen_svcs: set[str] = set()
+        notified_mobile_svcs: list[str] = []
+        dedup_key = clean_tag or f"auto_{fingerprint}"
         for svc_name in mobile_services:
+            if svc_name in seen_svcs:
+                continue
+            seen_svcs.add(svc_name)
+            if not is_critical and self._is_device_deduped(svc_name, dedup_key, fingerprint, int(dedup_seconds)):
+                continue
             try:
                 await self.hass.services.async_call(
                     "notify",
                     svc_name,
-                    {"title": title, "message": body_text, "data": mobile_data},
+                    {"title": clean_title, "message": body_text, "data": mobile_data},
                     blocking=False,
                     context=context,
                 )
                 delivered.append(f"notify.{svc_name}")
+                notified_mobile_svcs.append(svc_name)
             except Exception as err:
                 _LOGGER.debug("Mobile notify.%s failed: %s", svc_name, err)
                 errors.append(f"notify.{svc_name}: {err}")
 
-        # 4. HA Persistent Notification Drawer (with embedded signed banner + room deep-link)
-        if persistent:
+        # 4. HA Persistent Notification Drawer (auto = warning/high/alert/critical/emergency only)
+        if persistent is None or (isinstance(persistent, str) and persistent.strip().lower() == "auto"):
+            should_persist = sev in _PERSIST_AUTO_SEVERITIES
+        elif isinstance(persistent, bool):
+            should_persist = persistent
+        else:
+            should_persist = str(persistent).strip().lower() in ("true", "1", "yes", "on", "always")
+
+        if should_persist:
             md_lines: list[str] = []
             if signed_url:
-                md_lines.append(f"![{title}]({signed_url})")
-            if message:
-                md_lines.append(message)
+                md_lines.append(f"![{clean_title}]({signed_url})")
+            if clean_message:
+                md_lines.append(clean_message)
             if metric:
                 md_lines.append(f"**{metric_label or 'Metric'}:** {metric}")
-            link_label = f"Open {display_room}" if display_room else "Open Command Center"
+            link_label = f"Open {display_room}" if display_room else "Open"
             md_lines.append(f"[{link_label}]({deep_link})")
             pn_payload: dict[str, Any] = {
-                "title": title,
+                "title": clean_title,
                 "message": "\n\n".join(md_lines),
             }
             if clean_tag:
@@ -964,36 +2603,100 @@ class NotificationBroker:
                 _LOGGER.debug("persistent_notification.create failed: %s", err)
                 errors.append(f"persistent_notification.create: {err}")
 
-        # 5. Optional TTS Announcement (suppressed during quiet hours unless critical)
+        # Record pending actionable task so Done / Snooze taps can broadcast to exact same devices
+        if is_actionable and action_id:
+            if len(self._pending_actions) > 100:
+                oldest = sorted(
+                    self._pending_actions.items(),
+                    key=lambda kv: (not kv[1].get("completed", False), kv[1].get("created_at", 0.0)),
+                )
+                for old_key, _old_val in oldest[:25]:
+                    self._pending_actions.pop(old_key, None)
+            existing_rec = self._pending_actions.get(action_id)
+            base_task_title = (
+                str(existing_rec["title"])
+                if existing_rec and _action_id_override
+                else re.sub(r"\s*\(Snoozed\)\s*$", "", clean_title, flags=re.I).strip() or clean_title
+            )
+            self._pending_actions[action_id] = {
+                "action_id": action_id,
+                "title": base_task_title,
+                "message": clean_message,
+                "severity": sev,
+                "icon": eff_icon,
+                "area": area,
+                "room": display_room,
+                "deep_link": deep_link,
+                "tag": mobile_tag,
+                "clean_tag": clean_tag,
+                "mobile_services": notified_mobile_svcs or list(mobile_services),
+                "snooze_minutes": eff_snooze_min,
+                "persisted_in_ha": should_persist,
+                "completed": False,
+                "snooze_count": int(existing_rec.get("snooze_count", 0)) if existing_rec else 0,
+                "created_at": existing_rec.get("created_at", time.time()) if existing_rec else time.time(),
+            }
+
+        # 5. Smart Spoken / Chime Announcement (auto | always | never + multi-zone amp orchestration)
+        rules = self._get_rules()
+        should_speak, tts_reason = classify_audio_announcement(
+            tts=False if _is_completion_broadcast else tts,
+            severity=sev,
+            canonical_icon=canonical_icon,
+            is_actionable=is_actionable,
+            has_reminder_tag=has_reminder_tag,
+            has_media_url=bool(str(media_url or "").strip()),
+            combined_text=f"{clean_title or ''} {clean_message or ''}",
+            auto_categories=rules.get("announcement_auto_categories"),
+        )
         tts_suppressed = False
-        if tts and tts_media_player:
-            if quiet_active:
-                tts_suppressed = True
-            else:
-                spoken = f"{title}. {message}".strip() if message else title
-                try:
-                    await self.hass.services.async_call(
-                        "tts",
-                        "cloud_say",
-                        {"entity_id": tts_media_player, "message": spoken},
-                        blocking=False,
-                        context=context,
-                    )
-                    delivered.append(f"tts.cloud_say:{tts_media_player}")
-                except Exception as err:
-                    _LOGGER.debug("TTS delivery failed for %s: %s", tts_media_player, err)
-                    errors.append(f"tts: {err}")
+        tts_announced = False
+        explicit_tts_forced = (
+            (isinstance(tts, bool) and tts is True)
+            or (isinstance(tts, str) and tts.strip().lower() in ("always", "true", "1", "yes", "on"))
+        )
+        if should_speak:
+            spoken = f"{clean_title}. {clean_message}".strip() if clean_message else clean_title
+            ann_res = await self._async_announce_audio(
+                spoken_text=spoken,
+                media_url=media_url,
+                explicit_player=tts_media_player,
+                quiet_active=quiet_active,
+                is_critical=is_critical,
+                explicit_tts_forced=explicit_tts_forced,
+                context=context,
+            )
+            tts_announced = bool(ann_res.get("announced"))
+            tts_suppressed = bool(ann_res.get("suppressed"))
+            if ann_res.get("reason") and not tts_announced:
+                tts_reason = str(ann_res["reason"])
+            if tts_announced and ann_res.get("target"):
+                delivered.append(str(ann_res["target"]))
+            if ann_res.get("error"):
+                errors.append(f"tts: {ann_res['error']}")
 
         return {
             "success": True,
             "deduplicated": False,
             "severity": sev,
+            "icon": eff_icon,
+            "category": inferred["category"],
             "room": display_room,
+            "metric": eff_metric,
+            "camera_entity_id": eff_camera,
             "deep_link": deep_link,
             "quiet_hours_active": quiet_active,
             "silent_push": silent_push,
+            "tts_announced": tts_announced,
             "tts_suppressed": tts_suppressed,
+            "tts_reason": tts_reason,
             "tag": clean_tag,
+            "audience": resolved_audience,
+            "audience_reason": audience_reason,
+            "actionable": is_actionable,
+            "actionable_reason": actionable_reason,
+            "action_id": action_id,
+            "persisted_in_ha": should_persist,
             "banner": banner_info if banner_info else None,
             "signed_url": signed_url,
             "delivered_targets": delivered,
@@ -1073,6 +2776,8 @@ class NotificationBroker:
             metric_label=spec.metric_label,
             theme=self._resolve_active_theme(spec.theme),
             tag=spec.tag,
+            category=spec.category,
+            calendar_date=spec.calendar_date,
             timestamp=spec.timestamp,
             snapshot_bytes=snapshot_bytes,
             camera_entity_id=spec.camera_entity_id,
@@ -1157,3 +2862,376 @@ def _prune_dir_sync(target_dir: str, max_files: int = DEFAULT_MAX_BANNERS, max_a
         except OSError:
             pass
     return removed
+
+
+_TRANSIENT_LOG_NOISE_RE = re.compile(
+    r"(?:TimeoutError|asyncio\.TimeoutError|timed\s+out|ConnectionResetError|"
+    r"Cannot\s+connect\s+to\s+host|ServerDisconnectedError|ClientConnectorError|"
+    r"ConfigEntryNotReady|CancelledError|broken\s+pipe|temporary\s+failure\s+in\s+name\s+resolution)",
+    re.I,
+)
+_IGNORED_LOG_SOURCES = (
+    "homeassistant.components.ipp",
+    "homeassistant.components.mobile_app.notify",
+    "homeassistant.components.notify",
+    "custom_components.otis_ai.notification_broker",
+)
+_DATA_URI_RE = re.compile(r"data:image/[^;]+;base64,[^\s)]+", re.I)
+
+
+class NotificationIntakeWatcher:
+    """Native system log & HA event intake watcher replacing manual intake router automations.
+
+    Listens to ``system_log_event``, ``homeassistant_started``, ``update.*`` state transitions,
+    and non-Otis ``persistent_notification.create`` service calls via ``@callback`` handlers,
+    filters transient noise, enforces per-category cooldowns, and routes alerts to ``admins``.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        broker: NotificationBroker,
+        *,
+        rules_manager: Any = None,
+    ) -> None:
+        self.hass = hass
+        self.broker = broker
+        self.rules_manager = rules_manager
+        self._unsubs: list[Any] = []
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._started = False
+
+    def _get_rules(self) -> dict[str, Any]:
+        if self.rules_manager is not None and hasattr(self.rules_manager, "get_rules"):
+            try:
+                loaded = self.rules_manager.get_rules()
+                if isinstance(loaded, dict):
+                    return loaded
+            except Exception:
+                pass
+        return {}
+
+    def _is_enabled(self, category_key: str | None = None) -> bool:
+        rules = self._get_rules()
+        if rules.get("notification_intake_enabled", True) is False:
+            return False
+        if category_key and rules.get(f"notification_intake_{category_key}", True) is False:
+            return False
+        return True
+
+    def _cooldown_seconds(self) -> int:
+        rules = self._get_rules()
+        try:
+            return max(0, int(rules.get("notification_intake_cooldown_seconds", 300)))
+        except (ValueError, TypeError):
+            return 300
+
+    def _spawn(self, coro: Any, name: str) -> None:
+        if hasattr(self.hass, "async_create_background_task"):
+            task = self.hass.async_create_background_task(coro, name=name)
+        else:
+            task = asyncio.create_task(coro)
+        if isinstance(task, asyncio.Task):
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
+    def start(self) -> None:
+        """Attach @callback listeners to Home Assistant's event bus."""
+        if self._started:
+            return
+        bus = getattr(self.hass, "bus", None)
+        if bus is None or not hasattr(bus, "async_listen"):
+            return
+        self._unsubs.append(bus.async_listen("system_log_event", self._on_system_log_event))
+        self._unsubs.append(bus.async_listen("call_service", self._on_call_service))
+        self._unsubs.append(bus.async_listen(EVENT_STATE_CHANGED, self._on_state_changed))
+        if hasattr(bus, "async_listen_once"):
+            self._unsubs.append(bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._on_ha_started))
+        self._started = True
+        _LOGGER.debug("NotificationIntakeWatcher started (%d listeners)", len(self._unsubs))
+
+    def stop(self) -> None:
+        """Unsubscribe all bus listeners and cancel pending intake tasks."""
+        for unsub in self._unsubs:
+            if callable(unsub):
+                try:
+                    unsub()
+                except Exception:
+                    pass
+        self._unsubs.clear()
+        for task in list(self._tasks):
+            if not task.done():
+                task.cancel()
+        self._tasks.clear()
+        self._started = False
+
+    def _dispatch_intake(
+        self,
+        *,
+        category: str,
+        title: str,
+        message: str,
+        severity: str,
+        icon: str,
+        url: str,
+        tag_seed: str,
+        metric: str | None = None,
+        metric_label: str | None = None,
+        persistent: bool | str = "auto",
+    ) -> None:
+        clean_seed = hashlib.sha256(tag_seed.encode("utf-8", errors="ignore")).hexdigest()[:10]
+        tag = f"intake_{category}_{clean_seed}"
+        cooldown = self._cooldown_seconds()
+        self._spawn(
+            self.broker.async_notify(
+                title=title[:120],
+                message=message[:400],
+                severity=severity,
+                icon=icon,
+                url=url,
+                metric=metric,
+                metric_label=metric_label,
+                tag=tag,
+                audience="admins",
+                persistent=persistent,
+                dedup_seconds=cooldown,
+            ),
+            name=f"otis_ai_intake_{category}",
+        )
+
+    @callback
+    def _on_ha_started(self, _event: Any) -> None:
+        if not self._is_enabled("startup"):
+            return
+        self._dispatch_intake(
+            category="startup",
+            title="Home Assistant Started",
+            message="Core startup completed and Otis AI Companion is online.",
+            severity="info",
+            icon="system",
+            url="/config/logs",
+            tag_seed="ha_started",
+            persistent=False,
+        )
+
+    @callback
+    def _on_system_log_event(self, event: Any) -> None:
+        if not self._is_enabled():
+            return
+        data = getattr(event, "data", None) or {}
+        if not isinstance(data, dict):
+            return
+        level = str(data.get("level") or "").strip().upper()
+        logger_name = str(data.get("name") or "").strip()
+        raw_msg = data.get("message")
+        if isinstance(raw_msg, list):
+            msg_text = " ".join(str(x) for x in raw_msg if x)
+        else:
+            msg_text = str(raw_msg or "")
+        exc_text = str(data.get("exception") or "")
+        combined = f"{logger_name} {msg_text} {exc_text}".strip()
+        if not combined:
+            return
+
+        # Skip ignored noisy/self loggers and transient network/timeout errors
+        low_logger = logger_name.lower()
+        if any(low_logger.startswith(src) for src in _IGNORED_LOG_SOURCES):
+            return
+        if _TRANSIENT_LOG_NOISE_RE.search(combined):
+            return
+
+        low_all = combined.lower()
+        is_recorder = "recorder" in low_logger or ("recorder" in low_all or "sqlite" in low_all or "database" in low_all)
+        is_backup = "backup" in low_logger or "backup" in low_all or "snapshot" in low_all
+        is_auto_fail = low_logger.startswith("homeassistant.components.automation") or low_logger.startswith("homeassistant.components.script")
+        is_integration = (
+            "error setting up entry" in low_all
+            or "failed to set up" in low_all
+            or "platform error" in low_all
+            or "setup failed" in low_all
+        )
+
+        # Only process ERROR / CRITICAL (or WARNING specifically for recorder/backup)
+        if level not in ("ERROR", "CRITICAL") and not (level == "WARNING" and (is_recorder or is_backup)):
+            return
+
+        sev = "critical" if level == "CRITICAL" else "warning"
+        short_source = logger_name.split(".")[-1] if logger_name else "core"
+        summary_msg = (msg_text or exc_text or "System log error recorded").strip().splitlines()[0][:280]
+
+        if is_recorder:
+            if not self._is_enabled("recorder"):
+                return
+            self._dispatch_intake(
+                category="recorder",
+                title=f"Recorder {level.title()}",
+                message=summary_msg,
+                severity=sev,
+                icon="database",
+                url="/config/logs",
+                tag_seed=f"recorder:{logger_name}:{summary_msg[:80]}",
+                metric=level,
+                metric_label="Log Level",
+            )
+        elif is_auto_fail:
+            if not self._is_enabled("automation_failures"):
+                return
+            self._dispatch_intake(
+                category="automation_failures",
+                title=f"Automation Failure ({short_source})",
+                message=summary_msg,
+                severity=sev,
+                icon="automation",
+                url="/config/automation/dashboard",
+                tag_seed=f"auto:{logger_name}:{summary_msg[:80]}",
+                metric=level,
+                metric_label="Log Level",
+            )
+        elif is_backup:
+            if not self._is_enabled("backups"):
+                return
+            self._dispatch_intake(
+                category="backups",
+                title=f"Backup {level.title()}",
+                message=summary_msg,
+                severity=sev,
+                icon="backup",
+                url="/config/backups",
+                tag_seed=f"backup:{logger_name}:{summary_msg[:80]}",
+                metric=level,
+                metric_label="Log Level",
+            )
+        elif is_integration:
+            if not self._is_enabled("integrations"):
+                return
+            self._dispatch_intake(
+                category="integrations",
+                title=f"Integration Error ({short_source})",
+                message=summary_msg,
+                severity=sev,
+                icon="integration",
+                url="/config/integrations",
+                tag_seed=f"integration:{logger_name}:{summary_msg[:80]}",
+                metric=short_source,
+                metric_label="Component",
+            )
+        else:
+            if not self._is_enabled("system_log"):
+                return
+            self._dispatch_intake(
+                category="system_log",
+                title=f"System Log {level.title()} ({short_source})",
+                message=summary_msg,
+                severity=sev,
+                icon="system",
+                url="/config/logs",
+                tag_seed=f"syslog:{logger_name}:{summary_msg[:80]}",
+                metric=level,
+                metric_label="Log Level",
+            )
+
+    @callback
+    def _on_state_changed(self, event: Any) -> None:
+        if not self._is_enabled("updates"):
+            return
+        data = getattr(event, "data", None) or {}
+        if not isinstance(data, dict):
+            return
+        eid = str(data.get("entity_id") or "")
+        if not eid.startswith("update."):
+            return
+        old_st = data.get("old_state")
+        new_st = data.get("new_state")
+        if new_st is None:
+            return
+        old_val = str(getattr(old_st, "state", "") or "").lower()
+        new_val = str(getattr(new_st, "state", "") or "").lower()
+        if new_val != "on" or old_val == "on":
+            return
+        attrs = getattr(new_st, "attributes", None) or {}
+        fname = str(attrs.get("friendly_name") or eid.split(".", 1)[1].replace("_", " ").title()).strip()
+        latest = str(attrs.get("latest_version") or "").strip()
+        installed = str(attrs.get("installed_version") or "").strip()
+        msg = (
+            f"Version {latest} available (installed: {installed})"
+            if latest and installed
+            else (f"Version {latest} is ready to install" if latest else "A new update is ready to install")
+        )
+        self._dispatch_intake(
+            category="updates",
+            title=f"Update Available: {fname}",
+            message=msg,
+            severity="info",
+            icon="update",
+            url="/config/updates",
+            tag_seed=f"update:{eid}:{latest}",
+            metric=latest or None,
+            metric_label="Version" if latest else None,
+            persistent=False,
+        )
+
+    @callback
+    def _on_call_service(self, event: Any) -> None:
+        if not self._is_enabled():
+            return
+        data = getattr(event, "data", None) or {}
+        if not isinstance(data, dict):
+            return
+        if data.get("domain") != "persistent_notification" or data.get("service") != "create":
+            return
+        svc_data = data.get("service_data") or {}
+        if not isinstance(svc_data, dict):
+            return
+        pn_id = str(svc_data.get("notification_id") or "").strip()
+        if pn_id.lower().startswith("otis_"):
+            return
+        title = str(svc_data.get("title") or "Home Assistant").strip()
+        raw_msg = str(svc_data.get("message") or "").strip()
+        clean_msg = _DATA_URI_RE.sub("[image]", raw_msg)
+        low = f"{title} {clean_msg}".lower()
+
+        if ("backup" in low or "snapshot" in low) and self._is_enabled("backups"):
+            sev = "warning" if any(k in low for k in ("fail", "error", "corrupt")) else "info"
+            self._dispatch_intake(
+                category="backups",
+                title=title,
+                message=clean_msg,
+                severity=sev,
+                icon="backup",
+                url="/config/backups",
+                tag_seed=f"pn_backup:{pn_id or title}",
+                persistent=False,
+            )
+        elif ("update" in low and ("available" in low or "pending" in low)) and self._is_enabled("updates"):
+            self._dispatch_intake(
+                category="updates",
+                title=title,
+                message=clean_msg,
+                severity="info",
+                icon="update",
+                url="/config/updates",
+                tag_seed=f"pn_update:{pn_id or title}",
+                persistent=False,
+            )
+        elif ("recorder" in low or "database" in low) and self._is_enabled("recorder"):
+            self._dispatch_intake(
+                category="recorder",
+                title=title,
+                message=clean_msg,
+                severity="warning",
+                icon="database",
+                url="/config/logs",
+                tag_seed=f"pn_recorder:{pn_id or title}",
+                persistent=False,
+            )
+        elif any(k in low for k in ("unavailable", "failed to", "invalid config", "setup failed")) and self._is_enabled("integrations"):
+            self._dispatch_intake(
+                category="integrations",
+                title=title,
+                message=clean_msg,
+                severity="warning",
+                icon="integration",
+                url="/config/integrations",
+                tag_seed=f"pn_integration:{pn_id or title}",
+                persistent=False,
+            )

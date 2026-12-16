@@ -838,38 +838,142 @@ def upgrade_notify_calls_surgically(
     auto_dict: dict[str, Any],
     *,
     area: str | None = None,
+    area_registry: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Surgically replace ONLY legacy notify.* / persistent_notification.create calls with otis_ai.notify.
 
     Preserves every other key, trigger, condition, mode, light target, template, and action
-    in the existing automation completely untouched.
+    in the existing automation completely untouched. When ``area_registry`` (phrase -> canonical
+    HA area_id slug) is provided, area inference is performed per notification call/branch so
+    multi-branch automations never stamp one branch's room onto unrelated notifications.
     """
     upgraded = copy.deepcopy(auto_dict)
     changes: list[dict[str, Any]] = []
 
-    def _transform_step(step: Any) -> Any:
+    # Pre-sort area phrases longest-first so "laundry room" matches "laundry_room" cleanly.
+    sorted_areas: list[tuple[str, str]] = []
+    if area_registry:
+        sorted_areas = sorted(
+            ((str(k).strip().lower(), str(v).strip()) for k, v in area_registry.items() if k and v),
+            key=lambda kv: len(kv[0]),
+            reverse=True,
+        )
+
+    def _match_area_in_text(text: str) -> str | None:
+        if not text or not sorted_areas:
+            return None
+        hay = text.lower()
+        for phrase, slug in sorted_areas:
+            if re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", hay):
+                return slug
+        return None
+
+    def _resolve_area(orig_data: dict[str, Any], branch_ctx: str) -> str | None:
+        explicit = str(orig_data.get("area") or "").strip()
+        if explicit:
+            # Normalize explicit area against HA registry if possible
+            return _match_area_in_text(explicit) or explicit
+        step_text = " ".join(
+            str(orig_data.get(k) or "")
+            for k in ("title", "message", "tag", "url")
+        )
+        matched = _match_area_in_text(step_text)
+        if matched:
+            return matched
+        if branch_ctx:
+            matched_branch = _match_area_in_text(branch_ctx)
+            if matched_branch:
+                return matched_branch
+        return area
+
+    def _transform_step(step: Any, branch_ctx: str = "") -> Any:
         if not isinstance(step, dict):
+            return step
+        if step.get("enabled") is False:
             return step
         key_name = "action" if "action" in step else ("service" if "service" in step else None)
         if key_name:
             call_name = str(step.get(key_name) or "").strip().lower()
+            is_notify_router = call_name == "script.notify_router" or (
+                call_name.startswith("script.") and "notify_router" in call_name
+            )
             if (
                 call_name == "persistent_notification.create"
                 or call_name == "notify.notify"
                 or call_name.startswith("notify.mobile_app_")
+                or is_notify_router
             ):
                 orig_data = dict(step.get("data") or {})
                 nested = orig_data.get("data") if isinstance(orig_data.get("data"), dict) else {}
+
+                # Never convert Companion App device commands (command_*, clear_notification, etc.)
+                raw_msg_str = str(orig_data.get("message") or "").strip().lower()
+                if (
+                    raw_msg_str.startswith("command_")
+                    or raw_msg_str in ("clear_notification", "request_location_update")
+                    or "command" in nested
+                ):
+                    return step
+
+                raw_sev = str(orig_data.get("severity") or "").strip().lower()
+                raw_prof = str(orig_data.get("profile") or "").strip().lower()
+                if raw_sev in ("warning", "critical", "emergency", "success"):
+                    sev_val = raw_sev
+                elif raw_prof in ("critical", "emergency"):
+                    sev_val = "critical"
+                else:
+                    sev_val = "auto" if is_notify_router else "info"
+
                 new_data: dict[str, Any] = {
                     "title": orig_data.get("title", "Otis AI Alert"),
                     "message": orig_data.get("message", ""),
-                    "severity": "info",
+                    "severity": sev_val,
                 }
-                if area:
-                    new_data["area"] = area
-                if nested.get("tag"):
-                    new_data["tag"] = str(nested["tag"])
-                if call_name.startswith("notify.mobile_app_"):
+                step_area = _resolve_area(orig_data, branch_ctx)
+                if step_area:
+                    new_data["area"] = step_area
+                raw_tag = orig_data.get("tag") or nested.get("tag")
+                if raw_tag:
+                    new_data["tag"] = str(raw_tag)
+
+                # Preserve cooldown_seconds -> dedup_seconds and respect_quiet_hours
+                if "cooldown_seconds" in orig_data and orig_data["cooldown_seconds"] is not None:
+                    new_data["dedup_seconds"] = orig_data["cooldown_seconds"]
+                if "respect_quiet_hours" in orig_data and orig_data["respect_quiet_hours"] is not None:
+                    new_data["respect_quiet_hours"] = orig_data["respect_quiet_hours"]
+
+                # Map legacy profile / target -> audience or targets
+                if raw_prof:
+                    if raw_prof in ("admin", "admins", "system", "tech", "ops", "maintenance"):
+                        new_data["audience"] = "admins"
+                    elif raw_prof in ("home", "present"):
+                        new_data["audience"] = "home"
+                    elif raw_prof in ("all", "everyone", "household", "family"):
+                        new_data["audience"] = "everyone"
+                    elif raw_prof not in ("critical", "emergency", "default", "auto"):
+                        new_data["audience"] = raw_prof
+                if "target" in orig_data and orig_data["target"]:
+                    raw_tgt = orig_data["target"]
+                    if isinstance(raw_tgt, list):
+                        new_data["targets"] = raw_tgt
+                    elif isinstance(raw_tgt, str):
+                        if raw_tgt.strip().lower().startswith("notify."):
+                            new_data["targets"] = [raw_tgt.strip()]
+                        elif "audience" not in new_data:
+                            new_data["audience"] = raw_tgt.strip()
+
+                # Preserve camera entity if passed via image
+                raw_img = str(orig_data.get("image") or "").strip()
+                if raw_img.startswith("camera."):
+                    new_data["camera_entity_id"] = raw_img
+
+                if is_notify_router:
+                    announce_val = orig_data.get("announce", orig_data.get("audio"))
+                    if announce_val is False:
+                        new_data["tts"] = "never"
+                    elif announce_val is True:
+                        new_data["tts"] = "always"
+                elif call_name.startswith("notify.mobile_app_") and "targets" not in new_data:
                     new_data["targets"] = [call_name]
 
                 new_step = dict(step)
@@ -882,12 +986,16 @@ def upgrade_notify_calls_surgically(
         if isinstance(step.get("choose"), list):
             for branch in step["choose"]:
                 if isinstance(branch, dict) and isinstance(branch.get("sequence"), list):
-                    branch["sequence"] = [_transform_step(s) for s in branch["sequence"]]
+                    b_ctx = " ".join(
+                        str(x)
+                        for x in (branch.get("alias") or "", branch.get("conditions") or "")
+                    )
+                    branch["sequence"] = [_transform_step(s, b_ctx or branch_ctx) for s in branch["sequence"]]
         for sub_key in ("default", "then", "else", "sequence", "parallel"):
             if isinstance(step.get(sub_key), list):
-                step[sub_key] = [_transform_step(s) for s in step[sub_key]]
+                step[sub_key] = [_transform_step(s, branch_ctx) for s in step[sub_key]]
         if isinstance(step.get("repeat"), dict) and isinstance(step["repeat"].get("sequence"), list):
-            step["repeat"]["sequence"] = [_transform_step(s) for s in step["repeat"]["sequence"]]
+            step["repeat"]["sequence"] = [_transform_step(s, branch_ctx) for s in step["repeat"]["sequence"]]
         return step
 
     for act_key in ("actions", "action"):

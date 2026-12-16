@@ -688,8 +688,10 @@ export const modalsMixin = {
         ? `/config/automation/edit/${editId}`
         : "/config/automation/edit/new";
     const kindLabel = isScript ? "Script" : "Automation";
+    const isBestPractices = m.upgradeKind === "best_practices";
+    const canApplyApi = Boolean(m.automationConfig && typeof m.automationConfig === "object" && !isScript);
     const modalHeading = m.surgicalOnly
-      ? `🔔 Surgical Notify Upgrade: ${this._escapeHtml(m.alias || m.title || "Automation")}`
+      ? `${isBestPractices ? "🛠️ Surgical Best-Practices Upgrade" : "🔔 Surgical Notify Upgrade"}: ${this._escapeHtml(m.alias || m.title || "Automation")}`
       : `📋 Install ${kindLabel}: ${this._escapeHtml(m.alias || m.title || "HA 2026 YAML")}`;
     return `
       <div class="modal-overlay" id="yaml-install-modal-overlay">
@@ -700,16 +702,20 @@ export const modalsMixin = {
                 ${modalHeading}
               </div>
               <div style="font-size: 0.74rem; color: var(--otis-text-muted); margin-top: 2px;">
-                ${m.surgicalOnly
-                  ? "1. Copy YAML → 2. Open your existing automation &amp; choose <strong>Edit in YAML</strong> → 3. Replace &amp; Save."
-                  : "1. Copy YAML → 2. Open HA Editor &amp; choose <strong>Edit in YAML</strong> → 3. Save, then click <strong>Verify &amp; Claim +Pts</strong>."}
+                ${canApplyApi
+                  ? `Click <strong>${m.editExistingId ? "Update via HA API" : "Install via HA API"}</strong> to apply directly through Home Assistant's config API, or copy the YAML manually.`
+                  : m.surgicalOnly
+                    ? "1. Copy YAML → 2. Open your existing automation &amp; choose <strong>Edit in YAML</strong> → 3. Replace &amp; Save."
+                    : "1. Copy YAML → 2. Open HA Editor &amp; choose <strong>Edit in YAML</strong> → 3. Save, then click <strong>Verify &amp; Claim +Pts</strong>."}
               </div>
             </div>
             <button type="button" class="btn-toolbar" id="btn-yaml-modal-close" style="padding: 4px 9px;">✕</button>
           </div>
           ${m.surgicalOnly
             ? `<div style="padding: 8px 12px; border-radius: 8px; font-size: 0.75rem; background: rgba(16,185,129,0.14); border: 1px solid rgba(16,185,129,0.4); color: #34d399;">
-                ✓ Surgical update only: only ${Number(m.changesCount || 1)} notification call(s) were swapped to <code>otis_ai.notify</code>. Nothing else in your automation was changed, added, removed, or disabled.
+                ${isBestPractices
+                  ? `✓ Surgical update only: applied ${Number(m.changesCount || 1)} HA best-practice improvement(s). All existing triggers, targets, and logic remain intact.`
+                  : `✓ Surgical update only: only ${Number(m.changesCount || 1)} notification call(s) were swapped to <code>otis_ai.notify</code>. Nothing else in your automation was changed, added, removed, or disabled.`}
               </div>`
             : ""}
 
@@ -725,7 +731,12 @@ export const modalsMixin = {
 
           <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-top: 4px;">
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <button type="button" class="btn-modal-primary" id="btn-yaml-modal-copy" style="padding: 7px 14px; font-size: 0.78rem;">
+              ${canApplyApi
+                ? `<button type="button" class="btn-modal-primary" id="btn-yaml-modal-apply-api" ${m.applyingApi ? "disabled" : ""} style="padding: 7px 14px; font-size: 0.78rem; background: var(--otis-primary); border-color: var(--otis-primary); color: #fff;">
+                    ${m.applyingApi ? "⏳ Applying..." : (m.editExistingId ? "⚡ Update via HA API" : "⚡ Install via HA API")}
+                  </button>`
+                : ""}
+              <button type="button" class="btn-toolbar" id="btn-yaml-modal-copy" style="padding: 7px 12px; font-size: 0.78rem;">
                 ${m.copied ? "✓ Copied!" : "📋 Copy YAML"}
               </button>
               <a href="${editorPath}" target="_blank" rel="noopener noreferrer" class="btn-toolbar" id="btn-yaml-modal-open-editor" style="padding: 7px 12px; font-size: 0.78rem; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
@@ -1342,6 +1353,127 @@ export const modalsMixin = {
             Acoustic presence-fused arbitration deduplicates simultaneous voice triggers across satellites using BLE, mmWave, and RSSI metrics.
           </div>
         </div>
+
+        ${(() => {
+          const intakeEnabled = rules.notification_intake_enabled !== false;
+          const intakeCooldown = Number.isFinite(Number(rules.notification_intake_cooldown_seconds))
+            ? Number(rules.notification_intake_cooldown_seconds)
+            : 300;
+          const intakeSources = [
+            ["notification_intake_system_log", "System Log Errors"],
+            ["notification_intake_automation_failures", "Automation Failures"],
+            ["notification_intake_startup", "HA Startup"],
+            ["notification_intake_backups", "Backups"],
+            ["notification_intake_updates", "Updates"],
+            ["notification_intake_integrations", "Integrations"],
+            ["notification_intake_recorder", "Recorder / DB"],
+          ];
+          const annEnabled = rules.announcements_enabled !== false;
+          const annRestore = rules.announcement_restore_state !== false;
+          const annSuppressNoHumans = rules.announcement_suppress_when_no_humans_home !== false;
+          const annVolPct = Number.isFinite(Number(rules.announcement_tts_volume))
+            ? Math.round(Math.min(1, Math.max(0.05, Number(rules.announcement_tts_volume))) * 100)
+            : 65;
+          const csv = (v) => Array.isArray(v) ? v.join(", ") : String(v || "");
+          return `
+            <div style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary); margin-top: 8px;">🔔 Smart Notification Intake (HA System Events):</div>
+            <label class="rules-setting-row" style="cursor: pointer;">
+              <div>
+                <div class="rules-setting-label">Enable Automatic HA Event Intake</div>
+                <div class="rules-setting-desc">Routes HA system errors, updates, startup, backups, and non-Otis persistent notifications through Otis's smart Notification Broker.</div>
+              </div>
+              <input type="checkbox" id="rules-input-intake-enabled" ${intakeEnabled ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+            </label>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: rgba(0,0,0,0.16); padding: 10px; border-radius: 8px; border: 1px solid var(--otis-surface-border);">
+              ${intakeSources.map(([key, label]) => `
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 0.76rem; cursor: pointer;">
+                  <input type="checkbox" class="rules-intake-source-toggle" data-rule-key="${this._escapeHtml(key)}" ${rules[key] !== false ? "checked" : ""} style="width: 15px; height: 15px; cursor: pointer;" />
+                  <span>${this._escapeHtml(label)}</span>
+                </label>
+              `).join("")}
+            </div>
+            <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+              <div class="rules-setting-label">Intake Deduplication Cooldown (seconds):</div>
+              <input type="number" id="rules-input-intake-cooldown" min="0" max="86400" value="${intakeCooldown}" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+            </div>
+
+            <div style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary); margin-top: 8px;">📢 Built-In Announcement Engine (TTS &amp; Multi-Zone Amps):</div>
+            <label class="rules-setting-row" style="cursor: pointer;">
+              <div>
+                <div class="rules-setting-label">Enable Built-In Announcements</div>
+                <div class="rules-setting-desc">Allows otis_ai.notify to speak alerts and chimes via TTS with multi-zone amp pre/post-flight orchestration.</div>
+              </div>
+              <input type="checkbox" id="rules-input-ann-enabled" ${annEnabled ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+            </label>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <label class="rules-setting-row" style="cursor: pointer;">
+                <div>
+                  <div class="rules-setting-label">Restore Zone State</div>
+                  <div class="rules-setting-desc">Snapshot &amp; restore power/source/volume after TTS.</div>
+                </div>
+                <input type="checkbox" id="rules-input-ann-restore" ${annRestore ? "checked" : ""} style="width: 16px; height: 16px; cursor: pointer;" />
+              </label>
+              <label class="rules-setting-row" style="cursor: pointer;">
+                <div>
+                  <div class="rules-setting-label">Skip When No Humans Home</div>
+                  <div class="rules-setting-desc">Suppresses house-wide TTS when only pets are home.</div>
+                </div>
+                <input type="checkbox" id="rules-input-ann-suppress-no-humans" ${annSuppressNoHumans ? "checked" : ""} style="width: 16px; height: 16px; cursor: pointer;" />
+              </label>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+                <div class="rules-setting-label">TTS Media Player:</div>
+                <input type="text" id="rules-input-ann-tts-player" value="${this._escapeHtml(rules.announcement_tts_player || "")}" placeholder="media_player.bridge" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+              <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+                <div class="rules-setting-label">TTS Service:</div>
+                <input type="text" id="rules-input-ann-tts-service" value="${this._escapeHtml(rules.announcement_tts_service || "tts.cloud_say")}" placeholder="tts.cloud_say" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+            </div>
+            <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start; gap: 6px;">
+              <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
+                <div class="rules-setting-label">Announcement TTS Volume:</div>
+                <span id="rules-ann-vol-val" style="font-weight: 700; font-size: 0.82rem; color: var(--otis-primary);">${annVolPct}%</span>
+              </div>
+              <input type="range" id="rules-input-ann-tts-vol" min="5" max="100" value="${annVolPct}" style="width: 100%; cursor: pointer;" />
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+                <div class="rules-setting-label">Amp Zone Source Name:</div>
+                <input type="text" id="rules-input-ann-zone-source" value="${this._escapeHtml(rules.announcement_zone_source_name || "")}" placeholder="e.g. Bridge" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+              <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+                <div class="rules-setting-label">Quiet / Sleep Sensor:</div>
+                <input type="text" id="rules-input-ann-quiet-sensor" value="${this._escapeHtml(rules.announcement_quiet_sensor || "")}" placeholder="binary_sensor.people_in_bed" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+            </div>
+            <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+              <div class="rules-setting-label">Auto-Announce Categories (comma-separated):</div>
+              <input type="text" id="rules-input-ann-auto-cats" value="${this._escapeHtml(csv(rules.announcement_auto_categories))}" placeholder="critical, security, doorbell, reminder, appliance_done" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+                <div class="rules-setting-label">Announcement Zones (entity IDs):</div>
+                <input type="text" id="rules-input-ann-zones" value="${this._escapeHtml(csv(rules.announcement_zones))}" placeholder="media_player.kitchen, media_player.great_room" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+              <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+                <div class="rules-setting-label">Excluded / Muted Zones:</div>
+                <input type="text" id="rules-input-ann-excluded-zones" value="${this._escapeHtml(csv(rules.announcement_excluded_zones))}" placeholder="media_player.nursery" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+                <div class="rules-setting-label">Pause Targets During TTS:</div>
+                <input type="text" id="rules-input-ann-pause-targets" value="${this._escapeHtml(csv(rules.announcement_pause_targets))}" placeholder="media_player.apple_tv" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+              <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+                <div class="rules-setting-label">Pet Entities (Excluded from Human Check):</div>
+                <input type="text" id="rules-input-ann-pet-entities" value="${this._escapeHtml(csv(rules.announcement_pet_entities))}" placeholder="person.dog" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+            </div>
+          `;
+        })()}
       </div>
     `;
   },

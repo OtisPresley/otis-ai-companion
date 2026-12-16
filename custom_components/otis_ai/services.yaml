@@ -1080,7 +1080,22 @@ restore_recommendation:
 
 reset_dismissed_recommendations:
   name: Reset Dismissed Recommendations
-  description: Clear all ignored and dismissed recommendations, restoring them to the Proactive Feed.
+  description: Clear ignored/dismissed (and optionally hidden) recommendations, restoring them to the Proactive Feed.
+  fields:
+    include_hidden:
+      name: Include Hidden Cards
+      description: Also restore cards that were permanently hidden (via X or completion).
+      required: false
+      default: false
+      selector:
+        boolean:
+    hidden_only:
+      name: Hidden Cards Only
+      description: Only restore hidden cards without clearing ignored/dismissed recommendations.
+      required: false
+      default: false
+      selector:
+        boolean:
 
 test_local_llm:
   name: Test Local LLM Endpoint
@@ -1915,146 +1930,132 @@ notify:
   fields:
     title:
       name: Title
-      description: Notification headline.
+      description: Notification headline (icon, category, metric, area, and deep-link are inferred automatically).
       required: true
       selector:
         text:
     message:
       name: Message
-      description: Notification body text.
+      description: Notification body text. Prefix with 'REMINDER:' to mark a calendar or task message as actionable.
       required: false
       selector:
         text:
           multiline: true
-    severity:
-      name: Severity
-      description: Controls banner accent bar, push interruption level, and quiet-hours bypass.
+    audience:
+      name: Target Audience
+      description: "'auto' (default) routes system/network alerts to admins, named users to their own device(s), and household alerts to everyone."
       required: false
-      default: info
+      default: auto
+      selector:
+        select:
+          custom_value: true
+          options:
+            - auto
+            - everyone
+            - admins
+            - home
+    actionable:
+      name: Actionable Task (Done / Snooze)
+      description: "'auto' (default) attaches Done & Snooze buttons to REMINDER: entries, chores, meds, bills, pet care, and finished appliances, and broadcasts completion to all notified devices."
+      required: false
+      default: auto
       selector:
         select:
           options:
+            - auto
+            - always
+            - never
+    tts:
+      name: Spoken Announcement
+      description: "'auto' (default) speaks reminders, critical/security alerts, doorbells, and finished appliances via Otis Announcements while suppressing quiet hours and empty-house audio."
+      required: false
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - always
+            - never
+    severity:
+      name: Severity
+      description: "'auto' (default) infers severity, accent color, push interruption level, and HA drawer mirroring from title & message."
+      required: false
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
             - info
             - success
             - warning
-            - high
-            - alert
             - critical
             - emergency
-            - low
-    icon:
-      name: Archetype Icon
-      description: Vector icon rendered on the banner (e.g. smoke_co, leak_sensor, lock, camera, ev_charger, dryer, thermostat, network, media, bell).
-      required: false
-      default: bell
-      selector:
-        text:
     area:
-      name: Area ID / Name
-      description: Home Assistant area to display as a room badge and deep-link to (/command-center/area_<slug>).
+      name: Area Override
+      description: Optional Home Assistant area override for the room badge and deep-link.
       required: false
+      advanced: true
       selector:
         area:
-    room:
-      name: Room Display Name Override
-      description: Optional human-readable room badge override.
-      required: false
-      selector:
-        text:
-    metric:
-      name: Headline Metric
-      description: Optional prominent metric value displayed on the banner (e.g. '42 ppm', '98% Charged', '72°F').
-      required: false
-      selector:
-        text:
-    metric_label:
-      name: Metric Label
-      description: Optional label above the headline metric (e.g. 'CO Level', 'Battery').
-      required: false
-      selector:
-        text:
     camera_entity_id:
-      name: Camera Entity
-      description: Optional camera entity whose live snapshot is composited onto the right side of the banner.
+      name: Camera Snapshot Override
+      description: Optional camera entity whose live snapshot is composited onto the banner (auto-discovered for perimeter/doorbell/delivery alerts).
       required: false
+      advanced: true
       selector:
         entity:
           domain: camera
+    persistent:
+      name: HA Notification Drawer Mode
+      description: "'auto' (default) mirrors only warning/critical/emergency alerts to persistent_notification.create."
+      required: false
+      advanced: true
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - always
+            - never
+    tag:
+      name: Tag / Replacement Key
+      description: Optional key to replace matching notifications in-place and deduplicate bursts.
+      required: false
+      advanced: true
+      selector:
+        text:
     url:
       name: Deep-Link URL Override
-      description: Optional relative HA dashboard path override (defaults to /command-center/area_<slug>).
+      description: Optional relative Home Assistant dashboard path override (e.g. '/calendar').
       required: false
+      advanced: true
       selector:
         text:
-    tag:
-      name: Tag / Deduplication Key
-      description: Replaces matching notifications in-place and deduplicates repeated bursts.
+    snooze_minutes:
+      name: Snooze Duration (minutes)
+      description: Minutes to wait before re-sending a snoozed actionable notification (default 30).
       required: false
-      selector:
-        text:
-    targets:
-      name: Notify Service Targets
-      description: Optional list of notify.* services (defaults to all discovered notify.mobile_app_* devices).
-      required: false
-      selector:
-        object:
-    actions:
-      name: Contextual Action Buttons
-      description: Optional list of up to 3 action button dicts ({action, title, uri}).
-      required: false
-      selector:
-        object:
-    persistent:
-      name: Send to HA Notification Drawer
-      description: Also post the signed banner and deep-link to persistent_notification.create.
-      required: false
-      default: true
-      selector:
-        boolean:
-    tts:
-      name: Spoken TTS Announcement
-      description: Also announce via TTS (automatically suppressed during quiet hours unless critical).
-      required: false
-      default: false
-      selector:
-        boolean:
-    tts_media_player:
-      name: TTS Media Player
-      description: Target media_player entity for TTS announcements.
-      required: false
-      selector:
-        entity:
-          domain: media_player
-    theme:
-      name: Theme Override
-      description: Optional Otis theme preset key for banner styling.
-      required: false
-      selector:
-        text:
-    render_banner:
-      name: Render PNG Banner
-      description: Render and attach the Pillow PNG banner.
-      required: false
-      default: true
-      selector:
-        boolean:
-    respect_quiet_hours:
-      name: Respect Quiet Hours
-      description: Silence non-critical push/TTS during configured quiet hours.
-      required: false
-      default: true
-      selector:
-        boolean:
-    dedup_seconds:
-      name: Deduplication Window (seconds)
-      description: Suppress identical repeated alerts with the same tag within this window (0 disables).
-      required: false
-      default: 120
+      advanced: true
+      default: 30
       selector:
         number:
-          min: 0
-          max: 3600
+          min: 1
+          max: 240
           mode: box
+    actions:
+      name: Custom Action Buttons
+      description: Optional list of up to 3 custom action button dicts ({action, title, uri}).
+      required: false
+      advanced: true
+      selector:
+        object:
+    media_url:
+      name: Chime / Audio Media URL
+      description: Optional audio file URL (e.g. doorbell chime) to play instead of spoken TTS.
+      required: false
+      advanced: true
+      selector:
+        text:
 
 restyle_dashboard:
   name: Restyle Existing Dashboard
@@ -2137,9 +2138,20 @@ audit_home_blueprint:
             - energy
 
 categorize_automations:
-  name: Auto-Categorize Automations
-  description: Assign standardized Home Assistant native categories (Lighting, Safety & Security, Climate & Comfort, Presence & House Modes, Media & Audio, Appliances, Energy & Power, Notifications & Alerts, System & Maintenance) to existing automations via category_registry.
+  name: Auto-Categorize Automations, Scripts & Scenes
+  description: Assign standardized Home Assistant native categories (Lighting, Safety & Security, Climate & Comfort, Presence & House Modes, Media & Audio, Appliances, Energy & Power, Notifications & Alerts, System & Maintenance) to existing automations, scripts, and scenes via category_registry.
   fields:
+    scopes:
+      name: Scopes
+      description: Which Home Assistant scopes to categorize (defaults to automations, scripts, and scenes).
+      required: false
+      selector:
+        select:
+          multiple: true
+          options:
+            - automation
+            - script
+            - scene
     dry_run:
       name: Dry Run
       description: Preview proposed category assignments without modifying Home Assistant registries.
@@ -2149,7 +2161,7 @@ categorize_automations:
         boolean:
     overwrite_existing:
       name: Overwrite Existing Categories
-      description: Re-categorize automations that already have an assigned automation category.
+      description: Re-categorize items that already have an assigned category.
       required: false
       default: false
       selector:
