@@ -61,9 +61,9 @@ def test_broker_area_maps_iterates_device_registry_without_dict_items():
     hass = MagicMock()
     broker = LocalSystemBroker(hass)
     with (
-        patch("custom_components.otis_ai.local_system_broker.ar.async_get", return_value=area_reg),
-        patch("custom_components.otis_ai.local_system_broker.dr.async_get", return_value=dev_reg),
-        patch("custom_components.otis_ai.local_system_broker.er.async_get", return_value=ent_reg),
+        patch("custom_components.otis_ai.local_system_broker.ar.async_get", return_value=area_reg, create=True),
+        patch("custom_components.otis_ai.local_system_broker.dr.async_get", return_value=dev_reg, create=True),
+        patch("custom_components.otis_ai.local_system_broker.er.async_get", return_value=ent_reg, create=True),
     ):
         area_names, ent_to_area = broker._build_area_maps()
 

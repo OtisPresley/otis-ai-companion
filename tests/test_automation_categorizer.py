@@ -57,7 +57,7 @@ def test_async_categorize_automations_dry_run_and_apply():
 
     with (
         patch("custom_components.otis_ai.automation_categorizer.cr", mock_cr),
-        patch("custom_components.otis_ai.automation_categorizer.er.async_get", return_value=ent_reg),
+        patch("custom_components.otis_ai.automation_categorizer.er.async_get", return_value=ent_reg, create=True),
     ):
         # 1. Dry run previews without mutating registries
         preview = asyncio.run(async_categorize_automations(hass, dry_run=True))
