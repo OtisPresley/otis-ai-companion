@@ -1660,6 +1660,8 @@ class OtisCompanionCard extends HTMLElement {
     } else if (existingHeights.length === 1) {
       scaleY = Math.max(260, nh - 80) / Math.max(1, existingHeights[0]);
     }
+    const upperFrameEl = svgEl.querySelector("#plan-upper > rect.plan-frame");
+    const upperFrameY = upperFrameEl ? parseFloat(upperFrameEl.getAttribute("y") || 0) : 0;
     planIds.forEach((pid) => {
       const pEl = svgEl.querySelector(`#${pid}`);
       if (!pEl) return;
@@ -1670,6 +1672,10 @@ class OtisCompanionCard extends HTMLElement {
         const curFh = parseFloat(pFrame.getAttribute("height") || 650);
         if (Number.isFinite(curFh) && curFh > 0) {
           frameH = Math.max(260, Math.round(curFh * scaleY));
+          if (pid === "plan-ground" && upperFrameY > 0) {
+            const gY = parseFloat(pFrame.getAttribute("y") || 33);
+            frameH = Math.min(frameH, Math.max(260, Math.round(upperFrameY - gY - 24)));
+          }
           pFrame.setAttribute("height", String(frameH));
         }
       }

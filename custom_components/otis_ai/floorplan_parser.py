@@ -3319,6 +3319,21 @@ class FloorplanParser:
                 def _patch_plan_frame(m: re.Match[str]) -> str:
                     old_fh = float(m.group(2))
                     new_fh = max(260, int(round(old_fh * scale_y)))
+                    u_fy_m = re.search(
+                        r'<g\b[^>]*id="plan-upper"[\s\S]*?<rect\s+x="40"\s+y="([\d.]+)"[^>]*class="plan-frame"',
+                        svg_content,
+                    )
+                    g_fy_m = re.search(
+                        r'<g\b[^>]*id="plan-ground"[\s\S]*?<rect\s+x="40"\s+y="([\d.]+)"[^>]*class="plan-frame"',
+                        svg_content,
+                    )
+                    max_g_fh = (
+                        max(260.0, float(u_fy_m.group(1)) - float(g_fy_m.group(1)) - 24.0)
+                        if (u_fy_m and g_fy_m)
+                        else None
+                    )
+                    if "plan-ground" in m.group(0) and max_g_fh is not None:
+                        new_fh = min(new_fh, int(round(max_g_fh)))
                     return f'{m.group(1)}{frame_w}" height="{new_fh}"{m.group(3)}'
 
                 svg_content = re.sub(
@@ -4876,8 +4891,9 @@ class FloorplanParser:
                 target_total = max(520.0, custom_canvas_h - 120.0)
                 if target_total > natural_total:
                     scale_c = target_total / max(1.0, natural_total)
-                    frame_h = round(max(frame_h, frame_h * scale_c), 1)
-                    u_frame_h = round(max(u_frame_h, u_frame_h * scale_c), 1)
+                    max_ground_fh = max(frame_h, u_frame_y - frame_y - 24.0)
+                    frame_h = round(min(max_ground_fh, max(frame_h, frame_h * scale_c)), 1)
+                    u_frame_h = round(max(u_frame_h, custom_canvas_h - u_frame_y - 24.0), 1)
             elif has_ground_plan:
                 frame_h = round(max(frame_h, custom_canvas_h - frame_y - 24.0), 1)
             elif has_upper_plan:
