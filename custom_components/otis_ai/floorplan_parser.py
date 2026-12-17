@@ -4960,6 +4960,34 @@ class FloorplanParser:
             u_vb_y = max(0, u_frame_y - 16) + upper_shift_y
             u_vb_h = u_frame_h + 32
             upper_tr = f' transform="translate(0, {upper_shift_y})"' if upper_shift_y > 0 else ""
+            if upper_shift_y > 0:
+                needed_h = int(round(u_frame_y + upper_shift_y + u_frame_h + 24.0))
+                if needed_h > canvas_height:
+                    canvas_height = needed_h
+                    svg_parts[0] = re.sub(
+                        r'viewBox="0 0 \d+ \d+"',
+                        f'viewBox="0 0 {canvas_width} {canvas_height}"',
+                        svg_parts[0],
+                        count=1,
+                    )
+                    svg_parts[0] = re.sub(
+                        r'data-full-viewbox="0 0 \d+ \d+"',
+                        f'data-full-viewbox="0 0 {canvas_width} {canvas_height}"',
+                        svg_parts[0],
+                        count=1,
+                    )
+                    svg_parts[0] = re.sub(
+                        r'\sheight="\d+"',
+                        f' height="{canvas_height}"',
+                        svg_parts[0],
+                        count=1,
+                    )
+                    svg_parts[0] = re.sub(
+                        r'<rect width="\d+" height="\d+" fill="url\(#grid\)"',
+                        f'<rect width="{canvas_width}" height="{canvas_height}" fill="url(#grid)"',
+                        svg_parts[0],
+                        count=1,
+                    )
 
             svg_parts.append('  <!-- PLAN 2: UPPER LEVEL -->\n')
             svg_parts.append('  <!-- ZONE: UPPER LEVEL -->\n')
