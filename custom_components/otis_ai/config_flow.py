@@ -21,6 +21,7 @@ from .const import (
     CONF_LOCAL_LLM_ENABLED,
     CONF_LOCAL_LLM_URL,
     CONF_LOCAL_LLM_MODEL,
+    CONF_LOCAL_VISION_MODEL,
     CONF_LOCAL_MAX_TOKENS,
     CONF_CAMERA_STREAM_STRATEGY,
     CONF_AUDIO_FOLLOW_ENABLED,
@@ -33,6 +34,7 @@ from .const import (
     DEFAULT_REASONING_TIMEOUT,
     DEFAULT_LOCAL_LLM_URL,
     DEFAULT_LOCAL_LLM_MODEL,
+    DEFAULT_LOCAL_VISION_MODEL,
     DEFAULT_LOCAL_MAX_TOKENS,
     DEFAULT_CAMERA_STREAM_STRATEGY,
     validate_outbound_endpoint,
@@ -213,7 +215,6 @@ class OtisAIOptionsFlowHandler(config_entries.OptionsFlow):
         """Manage the options."""
         options = self._config_entry.options
         data = self._config_entry.data
-        existing_api_key = str(options.get(CONF_GEMINI_API_KEY) or data.get(CONF_GEMINI_API_KEY) or "")
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -228,16 +229,16 @@ class OtisAIOptionsFlowHandler(config_entries.OptionsFlow):
             if not errors:
                 merged_options = dict(self._config_entry.options)
                 merged_options.pop(CONF_CONVERSATION_AGENT, None)
-                merged_options.update(user_input)
-                if merged_options.get(CONF_GEMINI_API_KEY) == "[REDACTED]":
-                    if existing_api_key:
-                        merged_options[CONF_GEMINI_API_KEY] = existing_api_key
-                    else:
-                        merged_options.pop(CONF_GEMINI_API_KEY, None)
+                # Scrub deprecated raw cloud API key; Otis never stores duplicate cloud keys or uploads private media
+                merged_options.pop(CONF_GEMINI_API_KEY, None)
+                user_clean = dict(user_input)
+                user_clean.pop(CONF_GEMINI_API_KEY, None)
+                merged_options.update(user_clean)
                 return self.async_create_entry(title="", data=merged_options)
 
         active_llm_url = options.get(CONF_LOCAL_LLM_URL, data.get(CONF_LOCAL_LLM_URL, DEFAULT_LOCAL_LLM_URL))
         active_llm_model = options.get(CONF_LOCAL_LLM_MODEL, data.get(CONF_LOCAL_LLM_MODEL, DEFAULT_LOCAL_LLM_MODEL))
+        active_vision_model = options.get(CONF_LOCAL_VISION_MODEL, data.get(CONF_LOCAL_VISION_MODEL, DEFAULT_LOCAL_VISION_MODEL))
         if self.hass and isinstance(getattr(self.hass, "data", None), dict):
             entry_store = self.hass.data.get(DOMAIN, {}).get(self._config_entry.entry_id, {})
             if isinstance(entry_store, dict):
@@ -274,6 +275,10 @@ class OtisAIOptionsFlowHandler(config_entries.OptionsFlow):
                 default=active_llm_model
             ): cv.string,
             vol.Optional(
+                CONF_LOCAL_VISION_MODEL,
+                default=active_vision_model
+            ): cv.string,
+            vol.Optional(
                 CONF_LOCAL_MAX_TOKENS,
                 default=options.get(CONF_LOCAL_MAX_TOKENS, data.get(CONF_LOCAL_MAX_TOKENS, DEFAULT_LOCAL_MAX_TOKENS)),
             ): selector({
@@ -302,10 +307,6 @@ class OtisAIOptionsFlowHandler(config_entries.OptionsFlow):
                 CONF_AUDIO_FOLLOW_ENABLED,
                 default=options.get(CONF_AUDIO_FOLLOW_ENABLED, data.get(CONF_AUDIO_FOLLOW_ENABLED, True))
             ): cv.boolean,
-            vol.Optional(
-                CONF_GEMINI_API_KEY,
-                description={"suggested_value": "[REDACTED]" if existing_api_key else ""},
-            ): selector({"text": {"type": "password"}}),
         }
 
         schema = vol.Schema(schema_dict)

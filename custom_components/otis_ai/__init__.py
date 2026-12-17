@@ -1314,6 +1314,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     rag_manager = RAGKnowledgeManager(hass, local_llm_manager=local_llm_manager)
     local_llm_manager.rag_manager = rag_manager
     local_llm_manager.automation_manager = automation_manager
+    floorplan_parser.local_llm_manager = local_llm_manager
     sentinel_manager = SentinelManager(hass, local_llm_manager=local_llm_manager)
     macro_manager = MacroManager(hass, rules_manager=rules_manager)
     audio_manager = AudioHandoffManager(hass, spatial_manager=spatial_manager, rules_manager=rules_manager)
@@ -2602,6 +2603,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
             if hasattr(eng, "invalidate_cache"):
                 eng.invalidate_cache()
+            await _async_reevaluate_spatial_from_floorplan(fp, eng)
             if dm and hasattr(dm, "async_ensure_admin_companion_dashboard"):
                 try:
                     cap_map = (
@@ -2647,8 +2649,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if not bounds and hasattr(fp, "async_refresh_svg_cache"):
                 await fp.async_refresh_svg_cache(DEFAULT_OUTPUT_SVG_PATH)
                 bounds = getattr(fp, "_cached_svg_room_bounds", None) or {}
-            if bounds:
-                await sm.async_reevaluate_from_floorplan(bounds)
+            fp_meta = getattr(fp, "_metadata", None)
+            passage_conns = fp_meta.get("passage_connections") if isinstance(fp_meta, dict) else None
+            wf_meta = fp_meta.get("walkthrough_features") if isinstance(fp_meta, dict) and isinstance(fp_meta.get("walkthrough_features"), dict) else {}
+            stair_set = {
+                str(s.get("room") or "").lower()
+                for s in (wf_meta.get("stairs") or [])
+                if isinstance(s, dict) and s.get("room")
+            } or None
+            if bounds or passage_conns:
+                await sm.async_reevaluate_from_floorplan(
+                    bounds,
+                    stair_rooms=stair_set,
+                    passage_connections=passage_conns if isinstance(passage_conns, list) else None,
+                )
                 if hasattr(eng, "invalidate_cache"):
                     eng.invalidate_cache()
         except Exception as sp_err:
@@ -2702,11 +2716,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         rooms = call.data.get("rooms")
         deleted_rooms = call.data.get("deleted_rooms")
         custom_features = call.data.get("custom_features")
+        canvas_size = call.data.get("canvas_size")
         res = await fp.async_update_floorplan_layout(
             badges=badges,
             rooms=rooms,
             deleted_rooms=deleted_rooms,
             custom_features=custom_features,
+            canvas_size=canvas_size,
             svg_relative_path=DEFAULT_OUTPUT_SVG_PATH,
         )
         if hasattr(eng, "invalidate_cache"):
@@ -9132,7 +9148,15 @@ class DiscoveryEngine:
             if attrs:
                 entity_info["attributes"] = {
                     k: attrs[k]
-                    for k in ("source_list", "source", "device_class", "group_members", "volume_level")
+                    for k in (
+                        "source_list",
+                        "source",
+                        "device_class",
+                        "group_members",
+                        "volume_level",
+                        "linked_inputs",
+                        "linked_input_entity_id",
+                    )
                     if k in attrs
                 }
 
@@ -9447,22 +9471,53 @@ class DiscoveryEngine:
 
         matrix_zone_ids = {z["entity_id"] for z in matrix_zones}
 
-        # Identify upstream input streamer/bridge entities
+        # Extract authoritative input_source -> media_player mappings published on matrix zone
+        # attributes (e.g., Control4 Matrix Amp `linked_inputs: {"Home Assistant": "media_player.vlc_telnet"}`).
+        linked_inputs_map: dict[str, str] = {}
+        linked_entity_to_source: dict[str, str] = {}
+        for z in matrix_zones:
+            z_attrs = z.get("attributes") or {}
+            raw_links = z_attrs.get("linked_inputs")
+            if isinstance(raw_links, dict):
+                for src_name, target_eid in raw_links.items():
+                    s_clean = str(src_name or "").strip()
+                    e_clean = str(target_eid or "").strip()
+                    if s_clean and e_clean:
+                        linked_inputs_map.setdefault(s_clean, e_clean)
+                        linked_entity_to_source.setdefault(e_clean.lower(), s_clean)
+
+        # Identify upstream input streamer/bridge entities (authoritative linked_inputs first, then heuristics)
         input_streamers: list[dict[str, Any]] = []
-        shared_norm = {s.lower().replace(" ", "_") for s in shared_sources}
+        shared_norm = {s.lower().replace(" ", "_"): s for s in shared_sources if s}
         for mp in media_players:
             eid = mp.get("entity_id", "")
             if eid in matrix_zone_ids:
                 continue
-            obj = eid.split(".", 1)[-1].lower()
+            eid_lower = eid.lower()
+            obj = eid_lower.split(".", 1)[-1]
             name_lower = str(mp.get("name") or "").lower()
+            matched_source: str | None = linked_entity_to_source.get(eid_lower)
+            if not matched_source:
+                if obj in shared_norm:
+                    matched_source = shared_norm[obj]
+                else:
+                    matched_source = next(
+                        (s for s in shared_sources if s and s.lower() in name_lower),
+                        None,
+                    )
             if (
-                "bridge" in obj
+                matched_source is not None
+                or "bridge" in obj
                 or "streamer" in obj
-                or obj in shared_norm
-                or any(s.lower() in name_lower for s in shared_sources if s)
             ):
-                input_streamers.append(mp)
+                input_streamers.append(
+                    {
+                        "entity_id": eid,
+                        "name": mp.get("name") or eid,
+                        "state": mp.get("state", "unknown"),
+                        "matched_source": matched_source,
+                    }
+                )
 
         # Identify Cinema / TV media players (using agnostic helper)
         tv_cinema_zones: list[dict[str, Any]] = []
@@ -9491,14 +9546,9 @@ class DiscoveryEngine:
             ],
             "shared_sources": shared_sources,
             "matrix_shared_sources": shared_sources,
-            "input_streamers": [
-                {
-                    "entity_id": s["entity_id"],
-                    "name": s.get("name") or s["entity_id"],
-                    "state": s.get("state", "unknown"),
-                }
-                for s in input_streamers
-            ],
+            "matrix_linked_inputs": linked_inputs_map,
+            "matrix_input_players": input_streamers,
+            "input_streamers": input_streamers,
             "tv_cinema_zones": [
                 {
                     "entity_id": t["entity_id"],

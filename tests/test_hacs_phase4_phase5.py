@@ -6,7 +6,7 @@ import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
-from custom_components.otis_ai.const import CONF_GEMINI_API_KEY, DOMAIN
+from custom_components.otis_ai.const import DOMAIN
 from custom_components.otis_ai.dashboard_manager import DashboardManager
 from custom_components.otis_ai.floorplan_parser import FloorplanParser
 from custom_components.otis_ai.theme_manager import ThemeManager
@@ -135,29 +135,18 @@ async def test_theme_manager_load_and_register_runtime():
     assert hass.data["frontend_themes"]["otis_cyberpunk"]["primary-color"] == "#ff007f"
 
 
-def test_gemini_api_key_isolation():
-    """Verify FloorplanParser strictly reads Otis AI's own API key and does not borrow from other integrations."""
+def test_floorplan_local_only_llm_resolution():
+    """Verify FloorplanParser resolves only Otis AI's local Edge LLM manager and never calls cloud Gemini."""
     hass = MagicMock()
     fp = FloorplanParser(hass)
 
-    # Simulate Otis entry without key
-    otis_entry = MagicMock()
-    otis_entry.domain = DOMAIN
-    otis_entry.data = {}
-    otis_entry.options = {}
-
+    assert not hasattr(fp, "_get_gemini_credentials")
     hass.data = {DOMAIN: {}}
-    hass.config_entries.async_entries.return_value = [otis_entry]
+    assert fp._get_local_llm_manager() is None
 
-    # Must NOT borrow and returns None for api_key
-    key, model = fp._get_gemini_credentials()
-    assert key is None
-    assert model == "models/gemini-2.5-flash"
-
-    # When Otis config entry has its own key
-    otis_entry.options = {CONF_GEMINI_API_KEY: "OTIS_OWN_API_KEY"}
-    key, model = fp._get_gemini_credentials()
-    assert key == "OTIS_OWN_API_KEY"
+    mock_local_mgr = MagicMock()
+    hass.data = {DOMAIN: {"e1": {"local_llm_manager": mock_local_mgr}}}
+    assert fp._get_local_llm_manager() is mock_local_mgr
 
 
 # ==============================================================================

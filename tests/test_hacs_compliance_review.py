@@ -106,47 +106,49 @@ async def test_async_unload_entry_aborts_when_platform_unload_fails():
 
 
 @pytest.mark.asyncio
-async def test_options_flow_validates_ssrf_url_and_preserves_redacted_api_key():
-    """Verify OptionsFlow blocks SSRF/invalid Local LLM URLs and masks/preserves stored Gemini API key."""
+async def test_options_flow_validates_ssrf_url_and_scrubs_legacy_cloud_api_key():
+    """Verify OptionsFlow blocks SSRF/invalid Local LLM URLs, exposes local_vision_model, and scrubs legacy raw cloud API keys."""
     from custom_components.otis_ai.config_flow import OtisAIOptionsFlowHandler
     from custom_components.otis_ai.const import (
         CONF_GEMINI_API_KEY,
         CONF_LOCAL_LLM_URL,
+        CONF_LOCAL_VISION_MODEL,
     )
 
     entry = SimpleNamespace(
         entry_id="e1",
-        data={CONF_GEMINI_API_KEY: "AIzaSy_SUPER_SECRET_KEY"},
-        options={},
+        data={CONF_GEMINI_API_KEY: "AIzaSy_LEGACY_KEY"},
+        options={CONF_GEMINI_API_KEY: "AIzaSy_LEGACY_KEY"},
     )
     flow = OtisAIOptionsFlowHandler(entry)
     flow.hass = SimpleNamespace(data={})
 
-    # 1. Initial form render must mask existing secret as [REDACTED], never raw key
+    # 1. Form must expose local_vision_model and never prompt for duplicate raw cloud Gemini API keys
     with patch("custom_components.otis_ai.config_flow.vol.Optional", wraps=lambda k, **kw: MagicMock()) as mock_opt:
         form_res = await flow.async_step_init(None)
     assert form_res["type"] == "form"
     gemini_calls = [c for c in mock_opt.call_args_list if c.args and c.args[0] == CONF_GEMINI_API_KEY]
-    assert len(gemini_calls) == 1
-    assert gemini_calls[0].kwargs.get("description") == {"suggested_value": "[REDACTED]"}
-    assert "AIzaSy_SUPER_SECRET_KEY" not in repr(mock_opt.call_args_list)
+    assert len(gemini_calls) == 0
+    vision_calls = [c for c in mock_opt.call_args_list if c.args and c.args[0] == CONF_LOCAL_VISION_MODEL]
+    assert len(vision_calls) == 1
+    assert "AIzaSy_LEGACY_KEY" not in repr(mock_opt.call_args_list)
 
     # 2. Submitting an SSRF metadata URL must return invalid_url error
     bad_res = await flow.async_step_init({
         CONF_LOCAL_LLM_URL: "http://169.254.169.254/latest/meta-data",
-        CONF_GEMINI_API_KEY: "[REDACTED]",
     })
     assert bad_res["type"] == "form"
     assert bad_res["errors"] == {CONF_LOCAL_LLM_URL: "invalid_url"}
 
-    # 3. Submitting a valid URL + [REDACTED] preserves the original stored Gemini API key
+    # 3. Submitting a valid URL scrubs any legacy raw cloud API key and saves local_vision_model
     good_res = await flow.async_step_init({
         CONF_LOCAL_LLM_URL: "http://192.168.1.50:11434",
-        CONF_GEMINI_API_KEY: "[REDACTED]",
+        CONF_LOCAL_VISION_MODEL: "qwen2.5vl:3b",
     })
     assert good_res["type"] == "create_entry"
-    assert good_res["data"][CONF_GEMINI_API_KEY] == "AIzaSy_SUPER_SECRET_KEY"
+    assert CONF_GEMINI_API_KEY not in good_res["data"]
     assert good_res["data"][CONF_LOCAL_LLM_URL] == "http://192.168.1.50:11434"
+    assert good_res["data"][CONF_LOCAL_VISION_MODEL] == "qwen2.5vl:3b"
 
 
 @pytest.mark.asyncio

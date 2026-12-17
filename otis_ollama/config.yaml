@@ -1,7 +1,7 @@
 name: "Otis Edge AI (Ollama)"
-version: "1.0.0"
+version: "1.1.0"
 slug: "otis_ollama"
-description: "Local Edge LLM & Vision inference engine (Ollama) managed by Otis AI Companion with hardware acceleration and persistent model storage."
+description: "100% Local Edge LLM, Vision VLM, and Offline Whisper STT engine managed by Otis AI Companion with GPU/Vulkan/VA-API/AVX-VNNI hardware acceleration."
 url: "https://github.com/OtisPresley/otis-ai-companion"
 arch:
   - amd64
@@ -12,8 +12,10 @@ boot: auto
 host_network: false
 ports:
   11434/tcp: 11434
+  11435/tcp: 11435
 ports_description:
-  11434/tcp: "Ollama Edge AI REST API"
+  11434/tcp: "Ollama Edge AI & Vision VLM REST API"
+  11435/tcp: "Otis Local Whisper STT & Accelerator Telemetry API"
 video: true
 map:
   - share:rw
@@ -23,12 +25,18 @@ environment:
   OLLAMA_KEEP_ALIVE: "30m"
   OLLAMA_FLASH_ATTENTION: "1"
   OLLAMA_KV_CACHE_TYPE: "q8_0"
+  OLLAMA_NO_CLOUD: "1"
+  WHISPER_MODELS_DIR: "/share/ollama/whisper"
+  WHISPER_PORT: "11435"
 options:
-  default_model: "qwen2.5:1.5b"
+  default_model: "qwen2.5:3b"
+  default_vision_model: "qwen2.5vl:3b"
+  whisper_model: "small.en"
   keep_alive: "30m"
   num_parallel: 1
 schema:
   default_model: str
+  default_vision_model: str?
+  whisper_model: str?
   keep_alive: str
   num_parallel: "int(1,4)"
-

@@ -14,7 +14,7 @@ except ImportError:
         SWITCH = "switch"
 
 DOMAIN = "otis_ai"
-INTEGRATION_VERSION = "0.6.0"
+INTEGRATION_VERSION = "0.6.1"
 
 PLATFORMS: list[Platform] = [
     Platform.CONVERSATION,
@@ -34,6 +34,7 @@ CONF_LOCAL_LLM_MODEL = "local_llm_model"
 CONF_LOCAL_MAX_TOKENS = "local_max_tokens"
 CONF_LOCAL_VISION_MODEL = "local_vision_model"
 CONF_LOCAL_LLM_API_KEY = "local_llm_api_key"
+# Deprecated legacy key (retained solely so existing entries scrub it cleanly; Otis never calls cloud Gemini directly)
 CONF_GEMINI_API_KEY = "gemini_api_key"
 CONF_CAMERA_STREAM_STRATEGY = "camera_stream_strategy"
 
@@ -57,7 +58,8 @@ DEFAULT_REASONING_TIMEOUT = 60
 DEFAULT_LOCAL_LLM_URL = "http://127.0.0.1:11434"
 DEFAULT_LOCAL_LLM_MODEL = "qwen2.5:3b"
 DEFAULT_LOCAL_MAX_TOKENS = 2048
-DEFAULT_LOCAL_VISION_MODEL = "llama3.2-vision:latest"
+DEFAULT_LOCAL_VISION_MODEL = "qwen2.5vl:3b"
+DEFAULT_LOCAL_WHISPER_PORT = 11435
 DEFAULT_PERIMETER_ANOMALY_CONFIDENCE = 0.65
 DEFAULT_INTRUDER_TRACK_TIMEOUT = 180
 

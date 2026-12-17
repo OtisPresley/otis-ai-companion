@@ -40,7 +40,7 @@
           "local_max_tokens": "Nombre maximal de jetons de réponse du LLM local",
           "camera_stream_strategy": "Stratégie de flux caméra",
           "audio_follow_enabled": "Activer le suivi audio automatique (Follow-Me)",
-          "gemini_api_key": "Clé API Gemini (facultative)"
+          "local_vision_model": "Local Vision VLM Model (100% Local Camera & Walkthrough Analysis)"
         }
       }
     }

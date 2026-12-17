@@ -1,11 +1,11 @@
-import { CARD_STYLES } from "./card-styles.js?v=0.6.0";
-import { floorplanMixin } from "./floorplan-3d.js?v=0.6.0";
-import { modalsMixin } from "./card-modals.js?v=0.6.0";
-import { tabsMixin } from "./card-tabs.js?v=0.6.0";
+import { CARD_STYLES } from "./card-styles.js?v=0.6.1";
+import { floorplanMixin } from "./floorplan-3d.js?v=0.6.1";
+import { modalsMixin } from "./card-modals.js?v=0.6.1";
+import { tabsMixin } from "./card-tabs.js?v=0.6.1";
 
 /**
  * Otis AI Companion - Lovelace Dashboard Card
- * Version: 0.6.0
+ * Version: 0.6.1
  * 
  * An interactive, proactive smart home co-pilot card featuring:
  * - Frosted glassmorphism with Sky Cyan & Lavender Purple neon accents
@@ -18,7 +18,7 @@ import { tabsMixin } from "./card-tabs.js?v=0.6.0";
  * - Phase 10 Autonomous Home Commissioning & Multi-Node Federation Hub
  */
 
-const CARD_VERSION = "0.6.0";
+const CARD_VERSION = "0.6.1";
 console.info(
   `%c OTIS AI COMPANION CARD %c v${CARD_VERSION} `,
   "background: #0ea5e9; color: #fff; font-weight: bold; border-radius: 4px 0 0 4px; padding: 2px 6px;",
@@ -270,6 +270,11 @@ class OtisCompanionCard extends HTMLElement {
     this._dirtyBadges = {};
     this._dirtyRooms = {};
     this._dirtyCustomFeatures = {};
+    this._dirtyCanvasSize = null;
+    this._fpCanvasSize = { width: 1300, height: 1080 };
+    this._selectedCustomFeatureId = null;
+    this._selectedRoomFeature = null;
+    this._mergeableRoomTarget = null;
     this._selectedEditorRoomId = null;
     this._resizingHandle = null;
     this._hasUnsavedLayout = false;
@@ -1383,36 +1388,755 @@ class OtisCompanionCard extends HTMLElement {
     return clean;
   }
 
-  _positionRoomFeatureSvg(fGrp, featKey, fx, fy) {
-    if (!fGrp) return;
-    fGrp.setAttribute("data-x", fx);
-    fGrp.setAttribute("data-y", fy);
-    const fRect = fGrp.querySelector("rect");
-    let fw = 170;
-    let fh = 64;
-    if (fRect) {
-      fw = parseFloat(fRect.getAttribute("width") || (featKey === "stairs" ? 44 : featKey === "front_porch" ? 200 : 170));
-      fh = parseFloat(fRect.getAttribute("height") || (featKey === "stairs" ? 28 : featKey === "front_porch" ? 20 : 64));
-      fRect.setAttribute("x", fx);
-      fRect.setAttribute("y", fy);
+  _parseSvgPolygonPoints(el) {
+    if (!el) return null;
+    const tag = (el.tagName || "").toLowerCase();
+    if (tag === "polygon") {
+      const raw = (el.getAttribute("points") || "").trim();
+      if (!raw) return null;
+      const pts = raw
+        .split(/\s+/)
+        .map((pair) => pair.split(",").map(Number))
+        .filter((p) => p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+      return pts.length >= 3 ? pts : null;
     }
-    if (featKey === "stairs") {
-      fGrp.querySelectorAll(".stairs-step").forEach((el, idx) => {
-        if (el.tagName && el.tagName.toLowerCase() === "line") {
-          const stepNum = idx > 0 ? idx : 1;
-          const lx = fx + stepNum * 9;
-          el.setAttribute("x1", lx);
-          el.setAttribute("y1", fy);
-          el.setAttribute("x2", lx);
-          el.setAttribute("y2", fy + 28);
-        }
-      });
-    } else {
-      const fTxt = fGrp.querySelector("text");
-      if (fTxt) {
-        fTxt.setAttribute("x", fx + fw / 2);
-        fTxt.setAttribute("y", fy + (featKey === "front_porch" ? 13 : fh / 2 + 4));
+    const x = parseFloat(el.getAttribute("x"));
+    const y = parseFloat(el.getAttribute("y"));
+    const w = parseFloat(el.getAttribute("width"));
+    const h = parseFloat(el.getAttribute("height"));
+    if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return null;
+    return [
+      [x, y],
+      [x + w, y],
+      [x + w, y + h],
+      [x, y + h],
+    ];
+  }
+
+  _computeOrthogonalPolygonUnion(existingPoly, boxRect) {
+    if (!Array.isArray(existingPoly) || existingPoly.length < 3 || !boxRect) return null;
+    const bx0 = Number(boxRect.x);
+    const by0 = Number(boxRect.y);
+    const bx1 = bx0 + Number(boxRect.width);
+    const by1 = by0 + Number(boxRect.height);
+    if (![bx0, by0, bx1, by1].every(Number.isFinite) || bx1 <= bx0 || by1 <= by0) return null;
+
+    const pointInPoly = (px, py, poly) => {
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i][0];
+        const yi = poly[i][1];
+        const xj = poly[j][0];
+        const yj = poly[j][1];
+        const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+        if (intersect) inside = !inside;
       }
+      return inside;
+    };
+
+    const xsSet = new Set([bx0, bx1]);
+    const ysSet = new Set([by0, by1]);
+    existingPoly.forEach(([px, py]) => {
+      xsSet.add(Math.round(px * 10) / 10);
+      ysSet.add(Math.round(py * 10) / 10);
+    });
+    const xs = Array.from(xsSet).sort((a, b) => a - b);
+    const ys = Array.from(ysSet).sort((a, b) => a - b);
+    const nx = xs.length - 1;
+    const ny = ys.length - 1;
+    if (nx < 1 || ny < 1) return null;
+
+    const grid = Array.from({ length: nx }, () => Array(ny).fill(false));
+    let bestLabelCell = null;
+    for (let i = 0; i < nx; i++) {
+      for (let j = 0; j < ny; j++) {
+        const mx = (xs[i] + xs[i + 1]) / 2;
+        const my = (ys[j] + ys[j + 1]) / 2;
+        const inBox = mx > bx0 && mx < bx1 && my > by0 && my < by1;
+        const filled = inBox || pointInPoly(mx, my, existingPoly);
+        grid[i][j] = filled;
+        if (filled) {
+          const cellW = xs[i + 1] - xs[i];
+          const cellH = ys[j + 1] - ys[j];
+          if (
+            !bestLabelCell ||
+            j < bestLabelCell.j ||
+            (j === bestLabelCell.j && cellW * cellH > bestLabelCell.area)
+          ) {
+            bestLabelCell = { i, j, x: xs[i], y: ys[j], area: cellW * cellH };
+          }
+        }
+      }
+    }
+
+    // Collect directed boundary edges (clockwise in SVG y-down coords)
+    const edges = [];
+    for (let i = 0; i < nx; i++) {
+      for (let j = 0; j < ny; j++) {
+        if (!grid[i][j]) continue;
+        if (j === 0 || !grid[i][j - 1]) edges.push([[xs[i], ys[j]], [xs[i + 1], ys[j]]]);
+        if (i === nx - 1 || !grid[i + 1][j]) edges.push([[xs[i + 1], ys[j]], [xs[i + 1], ys[j + 1]]]);
+        if (j === ny - 1 || !grid[i][j + 1]) edges.push([[xs[i + 1], ys[j + 1]], [xs[i], ys[j + 1]]]);
+        if (i === 0 || !grid[i - 1][j]) edges.push([[xs[i], ys[j + 1]], [xs[i], ys[j]]]);
+      }
+    }
+    if (edges.length < 4) return null;
+
+    const keyOf = (pt) => `${pt[0]},${pt[1]}`;
+    const adj = new Map();
+    edges.forEach((e, idx) => {
+      const k = keyOf(e[0]);
+      if (!adj.has(k)) adj.set(k, []);
+      adj.get(k).push({ to: e[1], idx });
+    });
+
+    // Pick topmost-leftmost starting edge so we trace the outer boundary
+    let startIdx = 0;
+    for (let k = 1; k < edges.length; k++) {
+      const a = edges[k][0];
+      const b = edges[startIdx][0];
+      if (a[1] < b[1] || (a[1] === b[1] && a[0] < b[0])) startIdx = k;
+    }
+
+    const used = new Set([startIdx]);
+    const rawLoop = [edges[startIdx][0], edges[startIdx][1]];
+    let guard = 0;
+    while (guard++ < edges.length + 5) {
+      const cur = rawLoop[rawLoop.length - 1];
+      if (cur[0] === rawLoop[0][0] && cur[1] === rawLoop[0][1]) break;
+      const cands = (adj.get(keyOf(cur)) || []).filter((c) => !used.has(c.idx));
+      if (cands.length === 0) break;
+      // Prefer right-turn (or straight) at any pinch vertex
+      let chosen = cands[0];
+      if (cands.length > 1 && rawLoop.length >= 2) {
+        const prev = rawLoop[rawLoop.length - 2];
+        const dx0 = Math.sign(cur[0] - prev[0]);
+        const dy0 = Math.sign(cur[1] - prev[1]);
+        const rightCand = cands.find((c) => {
+          const dx1 = Math.sign(c.to[0] - cur[0]);
+          const dy1 = Math.sign(c.to[1] - cur[1]);
+          return dx0 * dy1 - dy0 * dx1 > 0;
+        });
+        if (rightCand) chosen = rightCand;
+      }
+      used.add(chosen.idx);
+      rawLoop.push(chosen.to);
+    }
+    if (rawLoop.length > 1 && rawLoop[0][0] === rawLoop[rawLoop.length - 1][0] && rawLoop[0][1] === rawLoop[rawLoop.length - 1][1]) {
+      rawLoop.pop();
+    }
+
+    // Remove collinear consecutive vertices
+    const simplified = [];
+    for (let i = 0; i < rawLoop.length; i++) {
+      const p0 = rawLoop[(i - 1 + rawLoop.length) % rawLoop.length];
+      const p1 = rawLoop[i];
+      const p2 = rawLoop[(i + 1) % rawLoop.length];
+      const collinear = (p0[0] === p1[0] && p1[0] === p2[0]) || (p0[1] === p1[1] && p1[1] === p2[1]);
+      if (!collinear) simplified.push([Math.round(p1[0] * 10) / 10, Math.round(p1[1] * 10) / 10]);
+    }
+    if (simplified.length < 4) return null;
+
+    const minX = Math.min(...simplified.map((p) => p[0]));
+    const minY = Math.min(...simplified.map((p) => p[1]));
+    const maxX = Math.max(...simplified.map((p) => p[0]));
+    const maxY = Math.max(...simplified.map((p) => p[1]));
+    return {
+      polygon: simplified,
+      points: simplified.map((p) => `${p[0]},${p[1]}`).join(" "),
+      x: Math.round(minX * 10) / 10,
+      y: Math.round(minY * 10) / 10,
+      width: Math.round((maxX - minX) * 10) / 10,
+      height: Math.round((maxY - minY) * 10) / 10,
+      label_x: Math.round(((bestLabelCell ? bestLabelCell.x : minX) + 14) * 10) / 10,
+      label_y: Math.round(((bestLabelCell ? bestLabelCell.y : minY) + 22) * 10) / 10,
+    };
+  }
+
+  _findOverlappingRoomForCustomBox(svgEl, customId) {
+    if (!svgEl || !customId) return null;
+    const fGrp = svgEl.querySelector(`.custom-feature[data-custom-id="${customId}"]`);
+    if (!fGrp || (fGrp.getAttribute("data-feature") || "box") !== "box") return null;
+    const fShape = fGrp.querySelector(":scope > rect, :scope > polygon");
+    const bx = parseFloat(fGrp.getAttribute("data-x") || fShape?.getAttribute("x") || 0);
+    const by = parseFloat(fGrp.getAttribute("data-y") || fShape?.getAttribute("y") || 0);
+    const bw = parseFloat(fGrp.getAttribute("data-width") || fShape?.getAttribute("width") || 0);
+    const bh = parseFloat(fGrp.getAttribute("data-height") || fShape?.getAttribute("height") || 0);
+    if (bw <= 0 || bh <= 0) return null;
+    const bZone = (fGrp.getAttribute("data-zone") || "main").toLowerCase();
+
+    // 1. Prioritize overlapping/touching custom boxes (so two boxes inside Backyard/Frontyard can always merge!)
+    let bestBox = null;
+    svgEl.querySelectorAll('.custom-feature[data-feature="box"]').forEach((oGrp) => {
+      const oid = oGrp.getAttribute("data-custom-id");
+      if (!oid || oid === customId) return;
+      const oZone = (oGrp.getAttribute("data-zone") || "main").toLowerCase();
+      if ((bZone === "upper") !== (oZone === "upper")) return;
+      const oShape = oGrp.querySelector(":scope > rect, :scope > polygon");
+      if (!oShape) return;
+      const ox0 = parseFloat(oGrp.getAttribute("data-x") || oShape.getAttribute("x") || 0);
+      const oy0 = parseFloat(oGrp.getAttribute("data-y") || oShape.getAttribute("y") || 0);
+      const ow0 = parseFloat(oGrp.getAttribute("data-width") || oShape.getAttribute("width") || 0);
+      const oh0 = parseFloat(oGrp.getAttribute("data-height") || oShape.getAttribute("height") || 0);
+      if (![ox0, oy0, ow0, oh0].every(Number.isFinite) || ow0 <= 0 || oh0 <= 0) return;
+      const ovX = Math.min(bx + bw, ox0 + ow0) - Math.max(bx, ox0);
+      const ovY = Math.min(by + bh, oy0 + oh0) - Math.max(by, oy0);
+      if (ovX >= -4 && ovY >= -4 && (ovX > 0 || ovY > 0)) {
+        const overlapScore = Math.max(1, ovX) * Math.max(1, ovY);
+        if (!bestBox || overlapScore > bestBox.score) {
+          const oLbl = oGrp.getAttribute("data-label") || oGrp.querySelector(":scope > text")?.textContent?.trim() || "Box";
+          bestBox = { kind: "box", id: oid, name: oLbl, score: overlapScore };
+        }
+      }
+    });
+    if (bestBox) return bestBox;
+
+    // 2. Fall back to overlapping/touching rooms
+    let best = null;
+    svgEl.querySelectorAll(".room-group").forEach((rGrp) => {
+      const rZone = (rGrp.getAttribute("data-zone") || "main").toLowerCase();
+      if ((bZone === "upper") !== (rZone === "upper")) return;
+      const rBox = rGrp.querySelector(".room-box, .room-rect, .room-polygon");
+      if (!rBox) return;
+      const rx = parseFloat(rBox.getAttribute("x"));
+      const ry = parseFloat(rBox.getAttribute("y"));
+      const rw = parseFloat(rBox.getAttribute("width"));
+      const rh = parseFloat(rBox.getAttribute("height"));
+      if (![rx, ry, rw, rh].every(Number.isFinite)) return;
+      // Allow touching edges (tolerance 4px) or overlapping interiors
+      const ox = Math.min(bx + bw, rx + rw) - Math.max(bx, rx);
+      const oy = Math.min(by + bh, ry + rh) - Math.max(by, ry);
+      if (ox >= -4 && oy >= -4 && (ox > 0 || oy > 0)) {
+        const overlapScore = Math.max(1, ox) * Math.max(1, oy);
+        if (!best || overlapScore > best.score) {
+          const rid = rGrp.getAttribute("data-area-id");
+          const lbl = rGrp.querySelector(".room-header, .room-label")?.textContent?.trim();
+          best = {
+            kind: "room",
+            id: rid,
+            name: lbl || this._capabilityMap?.areas?.[rid]?.name || rid,
+            score: overlapScore,
+          };
+        }
+      }
+    });
+    return best;
+  }
+
+  _applyCustomCanvasSizeToSvg(svgEl, width, height, floorplanCanvas = null) {
+    if (!svgEl) return;
+    const prevVbParts = (svgEl.getAttribute("data-full-viewbox") || svgEl.getAttribute("viewBox") || "0 0 1300 1080")
+      .trim()
+      .split(/[\s,]+/)
+      .map(Number);
+    const oldH = prevVbParts.length === 4 && Number.isFinite(prevVbParts[3]) && prevVbParts[3] > 0 ? prevVbParts[3] : 1080;
+    const nw = Math.max(900, Math.min(3200, Math.round(Number(width) || 1300)));
+    const nh = Math.max(600, Math.min(3200, Math.round(Number(height) || 1080)));
+    const fullVb = `0 0 ${nw} ${nh}`;
+    svgEl.setAttribute("data-full-viewbox", fullVb);
+    svgEl.setAttribute("width", String(nw));
+    svgEl.setAttribute("height", String(nh));
+    if (this._selectedFloorZone === "all" || !this._selectedFloorZone) {
+      svgEl.setAttribute("viewBox", fullVb);
+    }
+    const gridRect = svgEl.querySelector('rect[fill="url(#grid)"]');
+    if (gridRect) {
+      gridRect.setAttribute("width", String(nw));
+      gridRect.setAttribute("height", String(nh));
+    }
+    const frameW = Math.max(820, nw - 80);
+    const planIds = ["plan-ground", "plan-upper"];
+    const existingFrames = planIds
+      .map((pid) => svgEl.querySelector(`#${pid} > rect.plan-frame`))
+      .filter(Boolean);
+    const existingHeights = existingFrames
+      .map((f) => parseFloat(f.getAttribute("height") || 0))
+      .filter((v) => Number.isFinite(v) && v > 0);
+    let scaleY = nh / oldH;
+    if (existingHeights.length >= 2) {
+      const sumFh = existingHeights.reduce((a, b) => a + b, 0);
+      const targetTotal = Math.max(520, nh - 120);
+      scaleY = targetTotal / Math.max(1, sumFh);
+    } else if (existingHeights.length === 1) {
+      scaleY = Math.max(260, nh - 80) / Math.max(1, existingHeights[0]);
+    }
+    planIds.forEach((pid) => {
+      const pEl = svgEl.querySelector(`#${pid}`);
+      if (!pEl) return;
+      const pFrame = pEl.querySelector(":scope > rect.plan-frame");
+      let frameH = 0;
+      if (pFrame) {
+        pFrame.setAttribute("width", String(frameW));
+        const curFh = parseFloat(pFrame.getAttribute("height") || 650);
+        if (Number.isFinite(curFh) && curFh > 0) {
+          frameH = Math.max(260, Math.round(curFh * scaleY));
+          pFrame.setAttribute("height", String(frameH));
+        }
+      }
+      const dv = pEl.getAttribute("data-viewbox");
+      if (dv) {
+        const parts = dv.trim().split(/[\s,]+/).map(Number);
+        if (parts.length === 4 && parts.every(Number.isFinite)) {
+          const newVbH = Math.max(300, Math.round(frameH ? frameH + 36 : parts[3] * scaleY));
+          const updatedVb = `${parts[0]} ${parts[1]} ${nw} ${newVbH}`;
+          pEl.setAttribute("data-viewbox", updatedVb);
+          if (
+            (pid === "plan-upper" && this._selectedFloorZone === "upper") ||
+            (pid === "plan-ground" && (this._selectedFloorZone === "main" || this._selectedFloorZone === "outdoor"))
+          ) {
+            svgEl.setAttribute("viewBox", updatedVb);
+          }
+        }
+      }
+    });
+    const activeVb = (svgEl.getAttribute("viewBox") || fullVb).trim().split(/[\s,]+/).map(Number);
+    const canvasEl = floorplanCanvas || this.shadowRoot?.querySelector("#floorplan-canvas");
+    if (canvasEl && activeVb.length === 4 && activeVb[2] > 0 && activeVb[3] > 0) {
+      canvasEl.style.aspectRatio = `${activeVb[2]} / ${activeVb[3]}`;
+      canvasEl.style.width = "100%";
+    }
+  }
+
+  _detectStairsRotation(fGrp) {
+    if (!fGrp) return 0;
+    const raw = fGrp.getAttribute("data-rotation");
+    if (raw !== null && raw !== "") {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return ((Math.round(n / 90) * 90) % 360 + 360) % 360;
+    }
+    const firstLine = fGrp.querySelector("line.stairs-step");
+    if (firstLine) {
+      const dx = Math.abs(parseFloat(firstLine.getAttribute("x2") || 0) - parseFloat(firstLine.getAttribute("x1") || 0));
+      const dy = Math.abs(parseFloat(firstLine.getAttribute("y2") || 0) - parseFloat(firstLine.getAttribute("y1") || 0));
+      if (dx > dy) return 90;
+    }
+    return 0;
+  }
+
+  _renderStairsInsideGroup(fGrp, fx, fy, fw, fh, rotation = 0) {
+    if (!fGrp) return;
+    const ns = "http://www.w3.org/2000/svg";
+    const rot = ((Math.round(Number(rotation || 0) / 90) * 90) % 360 + 360) % 360;
+    const w = Math.max(24, Math.round(Number(fw) || 44));
+    const h = Math.max(20, Math.round(Number(fh) || 28));
+    fGrp.setAttribute("data-x", String(Math.round(fx)));
+    fGrp.setAttribute("data-y", String(Math.round(fy)));
+    fGrp.setAttribute("data-width", String(w));
+    fGrp.setAttribute("data-height", String(h));
+    fGrp.setAttribute("data-rotation", String(rot));
+
+    // Preserve any active editor control overlays while rebuilding stair geometry
+    const controls = Array.from(fGrp.querySelectorAll(":scope > .custom-feat-control"));
+    fGrp.querySelectorAll(":scope > rect.stairs-step, :scope > line.stairs-step").forEach((el) => el.remove());
+
+    const rect = document.createElementNS(ns, "rect");
+    rect.setAttribute("x", String(Math.round(fx)));
+    rect.setAttribute("y", String(Math.round(fy)));
+    rect.setAttribute("width", String(w));
+    rect.setAttribute("height", String(h));
+    rect.setAttribute("fill", "rgba(56, 189, 248, 0.12)");
+    rect.setAttribute("stroke", "#38bdf8");
+    rect.setAttribute("stroke-width", "1.1");
+    rect.setAttribute("rx", "2");
+    rect.setAttribute("class", "stairs-step");
+    fGrp.appendChild(rect);
+
+    const isHorizontalTreads = rot % 180 === 90;
+    if (isHorizontalTreads) {
+      const count = Math.max(3, Math.min(24, Math.floor(h / 9)));
+      const step = h / (count + 1);
+      for (let i = 1; i <= count; i++) {
+        const ly = Math.round((fy + i * step) * 10) / 10;
+        const ln = document.createElementNS(ns, "line");
+        ln.setAttribute("x1", String(Math.round(fx)));
+        ln.setAttribute("y1", String(ly));
+        ln.setAttribute("x2", String(Math.round(fx + w)));
+        ln.setAttribute("y2", String(ly));
+        ln.setAttribute("class", "stairs-step");
+        fGrp.appendChild(ln);
+      }
+    } else {
+      const count = Math.max(3, Math.min(24, Math.floor(w / 9)));
+      const step = w / (count + 1);
+      for (let i = 1; i <= count; i++) {
+        const lx = Math.round((fx + i * step) * 10) / 10;
+        const ln = document.createElementNS(ns, "line");
+        ln.setAttribute("x1", String(lx));
+        ln.setAttribute("y1", String(Math.round(fy)));
+        ln.setAttribute("x2", String(lx));
+        ln.setAttribute("y2", String(Math.round(fy + h)));
+        ln.setAttribute("class", "stairs-step");
+        fGrp.appendChild(ln);
+      }
+    }
+    controls.forEach((c) => fGrp.appendChild(c));
+  }
+
+  _renderOpeningInsideGroup(fGrp, ftype, fx, fy, length = 36, rotation = 0) {
+    if (!fGrp) return;
+    const ns = "http://www.w3.org/2000/svg";
+    const isWin = ftype === "window";
+    const rot = ((Math.round(Number(rotation || 0) / 90) * 90) % 360 + 360) % 360;
+    const len = Math.max(20, Math.min(180, Math.round(Number(length) || (isWin ? 48 : 34))));
+    const x = Math.round(Number(fx) || 0);
+    const y = Math.round(Number(fy) || 0);
+    fGrp.setAttribute("data-x", String(x));
+    fGrp.setAttribute("data-y", String(y));
+    fGrp.setAttribute("data-width", String(len));
+    fGrp.setAttribute("data-height", String(isWin ? 12 : len));
+    fGrp.setAttribute("data-rotation", String(rot));
+
+    const controls = Array.from(fGrp.querySelectorAll(":scope > .custom-feat-control"));
+    Array.from(fGrp.children).forEach((ch) => {
+      if (!ch.classList.contains("custom-feat-control")) ch.remove();
+    });
+
+    const mkLine = (x1, y1, x2, y2, cls) => {
+      const ln = document.createElementNS(ns, "line");
+      ln.setAttribute("x1", String(x1));
+      ln.setAttribute("y1", String(y1));
+      ln.setAttribute("x2", String(x2));
+      ln.setAttribute("y2", String(y2));
+      ln.setAttribute("class", cls);
+      return ln;
+    };
+
+    const hit = document.createElementNS(ns, "rect");
+    hit.setAttribute("class", "opening-hitbox");
+    hit.setAttribute("fill", "transparent");
+    hit.setAttribute("stroke", "none");
+
+    if (isWin) {
+      const vertical = rot % 180 === 90;
+      if (vertical) {
+        hit.setAttribute("x", String(x - 8));
+        hit.setAttribute("y", String(y - 4));
+        hit.setAttribute("width", "16");
+        hit.setAttribute("height", String(len + 8));
+        fGrp.appendChild(hit);
+        fGrp.appendChild(mkLine(x, y, x, y + len, "window-cut"));
+        fGrp.appendChild(mkLine(x + 2, y, x + 2, y + len, "window-sill"));
+        fGrp.appendChild(mkLine(x - 1, y, x - 1, y + len, "window-pane"));
+        fGrp.appendChild(mkLine(x + 1, y, x + 1, y + len, "window-pane"));
+        fGrp.appendChild(mkLine(x - 3, y, x + 3, y, "window-cap"));
+        fGrp.appendChild(mkLine(x - 3, y + len, x + 3, y + len, "window-cap"));
+      } else {
+        hit.setAttribute("x", String(x - 4));
+        hit.setAttribute("y", String(y - 8));
+        hit.setAttribute("width", String(len + 8));
+        hit.setAttribute("height", "16");
+        fGrp.appendChild(hit);
+        fGrp.appendChild(mkLine(x, y, x + len, y, "window-cut"));
+        fGrp.appendChild(mkLine(x, y + 2, x + len, y + 2, "window-sill"));
+        fGrp.appendChild(mkLine(x, y - 1, x + len, y - 1, "window-pane"));
+        fGrp.appendChild(mkLine(x, y + 1, x + len, y + 1, "window-pane"));
+        fGrp.appendChild(mkLine(x, y - 3, x, y + 3, "window-cap"));
+        fGrp.appendChild(mkLine(x + len, y - 3, x + len, y + 3, "window-cap"));
+      }
+    } else {
+      // Door: 4 orientations (0: horiz up, 90: vert right, 180: horiz down, 270: vert left)
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("class", "door-swing");
+      if (rot === 90) {
+        hit.setAttribute("x", String(x - 4));
+        hit.setAttribute("y", String(y - 4));
+        hit.setAttribute("width", String(len + 10));
+        hit.setAttribute("height", String(len + 8));
+        fGrp.appendChild(hit);
+        fGrp.appendChild(mkLine(x, y, x, y + len, "door-cut"));
+        fGrp.appendChild(mkLine(x, y, x + len, y, "door-leaf"));
+        path.setAttribute("d", `M ${x} ${y + len} A ${len} ${len} 0 0 0 ${x + len} ${y}`);
+        fGrp.appendChild(path);
+      } else if (rot === 180) {
+        hit.setAttribute("x", String(x - 4));
+        hit.setAttribute("y", String(y - 6));
+        hit.setAttribute("width", String(len + 8));
+        hit.setAttribute("height", String(len + 10));
+        fGrp.appendChild(hit);
+        fGrp.appendChild(mkLine(x, y, x + len, y, "door-cut"));
+        fGrp.appendChild(mkLine(x, y, x, y + len, "door-leaf"));
+        path.setAttribute("d", `M ${x + len} ${y} A ${len} ${len} 0 0 1 ${x} ${y + len}`);
+        fGrp.appendChild(path);
+      } else if (rot === 270) {
+        hit.setAttribute("x", String(x - len - 6));
+        hit.setAttribute("y", String(y - 4));
+        hit.setAttribute("width", String(len + 10));
+        hit.setAttribute("height", String(len + 8));
+        fGrp.appendChild(hit);
+        fGrp.appendChild(mkLine(x, y, x, y + len, "door-cut"));
+        fGrp.appendChild(mkLine(x, y, x - len, y, "door-leaf"));
+        path.setAttribute("d", `M ${x} ${y + len} A ${len} ${len} 0 0 1 ${x - len} ${y}`);
+        fGrp.appendChild(path);
+      } else {
+        hit.setAttribute("x", String(x - 4));
+        hit.setAttribute("y", String(y - len - 4));
+        hit.setAttribute("width", String(len + 8));
+        hit.setAttribute("height", String(len + 10));
+        fGrp.appendChild(hit);
+        fGrp.appendChild(mkLine(x, y, x + len, y, "door-cut"));
+        fGrp.appendChild(mkLine(x, y, x, y - len, "door-leaf"));
+        path.setAttribute("d", `M ${x + len} ${y} A ${len} ${len} 0 0 0 ${x} ${y - len}`);
+        fGrp.appendChild(path);
+      }
+    }
+    controls.forEach((c) => fGrp.appendChild(c));
+  }
+
+  _wrapBareOpeningsInSvg(svgEl) {
+    if (!svgEl) return;
+    const ns = "http://www.w3.org/2000/svg";
+    const doorFollow = new Set(["door-leaf", "door-swing", "door-sliding", "garage-door"]);
+    const winFollow = new Set(["window-sill", "window-pane", "window-cap"]);
+    svgEl.querySelectorAll(".openings-overlay").forEach((overlay) => {
+      const zone = overlay.getAttribute("data-zone") || (overlay.closest("#plan-upper") ? "upper" : "main");
+      const children = Array.from(overlay.children);
+      let i = 0;
+      while (i < children.length) {
+        const el = children[i];
+        const cls = el.getAttribute("class") || "";
+        const isDoorCut = el.tagName?.toLowerCase() === "line" && cls.split(/\s+/).includes("door-cut");
+        const isWinCut = el.tagName?.toLowerCase() === "line" && cls.split(/\s+/).includes("window-cut");
+        if (!isDoorCut && !isWinCut) {
+          i += 1;
+          continue;
+        }
+        const kind = isDoorCut ? "door" : "window";
+        const followSet = isDoorCut ? doorFollow : winFollow;
+        const cluster = [el];
+        let j = i + 1;
+        while (j < children.length) {
+          const nextCls = (children[j].getAttribute("class") || "").split(/\s+/);
+          if (nextCls.some((c) => followSet.has(c))) {
+            cluster.push(children[j]);
+            j += 1;
+          } else {
+            break;
+          }
+        }
+        const x1 = parseFloat(el.getAttribute("x1") || 0);
+        const y1 = parseFloat(el.getAttribute("y1") || 0);
+        const x2 = parseFloat(el.getAttribute("x2") || 0);
+        const y2 = parseFloat(el.getAttribute("y2") || 0);
+        const fid = `op_${kind === "door" ? "door" : "win"}_${Math.round(x1)}_${Math.round(y1)}_${Math.round(x2)}_${Math.round(y2)}`;
+        const isVert = Math.abs(y2 - y1) > Math.abs(x2 - x1);
+        const len = Math.max(20, Math.round(Math.hypot(x2 - x1, y2 - y1)));
+        const sx = Math.round(Math.min(x1, x2));
+        const sy = Math.round(Math.min(y1, y2));
+        let rot = isVert ? 90 : 0;
+        if (isDoorCut) {
+          const leaf = cluster.find((c) => (c.getAttribute("class") || "").includes("door-leaf"));
+          if (leaf) {
+            const lx1 = parseFloat(leaf.getAttribute("x1") || sx);
+            const ly1 = parseFloat(leaf.getAttribute("y1") || sy);
+            const lx2 = parseFloat(leaf.getAttribute("x2") || sx);
+            const ly2 = parseFloat(leaf.getAttribute("y2") || sy);
+            if (!isVert) {
+              rot = ly2 > ly1 ? 180 : 0;
+            } else {
+              rot = lx2 < lx1 ? 270 : 90;
+            }
+          }
+        }
+        const g = document.createElementNS(ns, "g");
+        g.setAttribute("class", "room-feature custom-feature opening-feature");
+        g.setAttribute("data-custom-id", fid);
+        g.setAttribute("data-feature", kind);
+        g.setAttribute("data-zone", zone);
+        g.setAttribute("data-x", String(sx));
+        g.setAttribute("data-y", String(sy));
+        g.setAttribute("data-width", String(len));
+        g.setAttribute("data-height", String(isDoorCut ? len : 12));
+        g.setAttribute("data-rotation", String(rot));
+
+        const hit = document.createElementNS(ns, "rect");
+        hit.setAttribute("class", "opening-hitbox");
+        hit.setAttribute("fill", "transparent");
+        hit.setAttribute("stroke", "none");
+        if (isWinCut) {
+          hit.setAttribute("x", String(isVert ? sx - 8 : sx - 4));
+          hit.setAttribute("y", String(isVert ? sy - 4 : sy - 8));
+          hit.setAttribute("width", String(isVert ? 16 : len + 8));
+          hit.setAttribute("height", String(isVert ? len + 8 : 16));
+        } else {
+          hit.setAttribute("x", String(rot === 270 ? sx - len - 4 : sx - 4));
+          hit.setAttribute("y", String(rot === 0 ? sy - len - 4 : sy - 4));
+          hit.setAttribute("width", String(len + 10));
+          hit.setAttribute("height", String(len + 10));
+        }
+        overlay.insertBefore(g, el);
+        g.appendChild(hit);
+        cluster.forEach((node) => g.appendChild(node));
+        i = j;
+      }
+    });
+  }
+
+  _createCustomFeatureSvgEl(cf) {
+    const ns = "http://www.w3.org/2000/svg";
+    const g = document.createElementNS(ns, "g");
+    const fid = String(cf.id || "custom");
+    const ftype = String(cf.type || "box").toLowerCase();
+    const zone = String(cf.zone || "main").toLowerCase();
+    const fx = Math.round(Number(cf.x ?? 400));
+    const fy = Math.round(Number(cf.y ?? 250));
+    g.setAttribute("class", ftype === "door" || ftype === "window" ? "room-feature custom-feature opening-feature" : "room-feature custom-feature");
+    g.setAttribute("data-custom-id", fid);
+    g.setAttribute("data-feature", ftype);
+    g.setAttribute("data-zone", zone);
+    g.setAttribute("data-x", String(fx));
+    g.setAttribute("data-y", String(fy));
+    if (ftype === "door" || ftype === "window") {
+      const len = Math.max(20, Math.round(Number(cf.width ?? (ftype === "window" ? 48 : 34))));
+      const rot = Number(cf.rotation ?? 0);
+      this._renderOpeningInsideGroup(g, ftype, fx, fy, len, rot);
+      return g;
+    }
+    if (ftype === "stairs") {
+      const sw = Math.max(24, Math.round(Number(cf.width ?? 44)));
+      const sh = Math.max(20, Math.round(Number(cf.height ?? 28)));
+      const rot = Number(cf.rotation ?? 0);
+      this._renderStairsInsideGroup(g, fx, fy, sw, sh, rot);
+      return g;
+    }
+    const fw = Math.max(60, Math.round(Number(cf.width ?? 160)));
+    const fh = Math.max(24, Math.round(Number(cf.height ?? 100)));
+    const label = String(cf.label ?? "CUSTOM ZONE");
+    const color = /^#[0-9a-fA-F]{3,8}$/.test(String(cf.color || "")) ? String(cf.color) : "#22d3ee";
+    const borderStyle = String(cf.border_style || "dashed").toLowerCase();
+    g.setAttribute("data-width", String(fw));
+    g.setAttribute("data-height", String(fh));
+    g.setAttribute("data-label", label);
+    g.setAttribute("data-color", color);
+    g.setAttribute("data-border-style", borderStyle);
+    const rect = document.createElementNS(ns, cf.points ? "polygon" : "rect");
+    if (cf.points) {
+      rect.setAttribute("points", String(cf.points));
+    } else {
+      rect.setAttribute("rx", "6");
+    }
+    rect.setAttribute("x", String(fx));
+    rect.setAttribute("y", String(fy));
+    rect.setAttribute("width", String(fw));
+    rect.setAttribute("height", String(fh));
+    rect.setAttribute("fill", color);
+    rect.setAttribute("fill-opacity", "0.16");
+    rect.setAttribute("stroke", color);
+    rect.setAttribute("stroke-width", "1.4");
+    if (borderStyle === "dashed") rect.setAttribute("stroke-dasharray", "4 2");
+    else if (borderStyle === "dotted") rect.setAttribute("stroke-dasharray", "1.5 2.5");
+    g.appendChild(rect);
+    const txt = document.createElementNS(ns, "text");
+    txt.setAttribute("x", String(cf.label_x ?? (fx + fw / 2)));
+    txt.setAttribute("y", String(cf.label_y ?? (fy + fh / 2 + 4)));
+    txt.setAttribute("text-anchor", "middle");
+    txt.setAttribute("fill", color);
+    txt.setAttribute("font-size", "9");
+    txt.setAttribute("font-weight", "700");
+    txt.setAttribute("letter-spacing", "1.2");
+    txt.textContent = label.toUpperCase();
+    g.appendChild(txt);
+    return g;
+  }
+
+  _positionRoomFeatureSvg(fGrp, featKey, fx, fy, fwOverride = null, fhOverride = null, rotOverride = null) {
+    if (!fGrp) return;
+    if (featKey === "door" || featKey === "window") {
+      const len = fwOverride !== null && fwOverride !== undefined
+        ? Math.round(Number(fwOverride))
+        : parseFloat(fGrp.getAttribute("data-width") || (featKey === "window" ? 48 : 34));
+      const rot = rotOverride !== null && rotOverride !== undefined
+        ? Number(rotOverride)
+        : Number(fGrp.getAttribute("data-rotation") || 0);
+      this._renderOpeningInsideGroup(fGrp, featKey, fx, fy, len, rot);
+      return;
+    }
+    const isStairs = featKey === "stairs" || featKey === "stairwell";
+    const fRect = fGrp.querySelector(":scope > rect");
+    const fPoly = fGrp.querySelector(":scope > polygon");
+    const prevX = parseFloat(fGrp.getAttribute("data-x") || fRect?.getAttribute("x") || fx);
+    const prevY = parseFloat(fGrp.getAttribute("data-y") || fRect?.getAttribute("y") || fy);
+    const dx = Number(fx) - prevX;
+    const dy = Number(fy) - prevY;
+    const oldW = parseFloat(fGrp.getAttribute("data-width") || fRect?.getAttribute("width") || (isStairs ? 44 : featKey === "front_porch" ? 200 : 170));
+    const oldH = parseFloat(fGrp.getAttribute("data-height") || fRect?.getAttribute("height") || (isStairs ? 28 : featKey === "front_porch" ? 20 : 64));
+    const fw = fwOverride !== null && fwOverride !== undefined ? Math.round(Number(fwOverride)) : oldW;
+    const fh = fhOverride !== null && fhOverride !== undefined ? Math.round(Number(fhOverride)) : oldH;
+    if (isStairs) {
+      const rot = rotOverride !== null && rotOverride !== undefined ? Number(rotOverride) : this._detectStairsRotation(fGrp);
+      this._renderStairsInsideGroup(fGrp, fx, fy, fw, fh, rot);
+      return;
+    }
+    fGrp.setAttribute("data-x", String(fx));
+    fGrp.setAttribute("data-y", String(fy));
+    fGrp.setAttribute("data-width", String(fw));
+    fGrp.setAttribute("data-height", String(fh));
+    if (fPoly) {
+      const pts = this._parseSvgPolygonPoints(fPoly);
+      if (pts && pts.length >= 3) {
+        const sx = fw / Math.max(1, oldW);
+        const sy = fh / Math.max(1, oldH);
+        const transformed = pts.map(([px, py]) => [
+          Math.round((Number(fx) + (px - prevX) * sx) * 10) / 10,
+          Math.round((Number(fy) + (py - prevY) * sy) * 10) / 10,
+        ]);
+        const ptsStr = transformed.map((p) => `${p[0]},${p[1]}`).join(" ");
+        fPoly.setAttribute("points", ptsStr);
+        fPoly.setAttribute("x", String(fx));
+        fPoly.setAttribute("y", String(fy));
+        fPoly.setAttribute("width", String(fw));
+        fPoly.setAttribute("height", String(fh));
+      }
+      fGrp.querySelectorAll(":scope > text").forEach((t) => {
+        const tx = parseFloat(t.getAttribute("x") || 0);
+        const ty = parseFloat(t.getAttribute("y") || 0);
+        const sx = fw / Math.max(1, oldW);
+        const sy = fh / Math.max(1, oldH);
+        t.setAttribute("x", String(Math.round((Number(fx) + (tx - prevX) * sx) * 10) / 10));
+        t.setAttribute("y", String(Math.round((Number(fy) + (ty - prevY) * sy) * 10) / 10));
+      });
+      return;
+    }
+    const sx = fw / Math.max(1, oldW);
+    const sy = fh / Math.max(1, oldH);
+    const rects = Array.from(fGrp.querySelectorAll(":scope > rect"));
+    rects.forEach((r, idx) => {
+      if (idx === 0) {
+        r.setAttribute("x", String(fx));
+        r.setAttribute("y", String(fy));
+        r.setAttribute("width", String(fw));
+        r.setAttribute("height", String(fh));
+      } else {
+        const rx0 = parseFloat(r.getAttribute("x") || prevX);
+        const ry0 = parseFloat(r.getAttribute("y") || prevY);
+        const rw0 = parseFloat(r.getAttribute("width") || 40);
+        const rh0 = parseFloat(r.getAttribute("height") || 30);
+        r.setAttribute("x", String(Math.round((fx + (rx0 - prevX) * sx) * 10) / 10));
+        r.setAttribute("y", String(Math.round((fy + (ry0 - prevY) * sy) * 10) / 10));
+        r.setAttribute("width", String(Math.round(rw0 * sx * 10) / 10));
+        r.setAttribute("height", String(Math.round(rh0 * sy * 10) / 10));
+      }
+    });
+    fGrp.querySelectorAll(":scope > line").forEach((ln) => {
+      const lx1 = parseFloat(ln.getAttribute("x1") || prevX);
+      const ly1 = parseFloat(ln.getAttribute("y1") || prevY);
+      const lx2 = parseFloat(ln.getAttribute("x2") || prevX);
+      const ly2 = parseFloat(ln.getAttribute("y2") || prevY);
+      ln.setAttribute("x1", String(Math.round((fx + (lx1 - prevX) * sx) * 10) / 10));
+      ln.setAttribute("y1", String(Math.round((fy + (ly1 - prevY) * sy) * 10) / 10));
+      ln.setAttribute("x2", String(Math.round((fx + (lx2 - prevX) * sx) * 10) / 10));
+      ln.setAttribute("y2", String(Math.round((fy + (ly2 - prevY) * sy) * 10) / 10));
+    });
+    const texts = Array.from(fGrp.querySelectorAll(":scope > text"));
+    if (texts.length === 1 && rects.length === 1) {
+      texts[0].setAttribute("x", String(fx + fw / 2));
+      texts[0].setAttribute("y", String(fy + (featKey === "front_porch" ? 13 : fh / 2 + 4)));
+    } else {
+      texts.forEach((t) => {
+        const tx = parseFloat(t.getAttribute("x") || prevX);
+        const ty = parseFloat(t.getAttribute("y") || prevY);
+        t.setAttribute("x", String(Math.round((fx + (tx - prevX) * sx) * 10) / 10));
+        t.setAttribute("y", String(Math.round((fy + (ty - prevY) * sy) * 10) / 10));
+      });
     }
   }
 
@@ -7099,10 +7823,35 @@ class OtisCompanionCard extends HTMLElement {
       const vbW = (!isNaN(vbParts[2]) && vbParts[2] > 0) ? vbParts[2] : 1300;
       const vbH = (!isNaN(vbParts[3]) && vbParts[3] > 0) ? vbParts[3] : 1250;
 
+      const upperAreaIds = new Set(
+        Array.from(currentSvgEl.querySelectorAll('#plan-upper .room-group, .room-group[data-zone="upper"]'))
+          .map((g) => (g.getAttribute("data-area-id") || "").toLowerCase())
+          .filter(Boolean)
+      );
+      const groundAreaIds = new Set(
+        Array.from(currentSvgEl.querySelectorAll('#plan-ground .room-group, .room-group[data-zone="main"], .room-group[data-zone="outdoor"]'))
+          .map((g) => (g.getAttribute("data-area-id") || "").toLowerCase())
+          .filter(Boolean)
+      );
+      const outdoorAreaIds = new Set(
+        Array.from(currentSvgEl.querySelectorAll('.room-group[data-zone="outdoor"]'))
+          .map((g) => (g.getAttribute("data-area-id") || "").toLowerCase())
+          .filter(Boolean)
+      );
+      const entityAreaLookup = {};
+      (this._capabilityMap?.entities || []).forEach((e) => {
+        if (e?.entity_id && e?.area_id) entityAreaLookup[e.entity_id] = String(e.area_id).toLowerCase();
+      });
+
       pinsOverlay.querySelectorAll(".floorplan-device-pin").forEach((pin) => {
         const bx = parseFloat(pin.getAttribute("data-x") || 300);
         const by = parseFloat(pin.getAttribute("data-y") || 300);
-        const isUpperPin = by >= uVbY;
+        const pinAreaAttr = (pin.getAttribute("data-area-id") || "").toLowerCase();
+        const entityId = pin.getAttribute("data-entity-id") || "";
+        const areaId = pinAreaAttr || entityAreaLookup[entityId] || "";
+        const isUpperPin = areaId && upperAreaIds.has(areaId)
+          ? true
+          : (areaId && groundAreaIds.has(areaId) ? false : by >= uVbY);
 
         if (curZone === "main" && isUpperPin) {
           pin.style.display = "none";
@@ -7113,14 +7862,11 @@ class OtisCompanionCard extends HTMLElement {
           return;
         }
         if (curZone === "outdoor") {
-          const entityId = pin.getAttribute("data-entity-id") || "";
-          const ent = (this._capabilityMap?.entities || []).find((e) => e.entity_id === entityId);
-          const areaId = (ent?.area_id || "").toLowerCase();
-          const isOutdoor =
-            areaId === "frontyard" ||
-            areaId === "backyard" ||
-            areaId === "pool" ||
-            /outdoor|backyard|frontyard|patio|driveway|pool|deck|yard|porch/i.test(entityId);
+          const isOutdoor = areaId
+            ? (outdoorAreaIds.size > 0
+              ? outdoorAreaIds.has(areaId)
+              : /^(frontyard|backyard|pool|patio|deck|driveway|yard|porch)$/.test(areaId))
+            : /outdoor|backyard|frontyard|patio|driveway|pool/i.test(entityId);
           if (!isOutdoor || isUpperPin) {
             pin.style.display = "none";
             return;
@@ -7546,6 +8292,10 @@ class OtisCompanionCard extends HTMLElement {
         applyZoneFilterToSvg(zone);
         updateWallPositions();
         updatePinPositions();
+        const overlaysEl = root.querySelector("#floorplan-live-overlays");
+        if (overlaysEl && typeof this._renderFloorplanLiveOverlays === "function") {
+          overlaysEl.innerHTML = this._renderFloorplanLiveOverlays();
+        }
       };
     });
 
@@ -7992,12 +8742,52 @@ class OtisCompanionCard extends HTMLElement {
           }
         };
 
-        // Apply any pending dirty room dimensions onto SVG elements
+        // Apply any pending dirty room dimensions & custom polygons onto SVG elements (and spawn newly added rooms)
         Object.entries(this._dirtyRooms).forEach(([roomId, rData]) => {
-          const rGrp = svgEl.querySelector(`.room-group[data-area-id="${roomId}"]`);
+          let rGrp = svgEl.querySelector(`.room-group[data-area-id="${roomId}"]`);
+          if (!rGrp && rData.is_new) {
+            const ns = "http://www.w3.org/2000/svg";
+            const rZone = String(rData.zone || "main").toLowerCase();
+            const targetPlanId = rZone === "upper" ? "#plan-upper" : "#plan-ground";
+            const planContainer = svgEl.querySelector(targetPlanId) || svgEl.querySelector("#view-mode-2d") || svgEl;
+            rGrp = document.createElementNS(ns, "g");
+            rGrp.setAttribute("class", "room room-group");
+            rGrp.setAttribute("id", `area-${roomId}`);
+            rGrp.setAttribute("data-area-id", roomId);
+            rGrp.setAttribute("data-zone", rZone);
+            const shapeEl = document.createElementNS(ns, rData.points ? "polygon" : "rect");
+            shapeEl.setAttribute("class", rZone === "outdoor" ? "room-box outdoor-box" : "room-box");
+            if (rData.points) shapeEl.setAttribute("points", rData.points);
+            shapeEl.setAttribute("x", String(rData.x ?? 300));
+            shapeEl.setAttribute("y", String(rData.y ?? 250));
+            shapeEl.setAttribute("width", String(rData.width ?? 180));
+            shapeEl.setAttribute("height", String(rData.height ?? 130));
+            rGrp.appendChild(shapeEl);
+            const hdrEl = document.createElementNS(ns, "text");
+            hdrEl.setAttribute("class", "room-header");
+            hdrEl.setAttribute("x", String((rData.x ?? 300) + 14));
+            hdrEl.setAttribute("y", String((rData.y ?? 250) + 22));
+            hdrEl.textContent = String(rData.name || roomId);
+            rGrp.appendChild(hdrEl);
+            const firstOverlay = planContainer.querySelector(":scope > .openings-overlay, :scope > .room-features-overlay");
+            if (firstOverlay) {
+              planContainer.insertBefore(rGrp, firstOverlay);
+            } else {
+              planContainer.appendChild(rGrp);
+            }
+          }
           if (rGrp) {
-            const rBox = rGrp.querySelector(".room-box, .room-rect");
+            let rBox = rGrp.querySelector(".room-box, .room-rect, .room-polygon");
             if (rBox) {
+              if (rData.points) {
+                if ((rBox.tagName || "").toLowerCase() !== "polygon") {
+                  const polyEl = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+                  polyEl.setAttribute("class", rBox.getAttribute("class") || "room-box");
+                  rBox.parentNode.replaceChild(polyEl, rBox);
+                  rBox = polyEl;
+                }
+                rBox.setAttribute("points", rData.points);
+              }
               rBox.setAttribute("x", rData.x);
               rBox.setAttribute("y", rData.y);
               rBox.setAttribute("width", rData.width);
@@ -8007,8 +8797,8 @@ class OtisCompanionCard extends HTMLElement {
             const hasContainerBanner = Boolean(rGrp.querySelector(".container-shell, .container-banner"));
             const hdrYOff = hasContainerBanner ? 34 : 22;
             if (rLbl) {
-              rLbl.setAttribute("x", rData.x + 14);
-              rLbl.setAttribute("y", rData.y + hdrYOff);
+              rLbl.setAttribute("x", rData.label_x ?? (rData.x + 14));
+              rLbl.setAttribute("y", rData.label_y ?? (rData.y + hdrYOff));
               if (rData.name) rLbl.textContent = rData.name;
             }
             if (Array.isArray(rData.sub_zones)) {
@@ -8034,17 +8824,126 @@ class OtisCompanionCard extends HTMLElement {
               });
             }
             if (rData.features && typeof rData.features === "object") {
-              Object.entries(rData.features).forEach(([fKey, fPos]) => {
-                if (!fPos || fPos.x === undefined || fPos.y === undefined) return;
-                const fGrp = rGrp.querySelector(`.room-feature[data-feature="${fKey}"]`) || svgEl.querySelector(`.room-feature[data-area-id="${roomId}"][data-feature="${fKey}"]`);
-                if (fGrp) {
-                  this._positionRoomFeatureSvg(fGrp, fKey, Number(fPos.x), Number(fPos.y));
+              const featCounts = {};
+              const allRoomFeats = Array.from(rGrp.querySelectorAll(".room-feature")).concat(
+                Array.from(svgEl.querySelectorAll(`.room-feature[data-area-id="${roomId}"]`)).filter((el) => !rGrp.contains(el))
+              );
+              allRoomFeats.forEach((el) => {
+                const fk = el.getAttribute("data-feature") || "";
+                const idx = featCounts[fk] || 0;
+                featCounts[fk] = idx + 1;
+                if (fk === "subroom" && !el.getAttribute("data-subkey")) {
+                  el.setAttribute("data-subkey", `subroom:${idx}`);
                 }
+              });
+              Object.entries(rData.features).forEach(([fKey, fPos]) => {
+                if (!fPos) return;
+                const fGrp =
+                  allRoomFeats.find((el) => el.getAttribute("data-subkey") === fKey) ||
+                  rGrp.querySelector(`.room-feature[data-feature="${fKey}"]`) ||
+                  svgEl.querySelector(`.room-feature[data-area-id="${roomId}"][data-feature="${fKey}"]`);
+                if (!fGrp) return;
+                if (fPos.delete || fPos.deleted) {
+                  fGrp.remove();
+                  return;
+                }
+                if (fPos.x === undefined || fPos.y === undefined) return;
+                const baseKey = fKey.includes(":") ? fKey.split(":")[0] : fKey;
+                this._positionRoomFeatureSvg(
+                  fGrp,
+                  baseKey,
+                  Number(fPos.x),
+                  Number(fPos.y),
+                  fPos.width ?? null,
+                  fPos.height ?? null,
+                  fPos.rotation ?? null
+                );
               });
             }
             rGrp.querySelectorAll(".entity-badge").forEach((badge, bIdx) => {
               badge.setAttribute("transform", `translate(${rData.x + 16 + bIdx * 24}, ${rData.y + rData.height - 18})`);
             });
+          }
+        });
+
+        // Sync current SVG canvas size and apply any pending dirty canvas size
+        const fullVbAttr = svgEl.getAttribute("data-full-viewbox") || svgEl.getAttribute("viewBox") || "0 0 1300 1080";
+        const vbParts = fullVbAttr.trim().split(/\s+/).map(Number);
+        if (vbParts.length === 4 && Number.isFinite(vbParts[2]) && Number.isFinite(vbParts[3])) {
+          this._fpCanvasSize = { width: Math.round(vbParts[2]), height: Math.round(vbParts[3]) };
+        }
+        if (this._dirtyCanvasSize) {
+          this._applyCustomCanvasSizeToSvg(svgEl, this._dirtyCanvasSize.width, this._dirtyCanvasSize.height, floorplanCanvas);
+        }
+
+        // Auto-wrap existing bare doors & windows in .openings-overlay so every opening can be moved, rotated, resized, or deleted
+        this._wrapBareOpeningsInSvg(svgEl);
+
+        // Apply any pending dirty custom features (newly added, moved, resized, rotated, or deleted)
+        Object.entries(this._dirtyCustomFeatures || {}).forEach(([fid, cf]) => {
+          const existingEl = svgEl.querySelector(`.custom-feature[data-custom-id="${fid}"]`);
+          if (cf.delete || cf.deleted) {
+            if (existingEl) existingEl.remove();
+            return;
+          }
+          if (existingEl) {
+            this._positionRoomFeatureSvg(
+              existingEl,
+              cf.type || "box",
+              Number(cf.x ?? 400),
+              Number(cf.y ?? 250),
+              cf.width ?? null,
+              cf.height ?? null,
+              cf.rotation ?? null
+            );
+            if (cf.type !== "stairs" && cf.type !== "door" && cf.type !== "window") {
+              let r = existingEl.querySelector(":scope > rect, :scope > polygon");
+              const t = existingEl.querySelector(":scope > text");
+              const fw = Math.max(60, Math.round(Number(cf.width ?? 160)));
+              const fh = Math.max(24, Math.round(Number(cf.height ?? 100)));
+              const color = /^#[0-9a-fA-F]{3,8}$/.test(String(cf.color || "")) ? String(cf.color) : (existingEl.getAttribute("data-color") || "#22d3ee");
+              const borderStyle = String(cf.border_style || existingEl.getAttribute("data-border-style") || "dashed").toLowerCase();
+              existingEl.setAttribute("data-width", String(fw));
+              existingEl.setAttribute("data-height", String(fh));
+              existingEl.setAttribute("data-color", color);
+              existingEl.setAttribute("data-border-style", borderStyle);
+              if (cf.label !== undefined) existingEl.setAttribute("data-label", String(cf.label));
+              if (cf.points && r && (r.tagName || "").toLowerCase() !== "polygon") {
+                const polyEl = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+                r.parentNode.replaceChild(polyEl, r);
+                r = polyEl;
+              }
+              if (r) {
+                if (cf.points) r.setAttribute("points", String(cf.points));
+                r.setAttribute("x", String(Number(cf.x ?? 400)));
+                r.setAttribute("y", String(Number(cf.y ?? 250)));
+                r.setAttribute("width", String(fw));
+                r.setAttribute("height", String(fh));
+                r.setAttribute("fill", color);
+                r.setAttribute("fill-opacity", "0.16");
+                r.setAttribute("stroke", color);
+                r.setAttribute("stroke-width", "1.4");
+                if (borderStyle === "dashed") r.setAttribute("stroke-dasharray", "4 2");
+                else if (borderStyle === "dotted") r.setAttribute("stroke-dasharray", "1.5 2.5");
+                else r.removeAttribute("stroke-dasharray");
+              }
+              if (t) {
+                t.setAttribute("x", String(cf.label_x ?? (Number(cf.x ?? 400) + fw / 2)));
+                t.setAttribute("y", String(cf.label_y ?? (Number(cf.y ?? 250) + fh / 2 + 4)));
+                t.setAttribute("fill", color);
+                if (cf.label !== undefined) t.textContent = String(cf.label).toUpperCase();
+              }
+            }
+          } else {
+            const targetPlanId = String(cf.zone || "main").toLowerCase() === "upper" ? "#plan-upper" : "#plan-ground";
+            const planContainer = svgEl.querySelector(targetPlanId) || svgEl.querySelector("#view-mode-2d") || svgEl;
+            let overlay = planContainer.querySelector(":scope > .room-features-overlay");
+            if (!overlay) {
+              overlay = document.createElementNS("http://www.w3.org/2000/svg", "g");
+              overlay.setAttribute("class", "room-features-overlay");
+              planContainer.appendChild(overlay);
+            }
+            overlay.appendChild(this._createCustomFeatureSvgEl(cf));
           }
         });
 
@@ -8076,18 +8975,29 @@ class OtisCompanionCard extends HTMLElement {
             }
             if (this._selectedEditorRoomId === areaId) return;
             this._selectedEditorRoomId = areaId;
+            this._selectedCustomFeatureId = null;
+            this._selectedRoomFeature = null;
+            this._mergeableRoomTarget = null;
             this._render();
           };
         });
 
-        // Promote .room-feature elements (Stairs, Pool & Patio, Covered Front Porch) above all rooms so neighbors never occlude them
+        // Promote .room-feature elements (Stairs, Pool & Patio, Covered Front Porch, Subrooms) above all rooms so neighbors never occlude them
+        const promotedSubCounts = {};
         svgEl.querySelectorAll(".room-feature").forEach((fGrp) => {
           const parentRoom = fGrp.closest(".room-group");
           if (parentRoom) {
             const pRid = parentRoom.getAttribute("data-area-id");
             const pZone = parentRoom.getAttribute("data-zone") || "main";
+            const fk = fGrp.getAttribute("data-feature") || "";
             if (pRid) fGrp.setAttribute("data-area-id", pRid);
             fGrp.setAttribute("data-zone", pZone);
+            if (fk === "subroom" && !fGrp.getAttribute("data-subkey")) {
+              const ck = `${pRid || "room"}::subroom`;
+              const sIdx = promotedSubCounts[ck] || 0;
+              promotedSubCounts[ck] = sIdx + 1;
+              fGrp.setAttribute("data-subkey", `subroom:${sIdx}`);
+            }
             const planContainer = parentRoom.closest("#plan-ground, #plan-upper") || parentRoom.parentElement;
             if (planContainer) {
               let overlay = planContainer.querySelector(":scope > .room-features-overlay");
@@ -8101,25 +9011,434 @@ class OtisCompanionCard extends HTMLElement {
           }
         });
 
-        // Bind draggable architectural features (Pool & Patio, Stairs, Covered Front Porch & Balcony)
+        // Bind draggable architectural features (Pool & Patio, Stairs, Covered Front Porch, Balcony & Independent Custom Features)
+        const coordsHud = root.querySelector("#editor-hud");
         svgEl.querySelectorAll(".room-feature").forEach((fGrp) => {
+          const customId = fGrp.getAttribute("data-custom-id");
           const roomId = fGrp.getAttribute("data-area-id") || fGrp.closest(".room-group")?.getAttribute("data-area-id");
           const parentRoom = roomId ? svgEl.querySelector(`.room-group[data-area-id="${roomId}"]`) : fGrp.closest(".room-group");
-          const featKey = fGrp.getAttribute("data-feature");
-          if (!roomId || !featKey) return;
+          const featKey = fGrp.getAttribute("data-feature") || "box";
+          const featStorageKey = fGrp.getAttribute("data-subkey") || featKey;
+          if (!customId && (!roomId || !featKey)) return;
+          const isStairs = featKey === "stairs" || featKey === "stairwell";
+          const isOpening = featKey === "door" || featKey === "window";
+          const isPolyFeat = Boolean(!customId && fGrp.querySelector(":scope > polygon"));
+          const isSelectedCustom = Boolean(customId && this._selectedCustomFeatureId === customId);
+          const isSelectedRoomFeat = Boolean(
+            !customId &&
+            this._selectedRoomFeature &&
+            this._selectedRoomFeature.roomId === roomId &&
+            this._selectedRoomFeature.featKey === featStorageKey
+          );
           fGrp.style.pointerEvents = "all";
           fGrp.style.cursor = "grab";
+
+          const persistFeatureState = (nx, ny, nw, nh, nrot, rerender = true, deleteFlag = false) => {
+            if (customId) {
+              if (deleteFlag) {
+                this._dirtyCustomFeatures[customId] = { id: customId, delete: true };
+                this._selectedCustomFeatureId = null;
+                this._selectedCustomBoxMeta = null;
+                this._hasUnsavedLayout = true;
+                if (rerender) this._render();
+                return;
+              }
+              const prevCf = this._dirtyCustomFeatures[customId] || {};
+              const polyEl = fGrp.querySelector(":scope > polygon");
+              const livePts = polyEl ? polyEl.getAttribute("points") : null;
+              const livePoly = polyEl ? this._parseSvgPolygonPoints(polyEl) : null;
+              this._dirtyCustomFeatures[customId] = {
+                ...prevCf,
+                id: customId,
+                type: featKey,
+                zone: fGrp.getAttribute("data-zone") || prevCf.zone || "main",
+                x: Math.round(nx),
+                y: Math.round(ny),
+                width: Math.round(nw),
+                height: Math.round(nh),
+                ...(isStairs || isOpening ? { rotation: ((Math.round(Number(nrot || 0) / 90) * 90) % 360 + 360) % 360 } : {}),
+                ...(livePts && livePoly ? { points: livePts, polygon: livePoly } : {}),
+                label: fGrp.getAttribute("data-label") ?? prevCf.label ?? (isStairs ? "Stairs" : isOpening ? featKey : "CUSTOM ZONE"),
+                ...(featKey === "box" ? {
+                  color: fGrp.getAttribute("data-color") || prevCf.color || "#22d3ee",
+                  border_style: fGrp.getAttribute("data-border-style") || prevCf.border_style || "dashed",
+                } : {}),
+              };
+              this._hasUnsavedLayout = true;
+              this._selectedCustomFeatureId = customId;
+              this._selectedRoomFeature = null;
+              this._mergeableRoomTarget = !isStairs && !isOpening ? this._findOverlappingRoomForCustomBox(svgEl, customId) : null;
+              if (rerender) this._render();
+              return;
+            }
+            if (!parentRoom) return;
+            const rRect = parentRoom.querySelector(".room-box, .room-rect, .room-polygon");
+            const rHdr = parentRoom.querySelector(".room-header, .room-label");
+            const prevDirty = this._dirtyRooms[roomId] || {};
+            this._dirtyRooms[roomId] = {
+              ...prevDirty,
+              id: roomId,
+              x: prevDirty.x ?? Math.round(parseFloat(rRect?.getAttribute("x") || 0)),
+              y: prevDirty.y ?? Math.round(parseFloat(rRect?.getAttribute("y") || 0)),
+              width: prevDirty.width ?? Math.round(parseFloat(rRect?.getAttribute("width") || 160)),
+              height: prevDirty.height ?? Math.round(parseFloat(rRect?.getAttribute("height") || 120)),
+              name: prevDirty.name || rHdr?.textContent?.trim() || this._capabilityMap?.areas?.[roomId]?.name || roomId,
+              features: {
+                ...(prevDirty.features || {}),
+                [featStorageKey]: deleteFlag
+                  ? { delete: true }
+                  : {
+                    x: Math.round(nx),
+                    y: Math.round(ny),
+                    ...(!isPolyFeat ? { width: Math.round(nw), height: Math.round(nh) } : {}),
+                    ...(isStairs ? { rotation: ((Math.round(Number(nrot || 0) / 90) * 90) % 360 + 360) % 360 } : {}),
+                  },
+              },
+            };
+            if (deleteFlag) {
+              this._selectedRoomFeature = null;
+            }
+            this._hasUnsavedLayout = true;
+            const saveBtn = root.querySelector("#btn-save-layout");
+            if (saveBtn) saveBtn.textContent = "💾 Save Changes *";
+            if (rerender) this._render();
+          };
+
+          // For selected custom features OR any selected existing room feature (stairs, deck, pool, porch), show controls
+          if (isSelectedCustom || isSelectedRoomFeat) {
+            const fRect = fGrp.querySelector(":scope > rect");
+            const fPoly = fGrp.querySelector(":scope > polygon");
+            let curFx = parseFloat(fGrp.getAttribute("data-x") || fRect?.getAttribute("x") || 0);
+            let curFy = parseFloat(fGrp.getAttribute("data-y") || fRect?.getAttribute("y") || 0);
+            let curFw = parseFloat(fGrp.getAttribute("data-width") || fRect?.getAttribute("width") || (isStairs ? 44 : isOpening ? 36 : 160));
+            let curFh = parseFloat(fGrp.getAttribute("data-height") || fRect?.getAttribute("height") || (isStairs ? 28 : isOpening ? 12 : 100));
+            let polyBox = null;
+            if (fPoly) {
+              const pPts = this._parseSvgPolygonPoints(fPoly);
+              if (pPts && pPts.length >= 3) {
+                const px0 = Math.min(...pPts.map((p) => p[0]));
+                const py0 = Math.min(...pPts.map((p) => p[1]));
+                polyBox = { x: px0, y: py0, w: Math.max(40, Math.max(...pPts.map((p) => p[0])) - px0), h: Math.max(24, Math.max(...pPts.map((p) => p[1])) - py0) };
+              }
+              fPoly.setAttribute("stroke", "#f59e0b");
+              fPoly.setAttribute("stroke-width", "2");
+            }
+            const curRot = isStairs
+              ? this._detectStairsRotation(fGrp)
+              : isOpening
+                ? ((Math.round(Number(fGrp.getAttribute("data-rotation") || 0) / 90) * 90) % 360 + 360) % 360
+                : 0;
+            if (fRect) {
+              fRect.setAttribute("stroke", "#f59e0b");
+              fRect.setAttribute("stroke-width", isOpening ? "1.5" : "2");
+              if (isOpening) fRect.setAttribute("stroke-dasharray", "3 2");
+            }
+            const ns = "http://www.w3.org/2000/svg";
+            let delCirc = null;
+            let delTxt = null;
+            let rotCirc = null;
+            let rotTxt = null;
+            const ctrlBox = polyBox
+              ? polyBox
+              : isOpening && fRect
+                ? {
+                  x: parseFloat(fRect.getAttribute("x") || curFx),
+                  y: parseFloat(fRect.getAttribute("y") || curFy),
+                  w: parseFloat(fRect.getAttribute("width") || curFw),
+                  h: parseFloat(fRect.getAttribute("height") || curFh),
+                }
+                : { x: curFx, y: curFy, w: curFw, h: curFh };
+
+            // Delete pill (top-right, ALL custom features AND existing room features: porch, deck, pool, stairs)
+            {
+              const delGrp = document.createElementNS(ns, "g");
+              delGrp.setAttribute("class", "custom-feat-control");
+              delGrp.style.cursor = "pointer";
+              delCirc = document.createElementNS(ns, "circle");
+              delCirc.setAttribute("cx", String(ctrlBox.x + ctrlBox.w));
+              delCirc.setAttribute("cy", String(ctrlBox.y));
+              delCirc.setAttribute("r", "9");
+              delCirc.setAttribute("fill", "#ef4444");
+              delCirc.setAttribute("stroke", "#ffffff");
+              delCirc.setAttribute("stroke-width", "1.5");
+              delTxt = document.createElementNS(ns, "text");
+              delTxt.setAttribute("x", String(ctrlBox.x + ctrlBox.w));
+              delTxt.setAttribute("y", String(ctrlBox.y + 3.5));
+              delTxt.setAttribute("text-anchor", "middle");
+              delTxt.setAttribute("fill", "#ffffff");
+              delTxt.setAttribute("font-size", "10");
+              delTxt.setAttribute("font-weight", "800");
+              delTxt.textContent = "✕";
+              delGrp.appendChild(delCirc);
+              delGrp.appendChild(delTxt);
+              delGrp.onpointerdown = (de) => { de.preventDefault(); de.stopPropagation(); };
+              delGrp.onclick = (de) => {
+                de.preventDefault();
+                de.stopPropagation();
+                persistFeatureState(curFx, curFy, curFw, curFh, curRot, true, true);
+              };
+              fGrp.appendChild(delGrp);
+            }
+
+            // Rotate 90° pill (top-left, all stairs + all doors & windows)
+            if (isStairs || isOpening) {
+              const rotGrp = document.createElementNS(ns, "g");
+              rotGrp.setAttribute("class", "custom-feat-control");
+              rotGrp.style.cursor = "pointer";
+              rotCirc = document.createElementNS(ns, "circle");
+              rotCirc.setAttribute("cx", String(ctrlBox.x));
+              rotCirc.setAttribute("cy", String(ctrlBox.y));
+              rotCirc.setAttribute("r", "9");
+              rotCirc.setAttribute("fill", "#0ea5e9");
+              rotCirc.setAttribute("stroke", "#ffffff");
+              rotCirc.setAttribute("stroke-width", "1.5");
+              rotTxt = document.createElementNS(ns, "text");
+              rotTxt.setAttribute("x", String(ctrlBox.x));
+              rotTxt.setAttribute("y", String(ctrlBox.y + 3.5));
+              rotTxt.setAttribute("text-anchor", "middle");
+              rotTxt.setAttribute("fill", "#ffffff");
+              rotTxt.setAttribute("font-size", "10");
+              rotTxt.setAttribute("font-weight", "800");
+              rotTxt.textContent = "↻";
+              rotGrp.appendChild(rotCirc);
+              rotGrp.appendChild(rotTxt);
+              rotGrp.onpointerdown = (re) => { re.preventDefault(); re.stopPropagation(); };
+              rotGrp.onclick = (re) => {
+                re.preventDefault();
+                re.stopPropagation();
+                if (isOpening) {
+                  const nextRot = featKey === "window" ? ((curRot + 90) % 180) : ((curRot + 90) % 360);
+                  this._renderOpeningInsideGroup(fGrp, featKey, curFx, curFy, curFw, nextRot);
+                  persistFeatureState(curFx, curFy, curFw, curFh, nextRot, true);
+                  return;
+                }
+                const nextRot = (curRot + 90) % 360;
+                const cx = curFx + curFw / 2;
+                const cy = curFy + curFh / 2;
+                const nextW = curFh;
+                const nextH = curFw;
+                const nextX = Math.max(20, Math.round((cx - nextW / 2) / 5) * 5);
+                const nextY = Math.max(20, Math.round((cy - nextH / 2) / 5) * 5);
+                this._renderStairsInsideGroup(fGrp, nextX, nextY, nextW, nextH, nextRot);
+                persistFeatureState(nextX, nextY, nextW, nextH, nextRot, true);
+              };
+              fGrp.appendChild(rotGrp);
+            }
+
+            // Endpoint length resize handle for Doors & Windows
+            if (isOpening) {
+              const isVert = curRot % 180 === 90;
+              const endX = isVert ? curFx : curFx + curFw;
+              const endY = isVert ? curFy + curFw : curFy;
+              const lenHandle = document.createElementNS(ns, "rect");
+              lenHandle.setAttribute("class", "custom-feat-control");
+              lenHandle.setAttribute("x", String(endX - 6));
+              lenHandle.setAttribute("y", String(endY - 6));
+              lenHandle.setAttribute("width", "12");
+              lenHandle.setAttribute("height", "12");
+              lenHandle.setAttribute("rx", "3");
+              lenHandle.setAttribute("fill", "#f59e0b");
+              lenHandle.setAttribute("stroke", "#0f172a");
+              lenHandle.setAttribute("stroke-width", "1.5");
+              lenHandle.style.cursor = isVert ? "ns-resize" : "ew-resize";
+              lenHandle.onpointerdown = (re) => {
+                re.preventDefault();
+                re.stopPropagation();
+                const startPt = getSvgPoint(svgEl, re.clientX, re.clientY);
+                const startLen = curFw;
+                try { lenHandle.setPointerCapture(re.pointerId); } catch (_) { }
+                const onLenMove = (rme) => {
+                  const curPt = getSvgPoint(svgEl, rme.clientX, rme.clientY);
+                  const delta = isVert ? (curPt.y - startPt.y) : (curPt.x - startPt.x);
+                  const newLen = Math.max(20, Math.min(180, Math.round((startLen + delta) / 2) * 2));
+                  curFw = newLen;
+                  curFh = featKey === "window" ? 12 : newLen;
+                  this._renderOpeningInsideGroup(fGrp, featKey, curFx, curFy, newLen, curRot);
+                  const liveHit = fGrp.querySelector("rect.opening-hitbox");
+                  if (liveHit) {
+                    liveHit.setAttribute("stroke", "#f59e0b");
+                    liveHit.setAttribute("stroke-width", "1.5");
+                    liveHit.setAttribute("stroke-dasharray", "3 2");
+                  }
+                  const nxEnd = isVert ? curFx : curFx + newLen;
+                  const nyEnd = isVert ? curFy + newLen : curFy;
+                  lenHandle.setAttribute("x", String(nxEnd - 6));
+                  lenHandle.setAttribute("y", String(nyEnd - 6));
+                  if (coordsHud) {
+                    coordsHud.textContent = `📐 ${featKey.toUpperCase()} Length: ${newLen}px`;
+                  }
+                };
+                const onLenUp = (rue) => {
+                  window.removeEventListener("pointermove", onLenMove);
+                  window.removeEventListener("pointerup", onLenUp);
+                  try { if (rue && rue.pointerId !== undefined) lenHandle.releasePointerCapture(rue.pointerId); } catch (_) { }
+                  persistFeatureState(curFx, curFy, curFw, curFh, curRot, true);
+                };
+                window.addEventListener("pointermove", onLenMove);
+                window.addEventListener("pointerup", onLenUp);
+              };
+              fGrp.appendChild(lenHandle);
+            }
+
+            // 4-corner resize handles (nw, ne, sw, se) for +Box, +Stairs, and rectangular room features (pool, deck, upper_porch, stairs)
+            if (!isOpening && !isPolyFeat) {
+            const cornerDefs = [
+              { key: "nw", cursor: "nwse-resize" },
+              { key: "ne", cursor: "nesw-resize" },
+              { key: "sw", cursor: "nesw-resize" },
+              { key: "se", cursor: "nwse-resize" },
+            ];
+            const minW = isStairs ? 24 : 60;
+            const minH = isStairs ? 20 : 24;
+            const handleEls = {};
+            const syncHandlePositions = (bx, by, bw, bh) => {
+              if (handleEls.nw) { handleEls.nw.setAttribute("x", String(bx - 6)); handleEls.nw.setAttribute("y", String(by - 6)); }
+              if (handleEls.ne) { handleEls.ne.setAttribute("x", String(bx + bw - 6)); handleEls.ne.setAttribute("y", String(by - 6)); }
+              if (handleEls.sw) { handleEls.sw.setAttribute("x", String(bx - 6)); handleEls.sw.setAttribute("y", String(by + bh - 6)); }
+              if (handleEls.se) { handleEls.se.setAttribute("x", String(bx + bw - 6)); handleEls.se.setAttribute("y", String(by + bh - 6)); }
+              if (delCirc && delTxt) {
+                delCirc.setAttribute("cx", String(bx + bw));
+                delCirc.setAttribute("cy", String(by));
+                delTxt.setAttribute("x", String(bx + bw));
+                delTxt.setAttribute("y", String(by + 3.5));
+              }
+              if (rotCirc && rotTxt) {
+                rotCirc.setAttribute("cx", String(bx));
+                rotCirc.setAttribute("cy", String(by));
+                rotTxt.setAttribute("x", String(bx));
+                rotTxt.setAttribute("y", String(by + 3.5));
+              }
+            };
+
+            cornerDefs.forEach(({ key, cursor }) => {
+              // Avoid overlapping rotate pill (nw on stairs) or delete pill (ne on all selectable features)
+              if (isStairs && key === "nw") return;
+              if (key === "ne") return;
+              const resHandle = document.createElementNS(ns, "rect");
+              resHandle.setAttribute("class", "custom-feat-control");
+              resHandle.setAttribute("width", "12");
+              resHandle.setAttribute("height", "12");
+              resHandle.setAttribute("rx", "3");
+              resHandle.setAttribute("fill", "#f59e0b");
+              resHandle.setAttribute("stroke", "#0f172a");
+              resHandle.setAttribute("stroke-width", "1.5");
+              resHandle.style.cursor = cursor;
+              handleEls[key] = resHandle;
+              resHandle.onpointerdown = (re) => {
+                re.preventDefault();
+                re.stopPropagation();
+                const startPt = getSvgPoint(svgEl, re.clientX, re.clientY);
+                const startX = curFx;
+                const startY = curFy;
+                const startW = curFw;
+                const startH = curFh;
+                try { resHandle.setPointerCapture(re.pointerId); } catch (_) { }
+                const onResMove = (rme) => {
+                  const curPt = getSvgPoint(svgEl, rme.clientX, rme.clientY);
+                  const dx = curPt.x - startPt.x;
+                  const dy = curPt.y - startPt.y;
+                  let nx = startX;
+                  let ny = startY;
+                  let nw = startW;
+                  let nh = startH;
+                  if (key === "se" || key === "ne") {
+                    nw = Math.max(minW, Math.round((startW + dx) / 5) * 5);
+                  } else {
+                    const propX = Math.min(startX + startW - minW, Math.round((startX + dx) / 5) * 5);
+                    nx = propX;
+                    nw = startX + startW - nx;
+                  }
+                  if (key === "se" || key === "sw") {
+                    nh = Math.max(minH, Math.round((startH + dy) / 5) * 5);
+                  } else {
+                    const propY = Math.min(startY + startH - minH, Math.round((startY + dy) / 5) * 5);
+                    ny = propY;
+                    nh = startY + startH - ny;
+                  }
+                  curFx = nx;
+                  curFy = ny;
+                  curFw = nw;
+                  curFh = nh;
+                  if (isStairs) {
+                    this._renderStairsInsideGroup(fGrp, nx, ny, nw, nh, curRot);
+                    const liveRect = fGrp.querySelector("rect.stairs-step");
+                    if (liveRect) {
+                      liveRect.setAttribute("stroke", "#f59e0b");
+                      liveRect.setAttribute("stroke-width", "2");
+                    }
+                  } else {
+                    this._positionRoomFeatureSvg(fGrp, featKey, nx, ny, nw, nh);
+                  }
+                  syncHandlePositions(nx, ny, nw, nh);
+                  if (coordsHud) {
+                    coordsHud.textContent = `📐 ${featKey.replace("_", " ").toUpperCase()} ${nw}×${nh} (${nx}, ${ny})`;
+                  }
+                };
+                const onResUp = (rue) => {
+                  window.removeEventListener("pointermove", onResMove);
+                  window.removeEventListener("pointerup", onResUp);
+                  try { if (rue && rue.pointerId !== undefined) resHandle.releasePointerCapture(rue.pointerId); } catch (_) { }
+                  persistFeatureState(curFx, curFy, curFw, curFh, curRot, true);
+                };
+                window.addEventListener("pointermove", onResMove);
+                window.addEventListener("pointerup", onResUp);
+              };
+              fGrp.appendChild(resHandle);
+            });
+            syncHandlePositions(curFx, curFy, curFw, curFh);
+            }
+          }
+
           fGrp.onclick = (e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (customId) {
+              const overlapRoom = !isStairs && !isOpening ? this._findOverlappingRoomForCustomBox(svgEl, customId) : null;
+              const changed =
+                this._selectedCustomFeatureId !== customId ||
+                this._selectedRoomFeature !== null ||
+                this._mergeableRoomTarget?.id !== overlapRoom?.id;
+              this._selectedCustomFeatureId = customId;
+              this._selectedCustomBoxMeta = featKey === "box"
+                ? {
+                  label: fGrp.getAttribute("data-label") || "BOX",
+                  color: fGrp.getAttribute("data-color") || "#22d3ee",
+                  border_style: fGrp.getAttribute("data-border-style") || "dashed",
+                }
+                : null;
+              this._selectedRoomFeature = null;
+              this._mergeableRoomTarget = overlapRoom;
+              this._selectedEditorRoomId = null;
+              if (changed) this._render();
+            } else if (roomId) {
+              const changed =
+                !this._selectedRoomFeature ||
+                this._selectedRoomFeature.roomId !== roomId ||
+                this._selectedRoomFeature.featKey !== featStorageKey;
+              this._selectedRoomFeature = { roomId, featKey: featStorageKey };
+              this._selectedCustomFeatureId = null;
+              this._selectedCustomBoxMeta = null;
+              this._mergeableRoomTarget = null;
+              this._selectedEditorRoomId = null;
+              if (changed) this._render();
+            }
           };
           fGrp.onpointerdown = (e) => {
+            if (e.target && e.target.closest && e.target.closest(".custom-feat-control")) return;
             e.preventDefault();
             e.stopPropagation();
             const fRect = fGrp.querySelector("rect");
             const startFx = parseFloat(fGrp.getAttribute("data-x") || fRect?.getAttribute("x") || 0);
             const startFy = parseFloat(fGrp.getAttribute("data-y") || fRect?.getAttribute("y") || 0);
+            const startFw = parseFloat(fGrp.getAttribute("data-width") || fRect?.getAttribute("width") || (isStairs ? 44 : isOpening ? 36 : 160));
+            const startFh = parseFloat(fGrp.getAttribute("data-height") || fRect?.getAttribute("height") || (isStairs ? 28 : isOpening ? 12 : 100));
+            const startRot = isStairs
+              ? this._detectStairsRotation(fGrp)
+              : isOpening
+                ? Number(fGrp.getAttribute("data-rotation") || 0)
+                : 0;
             const startPt = getSvgPoint(svgEl, e.clientX, e.clientY);
+            let moved = false;
             fGrp.style.cursor = "grabbing";
             try { fGrp.setPointerCapture(e.pointerId); } catch (_) { }
 
@@ -8127,7 +9446,8 @@ class OtisCompanionCard extends HTMLElement {
               const curPt = getSvgPoint(svgEl, me.clientX, me.clientY);
               const nfx = Math.round((startFx + (curPt.x - startPt.x)) / 5) * 5;
               const nfy = Math.round((startFy + (curPt.y - startPt.y)) / 5) * 5;
-              this._positionRoomFeatureSvg(fGrp, featKey, nfx, nfy);
+              if (nfx !== startFx || nfy !== startFy) moved = true;
+              this._positionRoomFeatureSvg(fGrp, featKey, nfx, nfy, startFw, startFh, startRot);
               if (coordsHud) {
                 coordsHud.style.display = "block";
                 coordsHud.textContent = `📐 ${featKey.replace("_", " ").toUpperCase()} X: ${nfx}, Y: ${nfy}`;
@@ -8141,25 +9461,9 @@ class OtisCompanionCard extends HTMLElement {
               fGrp.style.cursor = "grab";
               const finalFx = parseFloat(fGrp.getAttribute("data-x") || startFx);
               const finalFy = parseFloat(fGrp.getAttribute("data-y") || startFy);
-              const rRect = parentRoom.querySelector(".room-box, .room-rect");
-              const rHdr = parentRoom.querySelector(".room-header, .room-label");
-              const prevDirty = this._dirtyRooms[roomId] || {};
-              this._dirtyRooms[roomId] = {
-                ...prevDirty,
-                id: roomId,
-                x: prevDirty.x ?? Math.round(parseFloat(rRect?.getAttribute("x") || 0)),
-                y: prevDirty.y ?? Math.round(parseFloat(rRect?.getAttribute("y") || 0)),
-                width: prevDirty.width ?? Math.round(parseFloat(rRect?.getAttribute("width") || 160)),
-                height: prevDirty.height ?? Math.round(parseFloat(rRect?.getAttribute("height") || 120)),
-                name: prevDirty.name || rHdr?.textContent?.trim() || this._capabilityMap?.areas?.[roomId]?.name || roomId,
-                features: {
-                  ...(prevDirty.features || {}),
-                  [featKey]: { x: Math.round(finalFx), y: Math.round(finalFy) },
-                },
-              };
-              this._hasUnsavedLayout = true;
-              const saveBtn = root.querySelector("#btn-save-layout");
-              if (saveBtn) saveBtn.textContent = "💾 Save Changes *";
+              if (moved) {
+                persistFeatureState(finalFx, finalFy, startFw, startFh, startRot, Boolean(customId || isStairs));
+              }
             };
 
             window.addEventListener("pointermove", onFeatMove);
@@ -8171,17 +9475,42 @@ class OtisCompanionCard extends HTMLElement {
         if (this._selectedEditorRoomId) {
           const selGrp = svgEl.querySelector(`.room-group[data-area-id="${this._selectedEditorRoomId}"]`);
           if (selGrp) {
-            const rect = selGrp.querySelector(".room-box, .room-rect");
+            const rect = selGrp.querySelector(".room-box, .room-rect, .room-polygon");
             if (rect) {
               rect.style.stroke = "var(--otis-primary)";
               rect.style.strokeWidth = "2.5";
               rect.style.strokeDasharray = "4,4";
 
+              const _getShapeBounds = (el) => {
+                const poly = (el.tagName || "").toLowerCase() === "polygon" ? this._parseSvgPolygonPoints(el) : null;
+                if (poly && poly.length >= 3) {
+                  const xs = poly.map((p) => p[0]);
+                  const ys = poly.map((p) => p[1]);
+                  const x0 = Math.min(...xs);
+                  const y0 = Math.min(...ys);
+                  return {
+                    x: x0,
+                    y: y0,
+                    width: Math.max(60, Math.max(...xs) - x0),
+                    height: Math.max(50, Math.max(...ys) - y0),
+                    poly,
+                  };
+                }
+                return {
+                  x: parseFloat(el.getAttribute("x") || 0),
+                  y: parseFloat(el.getAttribute("y") || 0),
+                  width: parseFloat(el.getAttribute("width") || 160),
+                  height: parseFloat(el.getAttribute("height") || 120),
+                  poly: null,
+                };
+              };
+
               const dirty = this._dirtyRooms[this._selectedEditorRoomId];
-              const rx = dirty ? dirty.x : parseFloat(rect.getAttribute("x") || 0);
-              const ry = dirty ? dirty.y : parseFloat(rect.getAttribute("y") || 0);
-              const rw = dirty ? dirty.width : parseFloat(rect.getAttribute("width") || 160);
-              const rh = dirty ? dirty.height : parseFloat(rect.getAttribute("height") || 120);
+              const initShape = _getShapeBounds(rect);
+              const rx = dirty ? dirty.x : initShape.x;
+              const ry = dirty ? dirty.y : initShape.y;
+              const rw = dirty ? dirty.width : initShape.width;
+              const rh = dirty ? dirty.height : initShape.height;
 
               // Blueprint boundary detection for clamping
               const planGroup = selGrp.closest("[data-plan]") || selGrp.closest(".floor-zone") || svgEl;
@@ -8365,7 +9694,23 @@ class OtisCompanionCard extends HTMLElement {
                 <circle class="room-resize-handle" data-handle="w" cx="${rx}" cy="${ry + rh / 2}" r="6" />
               `;
 
-              const updateRoomElements = (nx, ny, nw, nh, areaName) => {
+              const updateRoomElements = (nx, ny, nw, nh, areaName, basePoly = null, baseBox = null) => {
+                let updatedPoly = null;
+                let updatedPoints = null;
+                if ((rect.tagName || "").toLowerCase() === "polygon") {
+                  const srcPoly = basePoly || this._parseSvgPolygonPoints(rect);
+                  const srcBox = baseBox || _getShapeBounds(rect);
+                  if (srcPoly && srcPoly.length >= 3 && srcBox.width > 0 && srcBox.height > 0) {
+                    const sx = nw / srcBox.width;
+                    const sy = nh / srcBox.height;
+                    updatedPoly = srcPoly.map(([px, py]) => [
+                      Math.round((nx + (px - srcBox.x) * sx) * 10) / 10,
+                      Math.round((ny + (py - srcBox.y) * sy) * 10) / 10,
+                    ]);
+                    updatedPoints = updatedPoly.map((p) => `${p[0]},${p[1]}`).join(" ");
+                    rect.setAttribute("points", updatedPoints);
+                  }
+                }
                 rect.setAttribute("x", nx);
                 rect.setAttribute("y", ny);
                 rect.setAttribute("width", nw);
@@ -8452,6 +9797,7 @@ class OtisCompanionCard extends HTMLElement {
                   width: Math.round(nw),
                   height: Math.round(nh),
                   name: cleanName,
+                  ...(updatedPoly && updatedPoints ? { polygon: updatedPoly, points: updatedPoints } : {}),
                 };
                 this._hasUnsavedLayout = true;
                 const saveBtn = root.querySelector("#btn-save-layout");
@@ -8465,17 +9811,15 @@ class OtisCompanionCard extends HTMLElement {
                 e.preventDefault();
                 e.stopPropagation();
                 const p = getSvgPoint(svgEl, e.clientX, e.clientY);
-                const curX = parseFloat(rect.getAttribute("x") || 0);
-                const curY = parseFloat(rect.getAttribute("y") || 0);
-                const curW = parseFloat(rect.getAttribute("width") || 160);
-                const curH = parseFloat(rect.getAttribute("height") || 120);
+                const shp = _getShapeBounds(rect);
                 this._resizingHandle = {
                   type: "move",
                   startPoint: p,
-                  initX: curX,
-                  initY: curY,
-                  initW: curW,
-                  initH: curH,
+                  initX: shp.x,
+                  initY: shp.y,
+                  initW: shp.width,
+                  initH: shp.height,
+                  initPoly: shp.poly,
                   minX, maxX, minY, maxY,
                 };
                 try { rect.setPointerCapture(e.pointerId); } catch (_) { }
@@ -8493,7 +9837,15 @@ class OtisCompanionCard extends HTMLElement {
                 const snapped = snapCoordinates(nx, ny, this._resizingHandle.initW, this._resizingHandle.initH, true);
                 nx = Math.max(minX, Math.min(snapped.x, maxX - this._resizingHandle.initW));
                 ny = Math.max(minY, Math.min(snapped.y, maxY - this._resizingHandle.initH));
-                updateRoomElements(nx, ny, this._resizingHandle.initW, this._resizingHandle.initH);
+                updateRoomElements(
+                  nx,
+                  ny,
+                  this._resizingHandle.initW,
+                  this._resizingHandle.initH,
+                  null,
+                  this._resizingHandle.initPoly,
+                  { x: this._resizingHandle.initX, y: this._resizingHandle.initY, width: this._resizingHandle.initW, height: this._resizingHandle.initH }
+                );
               };
 
               rect.onpointerup = (e) => {
@@ -8518,17 +9870,15 @@ class OtisCompanionCard extends HTMLElement {
                   e.stopPropagation();
                   const p = getSvgPoint(svgEl, e.clientX, e.clientY);
                   const handleType = handle.getAttribute("data-handle");
-                  const curX = parseFloat(rect.getAttribute("x") || 0);
-                  const curY = parseFloat(rect.getAttribute("y") || 0);
-                  const curW = parseFloat(rect.getAttribute("width") || 160);
-                  const curH = parseFloat(rect.getAttribute("height") || 120);
+                  const shp = _getShapeBounds(rect);
                   this._resizingHandle = {
                     type: handleType,
                     startPoint: p,
-                    initX: curX,
-                    initY: curY,
-                    initW: curW,
-                    initH: curH,
+                    initX: shp.x,
+                    initY: shp.y,
+                    initW: shp.width,
+                    initH: shp.height,
+                    initPoly: shp.poly,
                     minX, maxX, minY, maxY,
                   };
                   try { handle.setPointerCapture(e.pointerId); } catch (_) { }
@@ -8592,7 +9942,15 @@ class OtisCompanionCard extends HTMLElement {
                   nw = Math.max(60, Math.min(snapped.width, maxX - nx));
                   nh = Math.max(50, Math.min(snapped.height, maxY - ny));
 
-                  updateRoomElements(nx, ny, nw, nh);
+                  updateRoomElements(
+                    nx,
+                    ny,
+                    nw,
+                    nh,
+                    null,
+                    this._resizingHandle.initPoly,
+                    { x: initX, y: initY, width: initW, height: initH }
+                  );
                 };
 
                 handle.onpointerup = (e) => {
@@ -8844,9 +10202,26 @@ class OtisCompanionCard extends HTMLElement {
         nh = Math.max(50, Math.min(nh, maxY - ny));
 
         // Update SVG DOM directly without re-rendering to prevent snap-back
+        let appliedPoly = null;
+        let appliedPoints = null;
         if (selGrp) {
-          const rect = selGrp.querySelector(".room-box, .room-rect");
+          const rect = selGrp.querySelector(".room-box, .room-rect, .room-polygon");
           if (rect) {
+            if ((rect.tagName || "").toLowerCase() === "polygon") {
+              const oldPoly = this._parseSvgPolygonPoints(rect);
+              if (oldPoly && oldPoly.length >= 3) {
+                const ox0 = Math.min(...oldPoly.map((p) => p[0]));
+                const oy0 = Math.min(...oldPoly.map((p) => p[1]));
+                const ow0 = Math.max(1, Math.max(...oldPoly.map((p) => p[0])) - ox0);
+                const oh0 = Math.max(1, Math.max(...oldPoly.map((p) => p[1])) - oy0);
+                appliedPoly = oldPoly.map(([px, py]) => [
+                  Math.round((nx + ((px - ox0) / ow0) * nw) * 10) / 10,
+                  Math.round((ny + ((py - oy0) / oh0) * nh) * 10) / 10,
+                ]);
+                appliedPoints = appliedPoly.map((p) => `${p[0]},${p[1]}`).join(" ");
+                rect.setAttribute("points", appliedPoints);
+              }
+            }
             rect.setAttribute("x", nx);
             rect.setAttribute("y", ny);
             rect.setAttribute("width", nw);
@@ -8965,6 +10340,7 @@ class OtisCompanionCard extends HTMLElement {
           width: nw,
           height: nh,
           name: newName || areaName,
+          ...(appliedPoly && appliedPoints ? { polygon: appliedPoly, points: appliedPoints } : {}),
           ...(Array.isArray(newSubzones) ? { sub_zones: newSubzones } : {}),
         };
         this._hasUnsavedLayout = true;
@@ -9016,10 +10392,37 @@ class OtisCompanionCard extends HTMLElement {
         this._recalculatingFloorplan = true;
         this._render();
         try {
+          // Persist any pending editor additions/deletions/moves before recalculating so nothing is lost
+          const badgesPayload = Object.values(this._dirtyBadges || {});
+          const roomsPayload = Object.values(this._dirtyRooms || {});
+          const customFeaturesPayload = Object.values(this._dirtyCustomFeatures || {});
+          const canvasSizePayload = this._dirtyCanvasSize;
+          if (
+            badgesPayload.length > 0 ||
+            roomsPayload.length > 0 ||
+            customFeaturesPayload.length > 0 ||
+            canvasSizePayload
+          ) {
+            const svcPayload = { badges: badgesPayload, rooms: roomsPayload };
+            if (customFeaturesPayload.length > 0) svcPayload.custom_features = customFeaturesPayload;
+            if (canvasSizePayload) svcPayload.canvas_size = canvasSizePayload;
+            await this._hass.callService(
+              "otis_ai",
+              "update_floorplan_layout",
+              svcPayload,
+              undefined,
+              true,
+              true
+            );
+          }
           await this._hass.callService("otis_ai", "recalculate_floorplan", {
             preserve_custom_pins: true,
           });
           this._dirtyBadges = {};
+          this._dirtyRooms = {};
+          this._dirtyCustomFeatures = {};
+          this._dirtyCanvasSize = null;
+          this._selectedCustomFeatureId = null;
           this._hasUnsavedLayout = false;
           this._floorplanSvg = null;
           await this._fetchData(true);
@@ -9213,17 +10616,27 @@ class OtisCompanionCard extends HTMLElement {
         }
         const badgesPayload = Object.values(this._dirtyBadges);
         const roomsPayload = Object.values(this._dirtyRooms);
-        if (badgesPayload.length === 0 && roomsPayload.length === 0) {
+        const customFeaturesPayload = Object.values(this._dirtyCustomFeatures || {});
+        const canvasSizePayload = this._dirtyCanvasSize;
+        if (
+          badgesPayload.length === 0 &&
+          roomsPayload.length === 0 &&
+          customFeaturesPayload.length === 0 &&
+          !canvasSizePayload
+        ) {
           this._showToast("No layout changes to save.");
           return;
         }
         this._savingLayout = true;
         this._render();
         try {
+          const svcPayload = { badges: badgesPayload, rooms: roomsPayload };
+          if (customFeaturesPayload.length > 0) svcPayload.custom_features = customFeaturesPayload;
+          if (canvasSizePayload) svcPayload.canvas_size = canvasSizePayload;
           const res = await this._hass.callService(
             "otis_ai",
             "update_floorplan_layout",
-            { badges: badgesPayload, rooms: roomsPayload },
+            svcPayload,
             undefined,
             true,
             true
@@ -9233,6 +10646,9 @@ class OtisCompanionCard extends HTMLElement {
             this._showToast(data.message || "Floor plan layout saved & synced to Command Center!");
             this._dirtyBadges = {};
             this._dirtyRooms = {};
+            this._dirtyCustomFeatures = {};
+            this._dirtyCanvasSize = null;
+            this._selectedCustomFeatureId = null;
             this._hasUnsavedLayout = false;
             if (data.url) {
               await this._loadFloorplanSvg(data.url);
@@ -9250,6 +10666,389 @@ class OtisCompanionCard extends HTMLElement {
         }
       };
     }
+
+    // Add Independent Stairs / Box & Canvas Resize Controls
+    const _computeSpawnCenter = (zone) => {
+      const svgEl = root.querySelector("#floorplan-viewport svg");
+      const targetPlan = svgEl?.querySelector(zone === "upper" ? "#plan-upper" : "#plan-ground");
+      const rawVb = targetPlan?.getAttribute("data-viewbox") || svgEl?.getAttribute("viewBox") || "0 0 1300 1080";
+      const vb = rawVb.trim().split(/[\s,]+/).map(Number);
+      const stagger = (Object.keys(this._dirtyCustomFeatures || {}).length % 5) * 20;
+      if (vb.length === 4 && vb.every(Number.isFinite)) {
+        return {
+          x: Math.round((vb[0] + vb[2] / 2 + stagger) / 5) * 5,
+          y: Math.round((vb[1] + vb[3] / 2 + stagger) / 5) * 5,
+        };
+      }
+      return { x: 520 + stagger, y: 360 + stagger };
+    };
+    const btnAddStairs = root.querySelector("#btn-add-custom-stairs");
+    if (btnAddStairs) {
+      btnAddStairs.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this._dirtyCustomFeatures) this._dirtyCustomFeatures = {};
+        const zone = this._selectedFloorZone === "upper" ? "upper" : "main";
+        const pt = _computeSpawnCenter(zone);
+        const fid = `cf_stairs_${Date.now()}`;
+        this._dirtyCustomFeatures[fid] = {
+          id: fid,
+          type: "stairs",
+          zone,
+          x: Math.max(60, pt.x - 22),
+          y: Math.max(60, pt.y - 14),
+          width: 44,
+          height: 28,
+          label: "Stairs",
+        };
+        this._selectedCustomFeatureId = fid;
+        this._selectedEditorRoomId = null;
+        this._hasUnsavedLayout = true;
+        this._showToast("Added draggable stairs — drag to place, then click Save Changes.");
+        this._render();
+      };
+    }
+    const btnAddBox = root.querySelector("#btn-add-custom-box");
+    if (btnAddBox) {
+      btnAddBox.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this._dirtyCustomFeatures) this._dirtyCustomFeatures = {};
+        const zone = this._selectedFloorZone === "upper" ? "upper" : "main";
+        const pt = _computeSpawnCenter(zone);
+        const fid = `cf_box_${Date.now()}`;
+        this._dirtyCustomFeatures[fid] = {
+          id: fid,
+          type: "box",
+          zone,
+          x: Math.max(60, pt.x - 80),
+          y: Math.max(60, pt.y - 50),
+          width: 160,
+          height: 100,
+          label: "BOX",
+        };
+        this._selectedCustomFeatureId = fid;
+        this._mergeableRoomTarget = null;
+        this._selectedEditorRoomId = null;
+        this._hasUnsavedLayout = true;
+        this._showToast("Added resizable box — drag onto a room to merge into an L-shape, or drag corner to resize.");
+        this._render();
+      };
+    }
+    const btnAddDoor = root.querySelector("#btn-add-custom-door");
+    if (btnAddDoor) {
+      btnAddDoor.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this._dirtyCustomFeatures) this._dirtyCustomFeatures = {};
+        const zone = this._selectedFloorZone === "upper" ? "upper" : "main";
+        const pt = _computeSpawnCenter(zone);
+        const fid = `cf_door_${Date.now()}`;
+        this._dirtyCustomFeatures[fid] = {
+          id: fid,
+          type: "door",
+          zone,
+          x: Math.max(60, pt.x - 18),
+          y: Math.max(60, pt.y),
+          width: 36,
+          height: 36,
+          rotation: 0,
+          label: "door",
+        };
+        this._selectedCustomFeatureId = fid;
+        this._selectedRoomFeature = null;
+        this._mergeableRoomTarget = null;
+        this._selectedEditorRoomId = null;
+        this._hasUnsavedLayout = true;
+        this._showToast("Added door — drag onto any wall, click ↻ to rotate, or drag handle to resize.");
+        this._render();
+      };
+    }
+    const btnAddWindow = root.querySelector("#btn-add-custom-window");
+    if (btnAddWindow) {
+      btnAddWindow.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this._dirtyCustomFeatures) this._dirtyCustomFeatures = {};
+        const zone = this._selectedFloorZone === "upper" ? "upper" : "main";
+        const pt = _computeSpawnCenter(zone);
+        const fid = `cf_win_${Date.now()}`;
+        this._dirtyCustomFeatures[fid] = {
+          id: fid,
+          type: "window",
+          zone,
+          x: Math.max(60, pt.x - 24),
+          y: Math.max(60, pt.y),
+          width: 48,
+          height: 12,
+          rotation: 0,
+          label: "window",
+        };
+        this._selectedCustomFeatureId = fid;
+        this._selectedRoomFeature = null;
+        this._mergeableRoomTarget = null;
+        this._selectedEditorRoomId = null;
+        this._hasUnsavedLayout = true;
+        this._showToast("Added window — drag onto any wall, click ↻ to rotate, or drag handle to resize.");
+        this._render();
+      };
+    }
+    const btnMergeBox = root.querySelector("#btn-merge-custom-box");
+    if (btnMergeBox) {
+      btnMergeBox.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const customId = this._selectedCustomFeatureId;
+        const svgEl = root.querySelector("#floorplan-viewport svg");
+        if (!customId || !svgEl) return;
+        const target = this._findOverlappingRoomForCustomBox(svgEl, customId) || this._mergeableRoomTarget;
+        if (!target || !target.id) {
+          this._showToast("Move the box so it overlaps or touches a room or another box first.", true);
+          return;
+        }
+        const fGrp = svgEl.querySelector(`.custom-feature[data-custom-id="${customId}"]`);
+        if (!fGrp) return;
+        const fShape = fGrp.querySelector(":scope > rect, :scope > polygon");
+        const boxRect = {
+          x: parseFloat(fGrp.getAttribute("data-x") || fShape?.getAttribute("x") || 0),
+          y: parseFloat(fGrp.getAttribute("data-y") || fShape?.getAttribute("y") || 0),
+          width: parseFloat(fGrp.getAttribute("data-width") || fShape?.getAttribute("width") || 0),
+          height: parseFloat(fGrp.getAttribute("data-height") || fShape?.getAttribute("height") || 0),
+        };
+
+        if (target.kind === "box") {
+          const oGrp = svgEl.querySelector(`.custom-feature[data-custom-id="${target.id}"]`);
+          if (!oGrp) return;
+          const oShape = oGrp.querySelector(":scope > rect, :scope > polygon");
+          const existingPoly = this._parseSvgPolygonPoints(oShape);
+          const merged = this._computeOrthogonalPolygonUnion(existingPoly, boxRect);
+          if (!merged) {
+            this._showToast("Could not merge boxes — ensure they overlap or touch cleanly.", true);
+            return;
+          }
+          const prevTarget = this._dirtyCustomFeatures[target.id] || {};
+          this._dirtyCustomFeatures[target.id] = {
+            ...prevTarget,
+            id: target.id,
+            type: "box",
+            zone: oGrp.getAttribute("data-zone") || prevTarget.zone || "main",
+            x: merged.x,
+            y: merged.y,
+            width: merged.width,
+            height: merged.height,
+            polygon: merged.polygon,
+            points: merged.points,
+            label_x: merged.label_x,
+            label_y: merged.label_y,
+            label: oGrp.getAttribute("data-label") ?? prevTarget.label ?? target.name ?? "BOX",
+            color: oGrp.getAttribute("data-color") || prevTarget.color || "#22d3ee",
+            border_style: oGrp.getAttribute("data-border-style") || prevTarget.border_style || "dashed",
+          };
+          this._dirtyCustomFeatures[customId] = { id: customId, delete: true };
+          this._selectedCustomFeatureId = target.id;
+          this._selectedCustomBoxMeta = {
+            label: this._dirtyCustomFeatures[target.id].label,
+            color: this._dirtyCustomFeatures[target.id].color,
+            border_style: this._dirtyCustomFeatures[target.id].border_style,
+          };
+          this._mergeableRoomTarget = null;
+          this._selectedEditorRoomId = null;
+          this._hasUnsavedLayout = true;
+          this._showToast(`Merged box into "${target.name}" — click Save Changes to persist!`);
+          this._render();
+          return;
+        }
+
+        const rGrp = svgEl.querySelector(`.room-group[data-area-id="${target.id}"]`);
+        if (!rGrp) return;
+        const rBox = rGrp.querySelector(".room-box, .room-rect, .room-polygon");
+        const existingPoly = this._parseSvgPolygonPoints(rBox);
+        const merged = this._computeOrthogonalPolygonUnion(existingPoly, boxRect);
+        if (!merged) {
+          this._showToast("Could not merge box with room — ensure they overlap cleanly.", true);
+          return;
+        }
+        const prevDirty = this._dirtyRooms[target.id] || {};
+        this._dirtyRooms[target.id] = {
+          ...prevDirty,
+          id: target.id,
+          name: prevDirty.name || target.name,
+          x: merged.x,
+          y: merged.y,
+          width: merged.width,
+          height: merged.height,
+          polygon: merged.polygon,
+          points: merged.points,
+          label_x: merged.label_x,
+          label_y: merged.label_y,
+        };
+        this._dirtyCustomFeatures[customId] = { id: customId, delete: true };
+        this._selectedCustomFeatureId = null;
+        this._mergeableRoomTarget = null;
+        this._selectedEditorRoomId = target.id;
+        this._hasUnsavedLayout = true;
+        this._showToast(`Merged box into ${target.name} — click Save Changes to persist!`);
+        this._render();
+      };
+    }
+    const fpBoxLabel = root.querySelector("#fp-box-label");
+    const fpBoxColor = root.querySelector("#fp-box-color");
+    const fpBoxBorder = root.querySelector("#fp-box-border-style");
+    const _handleBoxStyleUpdate = () => {
+      const sid = this._selectedCustomFeatureId;
+      if (!sid) return;
+      const svgEl = root.querySelector("#floorplan-viewport svg");
+      const fGrp = svgEl?.querySelector(`.custom-feature[data-custom-id="${sid}"]`);
+      const prevCf = this._dirtyCustomFeatures[sid] || {};
+      const newLabel = fpBoxLabel ? String(fpBoxLabel.value || "") : (prevCf.label ?? "BOX");
+      const rawColor = fpBoxColor ? String(fpBoxColor.value || "#22d3ee") : (prevCf.color || "#22d3ee");
+      const newColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : "#22d3ee";
+      const newBorder = fpBoxBorder ? String(fpBoxBorder.value || "dashed") : (prevCf.border_style || "dashed");
+      const fRect = fGrp?.querySelector(":scope > rect, :scope > polygon");
+      const fTxt = fGrp?.querySelector(":scope > text");
+      if (fGrp) {
+        fGrp.setAttribute("data-label", newLabel);
+        fGrp.setAttribute("data-color", newColor);
+        fGrp.setAttribute("data-border-style", newBorder);
+      }
+      if (fRect) {
+        fRect.setAttribute("fill", newColor);
+        fRect.setAttribute("fill-opacity", "0.16");
+        fRect.setAttribute("stroke", newColor);
+        if (newBorder === "dashed") fRect.setAttribute("stroke-dasharray", "4 2");
+        else if (newBorder === "dotted") fRect.setAttribute("stroke-dasharray", "1.5 2.5");
+        else fRect.removeAttribute("stroke-dasharray");
+      }
+      if (fTxt) {
+        fTxt.setAttribute("fill", newColor);
+        fTxt.textContent = newLabel.toUpperCase();
+      }
+      this._selectedCustomBoxMeta = { label: newLabel, color: newColor, border_style: newBorder };
+      this._dirtyCustomFeatures[sid] = {
+        ...prevCf,
+        id: sid,
+        type: "box",
+        zone: fGrp?.getAttribute("data-zone") || prevCf.zone || "main",
+        x: Math.round(parseFloat(fGrp?.getAttribute("data-x") || fRect?.getAttribute("x") || prevCf.x || 400)),
+        y: Math.round(parseFloat(fGrp?.getAttribute("data-y") || fRect?.getAttribute("y") || prevCf.y || 250)),
+        width: Math.round(parseFloat(fGrp?.getAttribute("data-width") || fRect?.getAttribute("width") || prevCf.width || 160)),
+        height: Math.round(parseFloat(fGrp?.getAttribute("data-height") || fRect?.getAttribute("height") || prevCf.height || 100)),
+        label: newLabel,
+        color: newColor,
+        border_style: newBorder,
+      };
+      this._hasUnsavedLayout = true;
+      const saveBtn = root.querySelector("#btn-save-layout");
+      if (saveBtn) saveBtn.textContent = "💾 Save Changes *";
+    };
+    if (fpBoxLabel) fpBoxLabel.oninput = _handleBoxStyleUpdate;
+    if (fpBoxColor) fpBoxColor.oninput = _handleBoxStyleUpdate;
+    if (fpBoxBorder) fpBoxBorder.onchange = _handleBoxStyleUpdate;
+
+    const fpCanvasW = root.querySelector("#fp-canvas-width");
+    const fpCanvasH = root.querySelector("#fp-canvas-height");
+    const _handleCanvasResize = () => {
+      const rawW = Number(fpCanvasW?.value);
+      const rawH = Number(fpCanvasH?.value);
+      if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 300 || rawH < 300) return;
+      const w = Math.max(900, Math.min(3200, Math.round(rawW)));
+      const h = Math.max(600, Math.min(3200, Math.round(rawH)));
+      this._dirtyCanvasSize = { width: w, height: h };
+      this._fpCanvasSize = { width: w, height: h };
+      this._hasUnsavedLayout = true;
+      const svgEl = root.querySelector("#floorplan-viewport svg");
+      const canvasEl = root.querySelector("#floorplan-canvas");
+      if (svgEl) {
+        this._applyCustomCanvasSizeToSvg(svgEl, w, h, canvasEl);
+        updateWallPositions();
+        updatePinPositions();
+      }
+      const saveBtn = root.querySelector("#btn-save-layout");
+      if (saveBtn) saveBtn.textContent = "💾 Save Changes *";
+    };
+    if (fpCanvasW) {
+      fpCanvasW.oninput = _handleCanvasResize;
+      fpCanvasW.onchange = _handleCanvasResize;
+    }
+    if (fpCanvasH) {
+      fpCanvasH.oninput = _handleCanvasResize;
+      fpCanvasH.onchange = _handleCanvasResize;
+    }
+
+    // Add Room from Home Assistant Area Modal
+    const btnOpenAddRoom = root.querySelector("#btn-open-add-room");
+    if (btnOpenAddRoom) {
+      btnOpenAddRoom.onclick = () => {
+        this._addRoomModalOpen = true;
+        this._addRoomFilter = "";
+        this._addRoomZone = this._selectedFloorZone === "upper" ? "upper" : this._selectedFloorZone === "outdoor" ? "outdoor" : "main";
+        this._render();
+      };
+    }
+    const closeAddRoomModal = () => {
+      this._addRoomModalOpen = false;
+      this._addRoomFilter = "";
+      this._render();
+    };
+    const addRoomCloseBtn = root.querySelector("#add-room-close-btn");
+    if (addRoomCloseBtn) addRoomCloseBtn.onclick = closeAddRoomModal;
+    const addRoomBackdrop = root.querySelector("#add-room-modal-backdrop");
+    if (addRoomBackdrop) {
+      addRoomBackdrop.onclick = (e) => {
+        if (e.target === addRoomBackdrop) closeAddRoomModal();
+      };
+    }
+    const addRoomZoneSel = root.querySelector("#add-room-zone-select");
+    if (addRoomZoneSel) {
+      addRoomZoneSel.onchange = (e) => {
+        this._addRoomZone = String(e.target.value || "main");
+      };
+    }
+    const addRoomSearch = root.querySelector("#add-room-search");
+    if (addRoomSearch) {
+      addRoomSearch.oninput = (e) => {
+        const val = String(e.target.value || "");
+        this._addRoomFilter = val;
+        const pos = e.target.selectionStart ?? val.length;
+        this._render();
+        const nextInp = this.shadowRoot?.querySelector("#add-room-search");
+        if (nextInp) {
+          nextInp.focus();
+          try { nextInp.setSelectionRange(pos, pos); } catch (_) { }
+        }
+      };
+    }
+    root.querySelectorAll(".btn-pick-add-room").forEach((btn) => {
+      btn.onclick = () => {
+        const areaId = btn.getAttribute("data-area-id");
+        const areaName = btn.getAttribute("data-area-name") || areaId;
+        if (!areaId) return;
+        const zone = this._addRoomZone || (this._selectedFloorZone === "upper" ? "upper" : "main");
+        const pt = _computeSpawnCenter(zone);
+        const rw = 180;
+        const rh = 130;
+        const rx = Math.max(60, Math.round((pt.x - rw / 2) / 5) * 5);
+        const ry = Math.max(60, Math.round((pt.y - rh / 2) / 5) * 5);
+        this._dirtyRooms[areaId] = {
+          id: areaId,
+          name: areaName,
+          zone,
+          x: rx,
+          y: ry,
+          width: rw,
+          height: rh,
+          is_new: true,
+        };
+        this._addRoomModalOpen = false;
+        this._addRoomFilter = "";
+        this._selectedEditorRoomId = areaId;
+        this._selectedCustomFeatureId = null;
+        this._selectedRoomFeature = null;
+        this._hasUnsavedLayout = true;
+        this._showToast(`Added "${areaName}" to the floor plan — drag/resize to place, then click Save Changes.`);
+        this._render();
+      };
+    });
 
     // Add Device Pin Modal & Search
     const btnOpenAddMarker = root.querySelector("#btn-open-add-marker");

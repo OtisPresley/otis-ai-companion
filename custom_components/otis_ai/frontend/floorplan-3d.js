@@ -106,12 +106,58 @@ export const floorplanMixin = {
               <button type="button" class="btn-toolbar" id="btn-open-add-marker" style="padding: 4px 9px;" title="Add a device entity pin to the floor plan">
                 ➕ Add Entity
               </button>
-              <button type="button" class="btn-toolbar" id="btn-add-custom-stairs" style="padding: 4px 9px;" title="Add an independent draggable staircase">
+              <button type="button" class="btn-toolbar" id="btn-open-add-room" style="padding: 4px 9px;" title="Add a new room bound to an existing Home Assistant Area">
+                🏠 + Room
+              </button>
+              <button type="button" class="btn-toolbar" id="btn-add-custom-stairs" style="padding: 4px 9px;" title="Add an independent draggable, resizable & rotatable staircase">
                 🪜 + Stairs
               </button>
-              <button type="button" class="btn-toolbar" id="btn-add-custom-box" style="padding: 4px 9px;" title="Add an independent labeled dashed box (e.g. Reading Nook, Patio)">
+              <button type="button" class="btn-toolbar" id="btn-add-custom-box" style="padding: 4px 9px;" title="Add an independent draggable & resizable box (can also be merged into a room)">
                 ⬜ + Box
               </button>
+              <button type="button" class="btn-toolbar" id="btn-add-custom-door" style="padding: 4px 9px;" title="Add a draggable, resizable & rotatable door">
+                🚪 + Door
+              </button>
+              <button type="button" class="btn-toolbar" id="btn-add-custom-window" style="padding: 4px 9px;" title="Add a draggable, resizable & rotatable window">
+                🪟 + Window
+              </button>
+              ${this._selectedCustomFeatureId && this._mergeableRoomTarget
+                ? `
+                  <button type="button" class="btn-toolbar" id="btn-merge-custom-box" style="padding: 4px 10px; background: rgba(16, 185, 129, 0.22); border-color: rgba(16, 185, 129, 0.6); color: #34d399; font-weight: 700;" title="Merge this box into the overlapping room to form an L-shape or custom polygon">
+                    🔗 Merge into ${this._escapeHtml(this._mergeableRoomTarget.name)}
+                  </button>
+                `
+                : ""}
+              ${(() => {
+                const sid = this._selectedCustomFeatureId;
+                if (!sid) return "";
+                const cf = this._dirtyCustomFeatures?.[sid];
+                const isBox = cf ? (cf.type || "box") === "box" : sid.startsWith("cf_box_");
+                if (!isBox) return "";
+                const curLabel = cf?.label ?? this._selectedCustomBoxMeta?.label ?? "BOX";
+                const curColor = /^#[0-9a-fA-F]{3,8}$/.test(String(cf?.color || this._selectedCustomBoxMeta?.color || ""))
+                  ? String(cf?.color || this._selectedCustomBoxMeta?.color)
+                  : "#22d3ee";
+                const curBorder = String(cf?.border_style || this._selectedCustomBoxMeta?.border_style || "dashed");
+                return `
+                  <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 0.72rem; color: var(--otis-text-muted); padding: 2px 6px; border: 1px solid rgba(245,158,11,0.45); border-radius: 6px; background: rgba(15,23,42,0.65);" title="Customize selected Box label, color, and outline">
+                    🎨
+                    <input type="text" id="fp-box-label" value="${this._escapeHtml(curLabel)}" placeholder="Label" style="width: 82px; padding: 2px 5px; font-size: 0.72rem; background: rgba(15,23,42,0.9); color: var(--otis-text); border: 1px solid rgba(56,189,248,0.3); border-radius: 4px;" aria-label="Box Label" />
+                    <input type="color" id="fp-box-color" value="${this._escapeHtml(curColor)}" style="width: 22px; height: 22px; padding: 0; border: none; background: transparent; cursor: pointer;" aria-label="Box Color" />
+                    <select id="fp-box-border-style" style="padding: 2px 4px; font-size: 0.72rem; background: rgba(15,23,42,0.9); color: var(--otis-text); border: 1px solid rgba(56,189,248,0.3); border-radius: 4px;" aria-label="Box Outline Style">
+                      <option value="dashed" ${curBorder === "dashed" ? "selected" : ""}>Dashed</option>
+                      <option value="solid" ${curBorder === "solid" ? "selected" : ""}>Solid</option>
+                      <option value="dotted" ${curBorder === "dotted" ? "selected" : ""}>Dotted</option>
+                    </select>
+                  </span>
+                `;
+              })()}
+              <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 0.72rem; color: var(--otis-text-muted); padding: 2px 6px; border: 1px solid rgba(148,163,184,0.22); border-radius: 6px; background: rgba(15,23,42,0.45);" title="Resize the Floor Plan canvas dimensions (px)">
+                📐
+                <input type="number" id="fp-canvas-width" min="900" max="3200" step="50" value="${Number(this._dirtyCanvasSize?.width || this._fpCanvasSize?.width || 1300)}" style="width: 56px; padding: 2px 4px; font-size: 0.72rem; background: rgba(15,23,42,0.85); color: var(--otis-text); border: 1px solid rgba(56,189,248,0.3); border-radius: 4px;" aria-label="Canvas Width" />
+                ×
+                <input type="number" id="fp-canvas-height" min="600" max="3200" step="50" value="${Number(this._dirtyCanvasSize?.height || this._fpCanvasSize?.height || 1080)}" style="width: 56px; padding: 2px 4px; font-size: 0.72rem; background: rgba(15,23,42,0.85); color: var(--otis-text); border: 1px solid rgba(56,189,248,0.3); border-radius: 4px;" aria-label="Canvas Height" />
+              </span>
               <button type="button" class="btn-modal-primary" id="btn-save-layout" style="padding: 4px 10px; font-size: 0.74rem;" ${this._savingLayout ? "disabled" : ""}>
                 ${this._savingLayout ? `<div class="spinner" style="width: 12px; height: 12px;"></div> Saving...` : (this._hasUnsavedLayout ? "💾 Save Changes *" : "💾 Save Layout")}
               </button>
@@ -182,6 +228,7 @@ export const floorplanMixin = {
               </div>
               ${this._fpCameraPreviewEid ? this._renderCameraPreviewPopover() : ""}
               ${this._editorActive && isAdmin && !isControlOnly && this._selectedEditorRoomId ? this._renderRoomInspector() : ""}
+              ${this._editorActive && isAdmin && !isControlOnly && this._addRoomModalOpen ? this._renderAddRoomModal() : ""}
             </div>
             ${!this._editorActive && this._selectedRoomInfo
             ? `
@@ -257,6 +304,78 @@ export const floorplanMixin = {
             </div>
           `
       }
+      </div>
+    `;
+  },
+
+  _renderAddRoomModal() {
+    const areasObj = this._capabilityMap?.areas || {};
+    const existingIds = new Set();
+    const svg = String(this._floorplanSvg || "");
+    const re = /data-area-id="([^"]+)"/g;
+    let m;
+    while ((m = re.exec(svg)) !== null) {
+      existingIds.add(m[1]);
+    }
+    Object.keys(this._dirtyRooms || {}).forEach((rid) => existingIds.add(rid));
+
+    const filter = String(this._addRoomFilter || "").trim().toLowerCase();
+    const entries = Object.entries(areasObj)
+      .map(([aid, info]) => ({
+        id: aid,
+        name: String(info?.name || aid),
+        entityCount: Array.isArray(info?.entities) ? info.entities.length : 0,
+        mapped: existingIds.has(aid),
+      }))
+      .filter((a) => !filter || a.name.toLowerCase().includes(filter) || a.id.toLowerCase().includes(filter))
+      .sort((a, b) => {
+        if (a.mapped !== b.mapped) return a.mapped ? 1 : -1;
+        return a.name.localeCompare(b.name);
+      });
+
+    const curZone = this._addRoomZone || (this._selectedFloorZone === "upper" ? "upper" : this._selectedFloorZone === "outdoor" ? "outdoor" : "main");
+
+    return `
+      <div class="modal-backdrop" id="add-room-modal-backdrop" style="position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72); z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 16px;">
+        <div class="modal-card" style="width: 100%; max-width: 440px; max-height: 80vh; display: flex; flex-direction: column; background: var(--otis-surface, #0f172a); border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 14px; overflow: hidden; box-shadow: 0 20px 50px rgba(0,0,0,0.6);">
+          <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid rgba(148,163,184,0.18);">
+            <div style="font-weight: 700; font-size: 0.92rem; color: var(--otis-primary);">🏠 Add Room from Home Assistant Area</div>
+            <button type="button" class="btn-toolbar" id="add-room-close-btn" style="padding: 3px 8px;">✕</button>
+          </div>
+          <div style="padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid rgba(148,163,184,0.14);">
+            <div style="display: flex; align-items: center; gap: 8px; font-size: 0.76rem; color: var(--otis-text-muted);">
+              <span>Floor / Zone:</span>
+              <select id="add-room-zone-select" style="flex: 1; padding: 5px 8px; border-radius: 6px; background: rgba(15,23,42,0.9); color: var(--otis-text); border: 1px solid rgba(56,189,248,0.35); font-size: 0.78rem;">
+                <option value="main" ${curZone === "main" ? "selected" : ""}>Ground / Main Floor</option>
+                <option value="upper" ${curZone === "upper" ? "selected" : ""}>Upper Level</option>
+                <option value="outdoor" ${curZone === "outdoor" ? "selected" : ""}>Outdoor / Perimeter</option>
+              </select>
+            </div>
+            <input type="text" id="add-room-search" value="${this._escapeHtml(this._addRoomFilter || "")}" placeholder="Search Home Assistant areas..." style="width: 100%; box-sizing: border-box; padding: 7px 10px; border-radius: 8px; background: rgba(15,23,42,0.9); color: var(--otis-text); border: 1px solid rgba(148,163,184,0.28); font-size: 0.8rem;" />
+          </div>
+          <div style="overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; max-height: 46vh;">
+            ${entries.length === 0
+              ? `<div style="text-align: center; padding: 20px; font-size: 0.8rem; color: var(--otis-text-muted);">No matching Home Assistant areas found.</div>`
+              : entries.map((a) => `
+                  <button
+                    type="button"
+                    class="btn-pick-add-room"
+                    data-area-id="${this._escapeHtml(a.id)}"
+                    data-area-name="${this._escapeHtml(a.name)}"
+                    ${a.mapped ? "disabled" : ""}
+                    style="display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; padding: 9px 12px; border-radius: 8px; border: 1px solid ${a.mapped ? "rgba(148,163,184,0.16)" : "rgba(56,189,248,0.32)"}; background: ${a.mapped ? "rgba(15,23,42,0.35)" : "rgba(14,165,233,0.1)"}; color: ${a.mapped ? "var(--otis-text-muted)" : "var(--otis-text)"}; cursor: ${a.mapped ? "not-allowed" : "pointer"}; opacity: ${a.mapped ? "0.6" : "1"};"
+                  >
+                    <div>
+                      <div style="font-weight: 700; font-size: 0.82rem;">${this._escapeHtml(a.name)}</div>
+                      <div style="font-size: 0.7rem; color: var(--otis-text-muted);">${this._escapeHtml(a.id)} • ${a.entityCount} entities</div>
+                    </div>
+                    <span style="font-size: 0.68rem; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: ${a.mapped ? "rgba(148,163,184,0.16)" : "rgba(16,185,129,0.2)"}; color: ${a.mapped ? "#94a3b8" : "#34d399"};">
+                      ${a.mapped ? "On Plan" : "+ Add"}
+                    </span>
+                  </button>
+                `).join("")}
+          </div>
+        </div>
       </div>
     `;
   },

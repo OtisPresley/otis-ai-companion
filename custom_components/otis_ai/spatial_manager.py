@@ -455,11 +455,12 @@ class SpatialGraphManager:
         self,
         room_bounds: dict[str, dict[str, Any]],
         stair_rooms: set[str] | None = None,
+        passage_connections: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
-        """Re-evaluate spatial adjacency connections from live floorplan room geometry."""
+        """Re-evaluate spatial adjacency connections strictly from verified walkthrough passages or flush doorways."""
         if not self._loaded:
             await self.async_load()
-        if not isinstance(room_bounds, dict) or not room_bounds:
+        if (not isinstance(room_bounds, dict) or not room_bounds) and not passage_connections:
             return await self.async_get_graph()
 
         area_reg = ar.async_get(self.hass)
@@ -467,7 +468,7 @@ class SpatialGraphManager:
         lookup = build_area_lookup_map(existing_areas)
 
         resolved_rooms: list[dict[str, Any]] = []
-        for raw_id, rb in room_bounds.items():
+        for raw_id, rb in (room_bounds or {}).items():
             if not isinstance(rb, dict):
                 continue
             aid = resolve_area_identifier(str(raw_id), lookup) or str(raw_id)
@@ -495,6 +496,37 @@ class SpatialGraphManager:
                 seen_pairs.add(pair)
                 new_conns.append({"area_1": pair[0], "area_2": pair[1], "type": ctype})
 
+        # 0. Authoritative passage-only mode: when walkthrough / door solver verified real physical passages,
+        # NEVER invent connections across solid drywall partitions or fallback grid gaps!
+        if isinstance(passage_connections, list) and len(passage_connections) > 0:
+            for pc in passage_connections:
+                if not isinstance(pc, dict):
+                    continue
+                ra1 = resolve_area_identifier(str(pc.get("area_1") or ""), lookup) or str(pc.get("area_1") or "")
+                ra2 = resolve_area_identifier(str(pc.get("area_2") or ""), lookup) or str(pc.get("area_2") or "")
+                ctype = str(pc.get("type") or "door").lower()
+                if ctype not in ("open", "door", "stairs"):
+                    ctype = "door"
+                _add_conn(ra1, ra2, ctype)
+
+            # Ensure any registered floorplan room with 0 passage edges attaches only to its same-floor circulation hub
+            connected_now = {c["area_1"] for c in new_conns} | {c["area_2"] for c in new_conns}
+            ground_hub = next((r["id"] for r in resolved_rooms if r["floor"] == "ground" and any(k in r["raw_id"] for k in ("foyer", "great", "living", "hall"))), None)
+            upper_hub = next((r["id"] for r in resolved_rooms if r["floor"] == "upper" and any(k in r["raw_id"] for k in ("hall", "landing", "corridor"))), None)
+            for r in resolved_rooms:
+                if r["id"] not in connected_now:
+                    hub = upper_hub if r["floor"] == "upper" else ground_hub
+                    if hub and hub != r["id"]:
+                        _add_conn(r["id"], hub, "door")
+
+            self._connections = new_conns
+            await self.async_save()
+            _LOGGER.info(
+                "Re-evaluated spatial adjacency graph from verified walkthrough passages (%d connections)",
+                len(self._connections),
+            )
+            return await self.async_get_graph()
+
         def _infer_type(r1: dict[str, Any], r2: dict[str, Any]) -> str:
             names = {r1["raw_id"], r2["raw_id"]}
             if any("great" in n or "living" in n or "kitchen" in n or "dining" in n or "hall" in n for n in names):
@@ -504,8 +536,8 @@ class SpatialGraphManager:
                     return "open"
             return "door"
 
-        # 1. Shared-wall / touching-boundary adjacency on each floor
-        tol = 16.0
+        # 1. Flush shared-wall adjacency (tol=6.0px so 16px grid gaps are NEVER falsely connected!)
+        tol = 6.0
         min_overlap = 24.0
         for i in range(len(resolved_rooms)):
             r1 = resolved_rooms[i]

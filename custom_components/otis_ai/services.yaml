@@ -159,6 +159,16 @@ update_floorplan_layout:
       description: List of area/room IDs to delete and remove from the vector floor plan.
       selector:
         object:
+    custom_features:
+      name: Custom Architectural Features
+      description: Independent draggable stairs or labeled boxes placed on the floor plan.
+      selector:
+        object:
+    canvas_size:
+      name: Canvas Size
+      description: Optional custom SVG floor plan canvas dimensions ({width, height}).
+      selector:
+        object:
 
 pin_floorplan_entity:
   name: Pin Floor Plan Entity

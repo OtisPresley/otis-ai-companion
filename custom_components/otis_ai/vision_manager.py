@@ -26,7 +26,6 @@ except ImportError:
 
 from .const import (
     DOMAIN,
-    CONF_GEMINI_API_KEY,
     CONF_CAMERA_STREAM_STRATEGY,
     CAMERA_STRATEGY_MANAGED_PROXY,
     CAMERA_STRATEGY_HIGH_EFFICIENCY,
@@ -1409,40 +1408,20 @@ class VisionPresenceManager:
             "audit": audit_entry,
         }
 
-    def _get_gemini_api_key(self) -> str | None:
-        """Retrieve Gemini API key from Otis AI's own config entry or options."""
-        if hasattr(self.hass, "data") and isinstance(self.hass.data, dict):
-            otis_data = self.hass.data.get(DOMAIN, {})
-            if isinstance(otis_data, dict):
-                for v in otis_data.values():
-                    if isinstance(v, dict) and "data" in v:
-                        entry_cfg = v.get("data", {})
-                        if isinstance(entry_cfg, dict) and entry_cfg.get(CONF_GEMINI_API_KEY):
-                            return str(entry_cfg[CONF_GEMINI_API_KEY])
-        if hasattr(self.hass, "config_entries") and hasattr(self.hass.config_entries, "async_entries"):
-            try:
-                for entry in self.hass.config_entries.async_entries(DOMAIN):
-                    key = entry.options.get(CONF_GEMINI_API_KEY) or entry.data.get(CONF_GEMINI_API_KEY)
-                    if key:
-                        return str(key)
-            except Exception:
-                pass
-        return None
-
     async def async_detect_snapshot_bbox(
         self,
         image_entity_id: str | None,
         detection_label: str | None = None,
         snapshot_key: str | None = None,
     ) -> dict[str, Any] | None:
-        """Detect normalized [0..1000] bounding box for the referenced person/pet in a snapshot."""
+        """Detect normalized [0..1000] bounding box locally for the referenced person/pet in a snapshot."""
         cache_key = snapshot_key or image_entity_id
         if cache_key and cache_key in self._snapshot_bbox_cache:
             return self._snapshot_bbox_cache[cache_key]
         if not image_entity_id or not self.hass:
             return None
 
-        # 1. Check if entity attributes already expose a bounding box
+        # 1. Check if entity attributes already expose a bounding box (e.g., local Frigate / NVR)
         if hasattr(self.hass, "states") and hasattr(self.hass.states, "get"):
             st = self.hass.states.get(image_entity_id)
             attrs = getattr(st, "attributes", {}) or {}
@@ -1458,7 +1437,7 @@ class VisionPresenceManager:
                 except (ValueError, TypeError):
                     pass
 
-        # 2. Fetch snapshot image bytes via Home Assistant image/camera component
+        # 2. Fetch snapshot image bytes via Home Assistant image/camera component for local-only Vision VLM analysis
         image_bytes: bytes | None = None
         mime_type = "image/jpeg"
         try:
@@ -1492,80 +1471,9 @@ class VisionPresenceManager:
             f"If none is visible, return {{\"box_2d\": null}}."
         )
 
+        # Privacy boundary: camera snapshots never leave the local network; analyze strictly via local_llm_manager
         raw_text: str | None = None
-        # 2a. Prefer Home Assistant's configured ai_task.generate_data service (trying Google first, then other ai_task entities)
-        if hasattr(self.hass, "services") and hasattr(self.hass.services, "has_service") and self.hass.services.has_service("ai_task", "generate_data"):
-            ai_task_eids = sorted(
-                [
-                    st.entity_id
-                    for st in (self.hass.states.async_all() if hasattr(self.hass.states, "async_all") else [])
-                    if st.entity_id.startswith("ai_task.") and str(st.state or "").lower() != "unavailable"
-                ],
-                key=lambda e: 0 if "google" in e.lower() else 1,
-            )
-            domain_prefix = "image" if image_entity_id.startswith("image.") else "camera"
-            for ai_task_eid in ai_task_eids:
-                try:
-                    ai_resp = await self.hass.services.async_call(
-                        "ai_task",
-                        "generate_data",
-                        {
-                            "entity_id": ai_task_eid,
-                            "task_name": "Detect Subject Bounding Box",
-                            "instructions": prompt,
-                            "attachments": [
-                                {
-                                    "media_content_id": f"media-source://{domain_prefix}/{image_entity_id}",
-                                    "media_content_type": mime_type,
-                                }
-                            ],
-                        },
-                        blocking=True,
-                        return_response=True,
-                    )
-                    if isinstance(ai_resp, dict) and ai_resp.get("data") is not None:
-                        raw_text = str(ai_resp["data"])
-                        if raw_text.strip():
-                            break
-                except Exception as ai_err:
-                    _LOGGER.debug("ai_task snapshot bbox detection skipped for %s via %s: %s", image_entity_id, ai_task_eid, ai_err)
-
-        api_key = self._get_gemini_api_key() if not raw_text else None
-        if api_key:
-            try:
-                from homeassistant.helpers.aiohttp_client import async_get_clientsession
-                import json as _json
-
-                session = async_get_clientsession(self.hass)
-                b64_img = base64.b64encode(image_bytes).decode("utf-8")
-                payload = {
-                    "contents": [{
-                        "parts": [
-                            {"text": prompt},
-                            {"inline_data": {"mime_type": mime_type, "data": b64_img}},
-                        ]
-                    }],
-                    "generationConfig": {"temperature": 0.1, "maxOutputTokens": 128},
-                }
-                for model_name in ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.0-flash"):
-                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-                    async with session.post(url, json=payload, timeout=6) as resp:
-                        if resp.status == 200:
-                            data = await resp.json()
-                            cands = data.get("candidates") or []
-                            if cands:
-                                parts = (cands[0].get("content") or {}).get("parts") or []
-                                raw_text = "".join(str(p.get("text") or "") for p in parts).strip()
-                                if raw_text:
-                                    break
-                        elif resp.status in (404, 400):
-                            continue
-                        else:
-                            break
-            except Exception as gem_err:
-                _LOGGER.debug("Gemini snapshot bbox detection failed: %s", gem_err)
-
-        if not raw_text and getattr(self, "local_llm_manager", None) and hasattr(self.local_llm_manager, "async_analyze_vision"):
+        if getattr(self, "local_llm_manager", None) and hasattr(self.local_llm_manager, "async_analyze_vision"):
             try:
                 b64_data = f"data:{mime_type};base64,{base64.b64encode(image_bytes).decode('utf-8')}"
                 v_res = await self.local_llm_manager.async_analyze_vision(

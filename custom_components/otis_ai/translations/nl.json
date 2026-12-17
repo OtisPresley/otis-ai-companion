@@ -40,7 +40,7 @@
           "local_max_tokens": "Max. antwoordtokens voor lokale LLM",
           "camera_stream_strategy": "Camerastreamstrategie",
           "audio_follow_enabled": "Automatische Audio Follow-Me inschakelen",
-          "gemini_api_key": "Gemini API-sleutel (optioneel)"
+          "local_vision_model": "Local Vision VLM Model (100% Local Camera & Walkthrough Analysis)"
         }
       }
     }

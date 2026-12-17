@@ -1266,3 +1266,195 @@ def test_proactive_feed_emits_notify_router_and_best_practices_cards(tmp_path):
     assert "upgrade_best_practices_auto_notify_1" in by_id
     assert by_id["upgrade_best_practices_auto_notify_1"]["action_type"] == "upgrade_best_practices_yaml"
     assert "binary_sensor.otis_presence_kitchen" in by_id["upgrade_best_practices_auto_notify_1"]["action_payload"]["yaml"]
+
+
+def test_intelligent_speaker_auto_discovery_alexa_and_tts_speak(tmp_path):
+    """Verify zero-config speaker auto-discovery prefers occupied rooms, dispatches Alexa natively, and fixes tts.speak."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from custom_components.otis_ai.const import DOMAIN
+    from custom_components.otis_ai.notification_broker import NotificationBroker
+
+    async def _run():
+        hass = _make_hass(tmp_path)
+        hass.services = MagicMock()
+        hass.services.async_services = MagicMock(return_value={"notify": {"alexa_media": {}}})
+        hass.services.has_service = MagicMock(side_effect=lambda d, s: (d, s) == ("notify", "alexa_media"))
+        hass.services.async_call = AsyncMock()
+
+        pm = MagicMock()
+        pm.get_occupied_areas = MagicMock(return_value=["study"])
+        hass.data = {DOMAIN: {"presence_manager": pm}}
+
+        entity_states = {
+            "media_player.alexa_study": SimpleNamespace(entity_id="media_player.alexa_study", state="idle", attributes={}),
+            "media_player.alexa_great_room": SimpleNamespace(entity_id="media_player.alexa_great_room", state="idle", attributes={}),
+            "media_player.great_room_tv": SimpleNamespace(entity_id="media_player.great_room_tv", state="on", attributes={}),
+            "media_player.sonos_kitchen": SimpleNamespace(entity_id="media_player.sonos_kitchen", state="idle", attributes={}),
+            "tts.home_assistant_cloud": SimpleNamespace(entity_id="tts.home_assistant_cloud", state="unknown", attributes={}),
+            "person.jamie": SimpleNamespace(entity_id="person.jamie", state="home", attributes={"friendly_name": "Jamie"}),
+        }
+        hass.states = MagicMock()
+        hass.states.get = MagicMock(side_effect=lambda eid: entity_states.get(eid))
+        hass.states.async_all = MagicMock(side_effect=lambda domain=None: (
+            [v for k, v in entity_states.items() if k.startswith(f"{domain}.")] if domain else list(entity_states.values())
+        ))
+
+        fake_er = MagicMock()
+        area_by_eid = {
+            "media_player.alexa_study": "study",
+            "media_player.alexa_great_room": "great_room",
+            "media_player.sonos_kitchen": "kitchen",
+        }
+        fake_er.async_get = MagicMock(side_effect=lambda eid: SimpleNamespace(area_id=area_by_eid.get(eid), device_id=None))
+
+        rules_mgr = MagicMock()
+        rules_mgr.get_rules = MagicMock(return_value={"announcements_enabled": True, "announcement_tts_player": ""})
+        broker = NotificationBroker(hass, rules_manager=rules_mgr)
+        daytime = datetime(2026, 12, 16, 14, 0)
+
+        # 1. Zero-config: study is occupied -> auto-picks media_player.alexa_study and uses notify.alexa_media announce!
+        with patch("custom_components.otis_ai.notification_broker.er.async_get", return_value=fake_er):
+            res = await broker.async_notify(
+                title="Vacuum Scheduled",
+                message="Starting scheduled vacuum",
+                tts="always",
+                render_banner=False,
+                now=daytime,
+            )
+        assert res["tts_announced"] is True
+        assert any("notify.alexa_media:media_player.alexa_study" in t for t in res["delivered_targets"])
+        alexa_calls = [c for c in hass.services.async_call.call_args_list if c.args[:2] == ("notify", "alexa_media")]
+        assert len(alexa_calls) == 1
+        assert alexa_calls[0].args[2]["target"] == ["media_player.alexa_study"]
+        assert alexa_calls[0].args[2]["data"] == {"type": "announce"}
+
+        # 2. tts.speak with Sonos speaker auto-attaches entity_id='tts.home_assistant_cloud'
+        hass.services.async_call.reset_mock()
+        rules_mgr.get_rules = MagicMock(
+            return_value={
+                "announcements_enabled": True,
+                "announcement_tts_player": "media_player.sonos_kitchen",
+                "announcement_tts_service": "tts.speak",
+            }
+        )
+        res2 = await broker.async_notify(
+            title="Laundry Done",
+            message="Dryer stopped",
+            tts="always",
+            render_banner=False,
+            now=daytime,
+        )
+        assert res2["tts_announced"] is True
+        speak_calls = [c for c in hass.services.async_call.call_args_list if c.args[:2] == ("tts", "speak")]
+        assert len(speak_calls) == 1
+        assert speak_calls[0].args[2]["entity_id"] == "tts.home_assistant_cloud"
+        assert speak_calls[0].args[2]["media_player_entity_id"] == "media_player.sonos_kitchen"
+
+    asyncio.run(_run())
+
+
+def test_matrix_amp_linked_inputs_auto_routes_zones_and_source_without_manual_config():
+    """Verify Control4 `linked_inputs` auto-discovers matrix zones, source name, and restores previous source."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from custom_components.otis_ai.notification_broker import NotificationBroker
+
+    async def _run():
+        linked_inputs = {
+            "Bridge 1": "media_player.bridge_1",
+            "Theater Yamaha Zone 2": "media_player.theater_yamaha_zone_2",
+            "Home Assistant": "media_player.vlc_telnet",
+        }
+        entity_states = {
+            "person.jamie": SimpleNamespace(entity_id="person.jamie", state="home", attributes={"friendly_name": "Jamie"}),
+            "media_player.alexa_study": SimpleNamespace(
+                entity_id="media_player.alexa_study",
+                state="standby",
+                attributes={},
+            ),
+            "media_player.theater_yamaha_zone_2": SimpleNamespace(
+                entity_id="media_player.theater_yamaha_zone_2",
+                state="off",
+                attributes={},
+            ),
+            "media_player.vlc_telnet": SimpleNamespace(
+                entity_id="media_player.vlc_telnet",
+                state="idle",
+                attributes={"volume_level": 0.5},
+            ),
+            "media_player.matrix_amp_1_kitchen": SimpleNamespace(
+                entity_id="media_player.matrix_amp_1_kitchen",
+                state="off",
+                attributes={"source": "Bridge 1", "linked_inputs": linked_inputs},
+            ),
+            "media_player.matrix_amp_1_great_room": SimpleNamespace(
+                entity_id="media_player.matrix_amp_1_great_room",
+                state="on",
+                attributes={"source": "Bridge 1", "linked_inputs": linked_inputs},
+            ),
+            "media_player.matrix_amp_1_patio": SimpleNamespace(
+                entity_id="media_player.matrix_amp_1_patio",
+                state="off",
+                attributes={"source": "Bridge 1", "linked_inputs": linked_inputs},
+            ),
+            "media_player.matrix_amp_1_bedroom": SimpleNamespace(
+                entity_id="media_player.matrix_amp_1_bedroom",
+                state="on",
+                attributes={"source": "Bridge 1", "volume_level": 0.4, "linked_inputs": linked_inputs},
+            ),
+        }
+
+        hass = MagicMock()
+        hass.data = {}
+        hass.states.get = MagicMock(side_effect=lambda eid: entity_states.get(eid))
+        hass.states.async_all = MagicMock(
+            side_effect=lambda domain=None: [
+                st for eid, st in entity_states.items() if domain is None or eid.startswith(f"{domain}.")
+            ]
+        )
+        hass.services.async_call = AsyncMock()
+        hass.services.has_service = MagicMock(return_value=False)
+
+        # Zero-config: no announcement_tts_player, no announcement_zones, no announcement_zone_source_name!
+        # Only bedroom is excluded. Otis should auto-pick media_player.vlc_telnet via linked_inputs,
+        # auto-discover kitchen + great_room zones, route them to "Home Assistant", and restore afterward.
+        rules_mgr = MagicMock()
+        rules_mgr.get_rules = MagicMock(
+            return_value={
+                "announcements_enabled": True,
+                "announcement_tts_player": "",
+                "announcement_zones": [],
+                "announcement_excluded_zones": ["media_player.matrix_amp_1_bedroom"],
+                "announcement_zone_source_name": "",
+                "announcement_restore_state": True,
+            }
+        )
+        broker = NotificationBroker(hass, rules_manager=rules_mgr)
+        daytime = datetime(2026, 12, 16, 14, 0)
+
+        with patch("custom_components.otis_ai.notification_broker.asyncio.sleep", new=AsyncMock()):
+            res = await broker.async_notify(
+                title="Laundry Done",
+                message="The dryer has stopped running",
+                tts="always",
+                render_banner=False,
+                now=daytime,
+            )
+
+        assert res["tts_announced"] is True
+        assert "tts.cloud_say:media_player.vlc_telnet" in res["delivered_targets"]
+        calls = [(c.args[0], c.args[1], c.args[2]) for c in hass.services.async_call.call_args_list]
+        assert ("media_player", "turn_on", {"entity_id": "media_player.matrix_amp_1_kitchen"}) in calls
+        assert ("media_player", "turn_on", {"entity_id": "media_player.matrix_amp_1_patio"}) not in calls
+        assert ("media_player", "select_source", {"entity_id": "media_player.matrix_amp_1_kitchen", "source": "Home Assistant"}) in calls
+        assert ("media_player", "select_source", {"entity_id": "media_player.matrix_amp_1_great_room", "source": "Home Assistant"}) in calls
+        assert ("media_player", "volume_set", {"entity_id": "media_player.matrix_amp_1_bedroom", "volume_level": 0.0}) in calls
+        # Post-flight restore
+        assert ("media_player", "turn_off", {"entity_id": "media_player.matrix_amp_1_kitchen"}) in calls
+        assert ("media_player", "select_source", {"entity_id": "media_player.matrix_amp_1_great_room", "source": "Bridge 1"}) in calls
+        assert ("media_player", "volume_set", {"entity_id": "media_player.matrix_amp_1_bedroom", "volume_level": 0.4}) in calls
+
+    asyncio.run(_run())

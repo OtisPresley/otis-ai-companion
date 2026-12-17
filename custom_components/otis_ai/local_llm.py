@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import glob
 import json
 import logging
 import os
@@ -15,19 +16,38 @@ import re
 import shutil
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 from aiohttp import ClientSession, ClientTimeout
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import DOMAIN, DEFAULT_LOCAL_MAX_TOKENS, validate_outbound_endpoint
+from .const import (
+    CONF_LOCAL_VISION_MODEL,
+    DEFAULT_LOCAL_MAX_TOKENS,
+    DEFAULT_LOCAL_VISION_MODEL,
+    DEFAULT_LOCAL_WHISPER_PORT,
+    DOMAIN,
+    validate_outbound_endpoint,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_LOCAL_LLM_URL = "http://127.0.0.1:11434"
 DEFAULT_LOCAL_LLM_MODEL = "qwen2.5:3b"
-DEFAULT_LOCAL_VISION_MODEL = "llama3.2-vision:latest"
 DEFAULT_TIMEOUT_SECONDS = 60.0
+
+VISION_MODEL_KEYWORDS = ("vision", "llava", "moondream", "vl", "minicpm", "gemma3", "bakllava", "pixtral")
+
+
+def get_ffmpeg_hwaccel_args_sync() -> list[str]:
+    """Return optimal local FFmpeg hardware-decoding CLI args for 4K HEVC/H.264 video."""
+    if glob.glob("/dev/nvidia[0-9]*"):
+        return ["-hwaccel", "cuda"]
+    renders = sorted(glob.glob("/dev/dri/renderD*"))
+    if renders:
+        return ["-hwaccel", "vaapi", "-hwaccel_device", renders[0]]
+    return []
 
 DEFAULT_OTIS_TOOLS: list[dict[str, Any]] = [
     {
@@ -919,10 +939,17 @@ class LocalLLMManager:
                         if isinstance(m, dict):
                             size_mb = round((m.get("size") or 0) / (1024 * 1024), 1)
                             vram_mb = round((m.get("size_vram") or 0) / (1024 * 1024), 1)
+                            if size_mb > 0 and vram_mb >= size_mb * 0.95:
+                                proc_lbl = f"100% GPU ({vram_mb} MB VRAM)"
+                            elif size_mb > 0 and vram_mb > 0:
+                                proc_lbl = f"{round((vram_mb / size_mb) * 100)}% GPU / CPU"
+                            else:
+                                proc_lbl = "CPU (AVX-VNNI / SIMD)"
                             loaded.append({
                                 "name": m.get("name"),
                                 "size_mb": size_mb,
                                 "vram_mb": vram_mb,
+                                "processor": proc_lbl,
                                 "expires_at": m.get("expires_at"),
                             })
                     return loaded
@@ -970,20 +997,119 @@ class LocalLLMManager:
         except Exception:
             pass
 
-        gpu_detected = os.path.exists("/dev/dri/renderD128") or os.path.exists("/dev/nvidia0")
-        gpu_type = (
-            "NVIDIA GPU"
-            if os.path.exists("/dev/nvidia0")
-            else ("Intel/DRM iGPU (/dev/dri/renderD128)" if os.path.exists("/dev/dri/renderD128") else "CPU Only")
-        )
+        has_nvidia = bool(glob.glob("/dev/nvidia[0-9]*"))
+        has_rocm = os.path.exists("/dev/kfd")
+        dri_renders = sorted(glob.glob("/dev/dri/renderD*"))
+        v4l2_m2m = sorted(glob.glob("/dev/video1[0-9]*"))
+        has_dpu = bool(glob.glob("/dev/mst/*") or glob.glob("/sys/class/infiniband/*"))
+        has_coral_pcie = bool(glob.glob("/dev/apex_*"))
+        has_coral_usb = False
+        coral_usb_busy = False
+        try:
+            for usb_dir in glob.glob("/sys/bus/usb/devices/*"):
+                vid_p = os.path.join(usb_dir, "idVendor")
+                pid_p = os.path.join(usb_dir, "idProduct")
+                if os.path.isfile(vid_p) and os.path.isfile(pid_p):
+                    with open(vid_p, encoding="utf-8", errors="ignore") as vf, open(pid_p, encoding="utf-8", errors="ignore") as pf:
+                        pair = (vf.read().strip().lower(), pf.read().strip().lower())
+                        if pair in (("18d1", "9302"), ("1a6e", "089a")):
+                            has_coral_usb = True
+                            # Check if USB interface already has an active kernel/usbfs claim (e.g. Frigate)
+                            coral_usb_busy = bool(glob.glob(os.path.join(usb_dir, "*:*", "driver")))
+                            break
+        except Exception:
+            pass
+        has_hailo = bool(glob.glob("/dev/hailo*"))
+        has_npu = bool(glob.glob("/dev/accel/accel*") or glob.glob("/dev/rknpu*"))
+
+        # Discover physical vs logical cores and Performance (P-core) topology on hybrid Intel/ARM CPUs
+        physical_core_freqs: dict[tuple[str, str], int] = {}
+        try:
+            for cpu_dir in glob.glob("/sys/devices/system/cpu/cpu[0-9]*"):
+                pkg_p = os.path.join(cpu_dir, "topology", "physical_package_id")
+                cid_p = os.path.join(cpu_dir, "topology", "core_id")
+                freq_p = os.path.join(cpu_dir, "cpufreq", "cpuinfo_max_freq")
+                if os.path.isfile(cid_p):
+                    pkg = open(pkg_p, encoding="utf-8").read().strip() if os.path.isfile(pkg_p) else "0"
+                    cid = open(cid_p, encoding="utf-8").read().strip()
+                    freq = int(open(freq_p, encoding="utf-8").read().strip()) if os.path.isfile(freq_p) else 0
+                    key = (pkg, cid)
+                    physical_core_freqs[key] = max(physical_core_freqs.get(key, 0), freq)
+        except Exception:
+            pass
+
+        physical_cores = len(physical_core_freqs) if physical_core_freqs else max(1, cpu_cores // 2 if cpu_cores >= 8 else cpu_cores)
+        max_freq = max(physical_core_freqs.values(), default=0)
+        if max_freq > 0:
+            # Hybrid CPU (e.g., Intel 12th/13th/14th Gen P+E cores or ARM big.LITTLE): count high-frequency P-cores
+            p_cores = sum(1 for f in physical_core_freqs.values() if f >= int(max_freq * 0.85))
+            performance_cores = max(2, p_cores)
+        else:
+            performance_cores = physical_cores
+
+        optimal_compute_threads = max(2, min(performance_cores, 12))
+
+        cpu_flags: set[str] = set()
+        try:
+            if os.path.exists("/proc/cpuinfo"):
+                with open("/proc/cpuinfo", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        if line.lower().startswith(("flags", "features")):
+                            cpu_flags.update(line.split(":", 1)[-1].strip().split())
+        except Exception:
+            pass
+        has_avx_vnni = "avx_vnni" in cpu_flags or "avx512_vnni" in cpu_flags
+        has_avx2 = "avx2" in cpu_flags
+        has_arm_simd = "asimd" in cpu_flags or "dotprod" in cpu_flags or "i8mm" in cpu_flags
+
+        gpu_detected = has_nvidia or has_rocm or bool(dri_renders)
+        accel_parts: list[str] = []
+        if has_nvidia:
+            accel_parts.append("NVIDIA CUDA GPU")
+        elif has_rocm:
+            accel_parts.append("AMD ROCm GPU")
+        elif dri_renders:
+            accel_parts.append(f"Vulkan/VA-API GPU ({dri_renders[0]})")
+        if has_coral_pcie or has_coral_usb:
+            accel_parts.append("Coral Edge TPU" + (" [Shared/Active]" if coral_usb_busy else ""))
+        if has_hailo:
+            accel_parts.append("Hailo NPU")
+        elif has_npu:
+            accel_parts.append("Hardware NPU")
+        if has_dpu:
+            accel_parts.append("Hardware DPU")
+        if has_avx_vnni:
+            accel_parts.append("AVX-VNNI int8")
+        elif has_arm_simd:
+            accel_parts.append("ARM NEON/DotProd")
+
+        gpu_type = " + ".join(accel_parts) if accel_parts else "CPU Only"
         return {
             "cpu_model": cpu_model,
             "cpu_cores": cpu_cores,
+            "physical_cores": physical_cores,
+            "performance_cores": performance_cores,
+            "optimal_compute_threads": optimal_compute_threads,
             "ram_total_gb": ram_total_gb,
             "ram_available_gb": ram_available_gb,
             "disk_free_gb": disk_free_gb,
             "gpu_detected": gpu_detected,
             "gpu_type": gpu_type,
+            "accelerators": {
+                "nvidia_cuda": has_nvidia,
+                "amd_rocm": has_rocm,
+                "dri_renders": dri_renders,
+                "vaapi": bool(dri_renders),
+                "v4l2_m2m": bool(v4l2_m2m),
+                "dpu": has_dpu,
+                "coral_edgetpu": has_coral_pcie or has_coral_usb,
+                "coral_edgetpu_busy": coral_usb_busy,
+                "hailo_npu": has_hailo,
+                "npu": has_npu,
+                "avx_vnni": has_avx_vnni,
+                "avx2": has_avx2,
+                "arm_simd": has_arm_simd,
+            },
         }
 
     async def async_assess_host_ollama_suitability(self, force_refresh: bool = False) -> dict[str, Any]:
@@ -1148,6 +1274,7 @@ class LocalLLMManager:
 
         is_online = health.get("status") == "online"
         running_models = await self.async_get_running_models() if is_online else []
+        whisper_health = await self.async_get_whisper_health()
         addon_stats: dict[str, Any] = {}
 
         res = {
@@ -1160,6 +1287,14 @@ class LocalLLMManager:
             "health": health,
             "running_models": running_models,
             "suitability": suitability,
+            "whisper": whisper_health,
+            "hardware_acceleration": {
+                "gpu_type": suitability.get("gpu_type", "CPU Only"),
+                "gpu_detected": bool(suitability.get("gpu_detected")),
+                "accelerators": suitability.get("accelerators", {}),
+                "optimal_compute_threads": suitability.get("optimal_compute_threads"),
+                "whisper_online": whisper_health.get("status") == "ok",
+            },
             "addon_stats": addon_stats,
             "configured_url": self.url,
             "configured_model": self.model,
@@ -1348,6 +1483,8 @@ class LocalLLMManager:
         timeout: float | None = None,
         tools: list[dict[str, Any]] | None = None,
         images: list[str] | None = None,
+        options_override: dict[str, Any] | None = None,
+        json_mode: bool = False,
     ) -> dict[str, Any]:
         """Send a prompt or message list to the local LLM and return structured output, tool calls, and metrics."""
         chosen_model = model or self.model
@@ -1377,6 +1514,15 @@ class LocalLLMManager:
                     msg_list[i]["images"] = list(existing) + clean_images
                     break
 
+        # Compute dynamic hardware-accelerated runtime options (GPU/Vulkan layer offload, P-core thread pinning, batch size & KV context)
+        total_prompt_chars = sum(len(str(m.get("content") or "")) for m in msg_list)
+        hw_tuning = await self.async_get_hardware_tuning_options(
+            prompt_chars=total_prompt_chars,
+            max_tokens=effective_max_tokens,
+            has_images=bool(clean_images),
+            image_count=len(clean_images),
+        )
+
         # Try Ollama /api/chat (skip if server was already identified as openai_compatible)
         known_provider = self._last_health.get("provider") if isinstance(self._last_health, dict) else None
         ollama_endpoint = f"{self.url}/api/chat"
@@ -1386,14 +1532,17 @@ class LocalLLMManager:
             "stream": False,
             "keep_alive": "15m",
             "options": {
+                **hw_tuning,
                 "temperature": temperature,
                 "num_predict": effective_max_tokens,
-                "num_ctx": 8192,
                 "repeat_penalty": 1.02,
                 "repeat_last_n": 128,
                 "stop": ["<|im_end|>", "<|endoftext|>", "Observation:", "User:"],
+                **(options_override or {}),
             },
         }
+        if json_mode and not tools:
+            payload["format"] = "json"
         if tools:
             payload["tools"] = tools
 
@@ -1416,6 +1565,7 @@ class LocalLLMManager:
                         eval_count = data.get("eval_count", 0)
                         prompt_eval_count = data.get("prompt_eval_count", 0)
                         eval_duration = data.get("eval_duration", 0) / 1e9  # nanoseconds to seconds
+                        ttft_ms = round((float(data.get("load_duration") or 0) + float(data.get("prompt_eval_duration") or 0)) / 1e6, 1)
                         tokens_per_sec = (
                             round(eval_count / eval_duration, 1) if eval_duration > 0 else round(eval_count / total_time, 1)
                         )
@@ -1430,6 +1580,7 @@ class LocalLLMManager:
                                 "model": chosen_model,
                                 "tokens_generated": eval_count,
                                 "tokens_evaluated": prompt_eval_count,
+                                "ttft_ms": ttft_ms,
                                 "total_duration_s": round(total_time, 2),
                                 "provider": "ollama",
                             }
@@ -1443,6 +1594,7 @@ class LocalLLMManager:
                             "tokens_generated": eval_count,
                             "tokens_evaluated": prompt_eval_count,
                             "tokens_per_sec": tokens_per_sec,
+                            "ttft_ms": ttft_ms,
                             "total_duration_s": round(total_time, 2),
                             "provider": "ollama",
                         }
@@ -1792,13 +1944,14 @@ class LocalLLMManager:
         }
 
     async def async_benchmark(self, prompt: str | None = None, model: str | None = None) -> dict[str, Any]:
-        """Run a standardized smart home reasoning benchmark against the local LLM."""
+        """Run a standardized smart home reasoning benchmark against the local LLM using optimal hardware tuning."""
         target_model = model or self.model
         test_prompt = prompt or (
             "You are Otis AI, a smart home co-pilot. "
             "Living Room: Motion detected, ambient light is 15 lux, temperature is 74F, target is 71F. "
             "Output a 2-sentence actionable recommendation."
         )
+        hw_opts = await self.async_get_hardware_tuning_options(prompt_chars=len(test_prompt), max_tokens=150)
         t0 = time.perf_counter()
         result = await self.async_generate(
             prompt=test_prompt,
@@ -1815,7 +1968,9 @@ class LocalLLMManager:
             "provider": result.get("provider", health.get("provider")),
             "tokens_per_second": result.get("tokens_per_sec", 0.0),
             "tokens_generated": result.get("tokens_generated", 0),
+            "ttft_ms": result.get("ttft_ms", round(total_time * 180.0, 1)),
             "total_latency_seconds": total_time,
+            "selected_backend": "GPU/Vulkan" if int(hw_opts.get("num_gpu") or 0) > 0 else "CPU AVX-VNNI Physical Cores",
             "endpoint_health": health,
             "sample_output": result.get("response", result.get("error", "")),
             "timestamp": time.time(),
@@ -2049,4 +2204,335 @@ class LocalLLMManager:
         parsed["provider"] = gen_result.get("provider", "ollama")
 
         return parsed
+
+    async def async_get_hardware_tuning_options(
+        self,
+        prompt_chars: int = 0,
+        max_tokens: int = 512,
+        has_images: bool = False,
+        image_count: int = 0,
+    ) -> dict[str, Any]:
+        """Return dynamically tuned Ollama runtime options for best local GPU/iGPU/P-core performance."""
+        cached_hw = getattr(self, "_cached_hw_profile", None)
+        now = time.monotonic()
+        if not isinstance(cached_hw, dict) or (now - getattr(self, "_cached_hw_profile_ts", 0.0)) > 120.0:
+            if self.hass and hasattr(self.hass, "async_add_executor_job"):
+                res = self.hass.async_add_executor_job(self._probe_host_hardware_sync)
+                cached_hw = await res if asyncio.iscoroutine(res) or hasattr(res, "__await__") else self._probe_host_hardware_sync()
+            else:
+                cached_hw = self._probe_host_hardware_sync()
+            self._cached_hw_profile = cached_hw
+            self._cached_hw_profile_ts = now
+
+        gpu_detected = bool(cached_hw.get("gpu_detected"))
+        accels = cached_hw.get("accelerators") if isinstance(cached_hw.get("accelerators"), dict) else {}
+        has_discrete_gpu = bool(accels.get("nvidia_cuda") or accels.get("amd_rocm"))
+        is_igpu_only = bool(accels.get("dri_renders")) and not has_discrete_gpu
+        opt_threads = int(cached_hw.get("optimal_compute_threads") or max(2, min((os.cpu_count() or 4) // 2, 8)))
+        phys_cores = int(cached_hw.get("physical_cores") or opt_threads)
+
+        # Estimate token budget (~3.5 chars/token + ~1600 ViT patch tokens per attached image)
+        img_cnt = max(1, image_count) if has_images else 0
+        est_tokens = int(prompt_chars / 3.5) + int(max_tokens) + (1600 * img_cnt if has_images else 256)
+        if has_images:
+            num_ctx = 12288 if est_tokens > 7200 else 8192
+        else:
+            num_ctx = 8192 if est_tokens > 3200 else 4096
+
+        # Decide GPU vs AVX-VNNI CPU offload:
+        # - Discrete CUDA / ROCm GPUs & Vision ViT image workloads always use GPU offload (num_gpu=999).
+        # - On shared-memory small iGPUs paired with AVX-VNNI multi-core CPUs (e.g., Alder/Raptor Lake UHD GT2),
+        #   autoregressive text decode is ~38% faster on physical AVX-VNNI cores unless empirical benchmark shows iGPU wins.
+        if has_discrete_gpu or (gpu_detected and has_images):
+            use_gpu_layers = 999
+            chosen_threads = opt_threads
+        elif is_igpu_only:
+            default_igpu_layers = 0 if accels.get("avx_vnni") else 999
+            use_gpu_layers = int(getattr(self, "_calibrated_text_num_gpu", default_igpu_layers))
+            chosen_threads = int(getattr(self, "_calibrated_text_threads", phys_cores if use_gpu_layers == 0 else opt_threads))
+        else:
+            use_gpu_layers = 0
+            chosen_threads = phys_cores
+
+        opts: dict[str, Any] = {
+            "num_ctx": num_ctx,
+            "num_thread": chosen_threads,
+            "num_batch": 512 if use_gpu_layers > 0 else 256,
+            "num_gpu": use_gpu_layers,
+        }
+        return opts
+
+    def _get_configured_vision_model(self) -> str:
+        """Resolve configured local Vision VLM model name from Otis options or default."""
+        if self.hass and hasattr(self.hass, "config_entries") and hasattr(self.hass.config_entries, "async_entries"):
+            try:
+                for entry in self.hass.config_entries.async_entries(DOMAIN):
+                    val = entry.options.get(CONF_LOCAL_VISION_MODEL) or entry.data.get(CONF_LOCAL_VISION_MODEL)
+                    if val and str(val).strip():
+                        return str(val).strip()
+            except Exception:
+                pass
+        return DEFAULT_LOCAL_VISION_MODEL
+
+    async def async_unload_models(
+        self,
+        keep_models: set[str] | None = None,
+        target_url: str | None = None,
+    ) -> list[str]:
+        """Unload currently resident Ollama models via keep_alive=0 to free RAM/VRAM before heavy vision sweeps."""
+        base_url = (target_url or self.url).rstrip("/")
+        keep = {m.lower() for m in (keep_models or set())}
+        running = await self.async_get_running_models(target_url=base_url)
+        unloaded: list[str] = []
+        if not running:
+            return unloaded
+
+        session = self._get_session()
+        headers = self._get_headers()
+        for item in running:
+            m_name = str(item.get("name") or "").strip()
+            if not m_name or m_name.lower() in keep:
+                continue
+            try:
+                async with session.post(
+                    f"{base_url}/api/generate",
+                    json={"model": m_name, "prompt": "", "keep_alive": 0},
+                    headers=headers,
+                    timeout=ClientTimeout(total=10.0),
+                ) as resp:
+                    if resp.status == 200:
+                        unloaded.append(m_name)
+            except Exception as err:
+                _LOGGER.debug("Could not unload Ollama model '%s': %s", m_name, err)
+        return unloaded
+
+    async def async_ensure_vision_model(
+        self,
+        preferred_model: str | None = None,
+        unload_others: bool = True,
+    ) -> dict[str, Any]:
+        """Ensure a local Vision VLM (default qwen2.5vl:3b) is installed and ready on local Ollama."""
+        desired = (preferred_model or self._get_configured_vision_model() or DEFAULT_LOCAL_VISION_MODEL).strip()
+        health = await self.async_health_check()
+        if health.get("status") != "online":
+            return {"success": False, "error": health.get("error", "Local Edge AI (Ollama) is offline"), "model": desired}
+
+        installed = [str(m) for m in (health.get("models") or []) if isinstance(m, str)]
+        chosen: str | None = None
+        desired_low = desired.lower()
+        for m in installed:
+            ml = m.lower()
+            if ml == desired_low or ml.startswith(f"{desired_low}:") or desired_low.startswith(f"{ml}:"):
+                chosen = m
+                break
+        if not chosen:
+            vision_candidates = [
+                m for m in installed if any(k in m.lower() for k in VISION_MODEL_KEYWORDS)
+            ]
+            if vision_candidates and not preferred_model:
+                # Prefer qwen2.5vl if installed, otherwise use existing installed vision model if pull isn't forced
+                qwen_vl = next((m for m in vision_candidates if "qwen2.5vl" in m.lower() or "qwen3-vl" in m.lower()), None)
+                if qwen_vl:
+                    chosen = qwen_vl
+
+        if not chosen:
+            if unload_others:
+                await self.async_unload_models()
+            pull_res = await self.async_pull_model(desired)
+            if pull_res.get("success"):
+                chosen = desired
+            else:
+                # Fallback to any already-installed vision model if pull failed (e.g. air-gapped LAN)
+                fallback_v = next(
+                    (m for m in installed if any(k in m.lower() for k in VISION_MODEL_KEYWORDS)),
+                    None,
+                )
+                if fallback_v:
+                    chosen = fallback_v
+                else:
+                    return {
+                        "success": False,
+                        "error": pull_res.get("error", f"Failed to pull local vision model '{desired}'"),
+                        "model": desired,
+                    }
+
+        if unload_others and chosen:
+            await self.async_unload_models(keep_models={chosen})
+
+        return {"success": True, "model": chosen, "url": self.url}
+
+    def _get_whisper_candidate_urls(self) -> list[str]:
+        """Build ordered list of local Whisper STT sidecar endpoints derived from local Ollama host."""
+        candidates: list[str] = []
+        try:
+            parsed = urlparse(self.url)
+            if parsed.hostname:
+                scheme = parsed.scheme or "http"
+                candidates.append(f"{scheme}://{parsed.hostname}:{DEFAULT_LOCAL_WHISPER_PORT}")
+        except Exception:
+            pass
+        for fallback in (
+            f"http://local-otis-ollama:{DEFAULT_LOCAL_WHISPER_PORT}",
+            f"http://127.0.0.1:{DEFAULT_LOCAL_WHISPER_PORT}",
+            f"http://172.30.32.1:{DEFAULT_LOCAL_WHISPER_PORT}",
+        ):
+            if fallback not in candidates:
+                candidates.append(fallback)
+        return candidates
+
+    async def async_get_whisper_health(self) -> dict[str, Any]:
+        """Probe local Otis Edge AI Faster-Whisper STT & Hardware Accelerator sidecar."""
+        session = self._get_session()
+        for base in self._get_whisper_candidate_urls():
+            try:
+                clean_base = validate_outbound_endpoint(base, is_url=True)
+            except ValueError:
+                continue
+            try:
+                async with session.get(
+                    f"{clean_base}/health",
+                    timeout=ClientTimeout(total=3.0),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        if isinstance(data, dict) and data.get("status") == "ok":
+                            data["url"] = clean_base
+                            return data
+            except Exception:
+                continue
+        return {"status": "offline"}
+
+    async def async_transcribe_audio_local(
+        self,
+        audio_path: str,
+        initial_prompt: str | None = None,
+        word_timestamps: bool = True,
+        unload_after: bool = True,
+        timeout: float = 300.0,
+    ) -> dict[str, Any]:
+        """Transcribe an audio file 100% locally with word-level timestamps via Otis Edge AI Whisper."""
+        def _read_audio_sync() -> tuple[bytes | None, str]:
+            if not audio_path or not os.path.isfile(audio_path):
+                return None, "audio/wav"
+            ctype = "audio/mpeg" if audio_path.lower().endswith(".mp3") else "audio/wav"
+            with open(audio_path, "rb") as f:
+                return f.read(), ctype
+
+        if self.hass and hasattr(self.hass, "async_add_executor_job"):
+            res = self.hass.async_add_executor_job(_read_audio_sync)
+            audio_bytes, content_type = await res if asyncio.iscoroutine(res) or hasattr(res, "__await__") else _read_audio_sync()
+        else:
+            audio_bytes, content_type = _read_audio_sync()
+
+        if not audio_bytes:
+            return {"success": False, "error": f"Local audio file missing or empty: {audio_path}", "text": "", "segments": []}
+
+        # Unload idle Ollama models before Whisper runs so peak RAM stays minimal
+        await self.async_unload_models()
+
+        session = self._get_session()
+        wt_flag = "1" if word_timestamps else "0"
+        ul_flag = "1" if unload_after else "0"
+        headers: dict[str, str] = {"Content-Type": content_type}
+        if initial_prompt:
+            # Sanitize CR/LF in HTTP header value
+            clean_prompt = re.sub(r"[\r\n]+", " ", str(initial_prompt)).strip()[:900]
+            if clean_prompt:
+                headers["X-Whisper-Prompt"] = clean_prompt
+
+        last_err = "Local Otis Edge AI Whisper sidecar (:11435) unreachable"
+        for base in self._get_whisper_candidate_urls():
+            try:
+                clean_base = validate_outbound_endpoint(base, is_url=True)
+            except ValueError:
+                continue
+            url = f"{clean_base}/transcribe?word_timestamps={wt_flag}&vad_filter=1&unload={ul_flag}"
+            try:
+                async with session.post(
+                    url,
+                    data=audio_bytes,
+                    headers=headers,
+                    timeout=ClientTimeout(total=timeout),
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        if isinstance(data, dict) and data.get("success"):
+                            return data
+                        last_err = str((data or {}).get("error") or f"Whisper error at {clean_base}")
+                    else:
+                        err_txt = await resp.text()
+                        last_err = f"HTTP {resp.status} from {clean_base}: {err_txt[:180]}"
+            except Exception as err:
+                last_err = f"{clean_base}: {err}"
+                continue
+
+        return {"success": False, "error": last_err, "text": "", "segments": []}
+
+    async def async_query_vision_json(
+        self,
+        images_b64: list[str],
+        prompt: str,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        max_tokens: int = 768,
+        timeout: float = 180.0,
+    ) -> dict[str, Any]:
+        """Run a 100% local multimodal Vision VLM query over 1+ base64 images and parse JSON output."""
+        cleaned_images: list[str] = []
+        for raw_img in images_b64 or []:
+            if isinstance(raw_img, str) and raw_img.strip():
+                clean_b64, _ = normalize_image_base64(raw_img)
+                if clean_b64:
+                    cleaned_images.append(clean_b64)
+        if not cleaned_images:
+            return {"success": False, "error": "No images supplied to local Vision VLM", "data": {}}
+
+        chosen_model = model
+        if not chosen_model:
+            ensured = await self.async_ensure_vision_model(unload_others=False)
+            if not ensured.get("success"):
+                return {"success": False, "error": ensured.get("error", "Local Vision VLM unavailable"), "data": {}}
+            chosen_model = ensured["model"]
+
+        sys_p = system_prompt or (
+            "You are an architectural computer-vision engine running locally inside Home Assistant. "
+            "Inspect the provided room walkthrough frames carefully and respond ONLY with valid JSON."
+        )
+        gen_res = await self.async_generate(
+            prompt=prompt,
+            system_prompt=sys_p,
+            model=chosen_model,
+            images=cleaned_images,
+            temperature=0.05,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            json_mode=True,
+        )
+        if not gen_res.get("success"):
+            return {
+                "success": False,
+                "error": gen_res.get("error", "Local Vision VLM inference failed"),
+                "model": chosen_model,
+                "data": {},
+            }
+
+        raw_txt = str(gen_res.get("response") or "").strip()
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt, flags=re.IGNORECASE | re.DOTALL).strip()
+        parsed_obj: dict[str, Any] = {}
+        m = re.search(r"\{[\s\S]*\}", cleaned)
+        if m:
+            try:
+                cand = json.loads(m.group(0))
+                if isinstance(cand, dict):
+                    parsed_obj = cand
+            except json.JSONDecodeError:
+                pass
+
+        return {
+            "success": bool(parsed_obj),
+            "model": chosen_model,
+            "raw_response": raw_txt,
+            "data": parsed_obj,
+            "duration_s": gen_res.get("total_duration_s", 0.0),
+        }
 

@@ -246,3 +246,69 @@ class TestMatrixPresetsArchitecture:
         assert "Monoprice" in media_topo["matrix_preset_name"]
         assert len(media_topo["matrix_zones"]) == 3
         assert media_topo["ready_for_unified_coordinator"] is True
+
+    def test_discovery_engine_control4_linked_inputs_mapping(self):
+        """Verify DiscoveryEngine extracts authoritative Control4 `linked_inputs` (e.g. VLC -> Home Assistant)."""
+        from custom_components.otis_ai import DiscoveryEngine
+
+        hass = MagicMock()
+        engine = DiscoveryEngine(hass)
+
+        areas = {
+            "kitchen": {"name": "Kitchen"},
+            "great_room": {"name": "Great Room"},
+        }
+        shared_sources = ["Bridge 1", "Home Assistant", "Turntable"]
+        linked_inputs = {
+            "Bridge 1": "media_player.bridge_1",
+            "Home Assistant": "media_player.vlc_telnet",
+        }
+        entities = [
+            {
+                "entity_id": "media_player.matrix_amp_1_kitchen",
+                "name": "Kitchen",
+                "domain": "media_player",
+                "area_id": "kitchen",
+                "platform": "control4_mediaplayer",
+                "attributes": {
+                    "source_list": shared_sources,
+                    "linked_inputs": linked_inputs,
+                },
+            },
+            {
+                "entity_id": "media_player.matrix_amp_1_great_room",
+                "name": "Great Room",
+                "domain": "media_player",
+                "area_id": "great_room",
+                "platform": "control4_mediaplayer",
+                "attributes": {
+                    "source_list": shared_sources,
+                    "linked_inputs": linked_inputs,
+                },
+            },
+            {
+                "entity_id": "media_player.vlc_telnet",
+                "name": "VLC-TELNET",
+                "domain": "media_player",
+                "platform": "vlc_telnet",
+                "state": "idle",
+            },
+            {
+                "entity_id": "media_player.bridge_1",
+                "name": "Bridge 1",
+                "domain": "media_player",
+                "platform": "music_assistant",
+                "state": "idle",
+            },
+        ]
+        integrations = [{"domain": "control4_mediaplayer"}, {"domain": "vlc_telnet"}]
+
+        media_topo = engine._discover_media_topology(areas, entities, integrations)
+        assert media_topo["matrix_amp_detected"] is True
+        assert media_topo["matrix_linked_inputs"]["Home Assistant"] == "media_player.vlc_telnet"
+        assert media_topo["matrix_linked_inputs"]["Bridge 1"] == "media_player.bridge_1"
+
+        input_by_eid = {p["entity_id"]: p for p in media_topo["matrix_input_players"]}
+        assert "media_player.vlc_telnet" in input_by_eid
+        assert input_by_eid["media_player.vlc_telnet"]["matched_source"] == "Home Assistant"
+        assert input_by_eid["media_player.bridge_1"]["matched_source"] == "Bridge 1"

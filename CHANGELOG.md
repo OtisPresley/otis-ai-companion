@@ -7,6 +7,26 @@ All notable changes to the Otis AI Companion integration are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-17
+
+### ✨ Added
+- **🎥 100% Local 5-Stage Video-to-Floorplan & Architectural Constraint Solver (`video_odometry.py`, `floorplan_solver.py`, `otis_ollama`)**: Embedded offline word-timestamped `faster-whisper` (`small.en` `int8` AVX-VNNI) inside `Otis Edge AI` (`:11435`), full-video 8-FPS hardware-accelerated optical-flow camera odometry (phase-correlation compass heading, 4-quadrant stride divergence, doorway threshold peaks, and staircase ascent/descent intervals), time-aligned multi-wall `1024px` local `qwen2.5vl:3b` inspection, and a constraint-based 2D shared-wall & cross-floor staircase alignment solver.
+- **✏️ Complete Interactive Floor Plan Editor (`floorplan-3d.js`, `otis-companion-card.js`, `floorplan_parser.py`, `services.yaml`)**:
+  - **🏠 + Room**: Bind new rooms to any existing Home Assistant Area via a searchable modal (prioritizing unmapped Areas) with floor/zone selection.
+  - **⬜ + Box**: Multi-corner resizable custom boxes with customizable label, color, and outline (`Dashed` / `Solid` / `Dotted`), plus iterative **Box-to-Room** and **Box-to-Box** orthogonal polygon merging and full polygon drag/resize.
+  - **🪜 + Stairs, 🚪 + Door & 🪟 + Window**: Draggable, resizable, **↻ 90° rotatable** stairs, doors, and windows, plus auto-wrapped existing bare openings with tolerance-safe deletion.
+  - **🧩 Independent Room Feature Editing & 📐 Canvas Size (`W × H`)**: Select, drag, resize, and delete existing room features (Covered Porch polygon, Deck & Grill + Hot Tub, Pool, Upper Porch, indexed `subroom:*` boxes) and live-resize the SVG canvas with synchronized `data-viewbox` and `.plan-frame` scaling.
+- **🔊 Zero-Config Control4 / Matrix Amp Capability Discovery (`__init__.py`, `notification_broker.py`)**: Auto-prioritizes dedicated HA/TTS `linked_inputs` players (e.g., `media_player.vlc_telnet` → `"Home Assistant"`), auto-discovers occupied or indoor-only matrix amp zones, and resolves & restores exact source names.
+- **⚡ Automatic Hardware Acceleration Discovery & Empirical Backend Auto-Calibration (`local_llm.py`, `otis_ollama`)**: Auto-discovers GPUs/iGPUs (`CUDA`, `ROCm`, `Vulkan`, `VA-API`), NPUs/TPUs/DPUs (`Coral Edge TPU`, `Hailo`, `Intel/Rockchip NPU`, `V4L2`), and hybrid CPU P-core topology; empirically races shared-memory iGPUs against physical AVX-VNNI cores during benchmarking so Local LLM failover automatically locks onto the fastest silicon backend.
+- **🔒 Strict Local-vs-Cloud Privacy Boundary Enforcement (`vision_manager.py`, `floorplan_parser.py`, `config_flow.py`)**: Eliminated all external cloud media/camera/video calls (`generativelanguage.googleapis.com` and cloud `ai_task.generate_data` snapshot uploads), enforced `OLLAMA_NO_CLOUD=1`, and replaced duplicate raw `gemini_api_key` storage with `local_vision_model`.
+
+### ⚡ Improved
+- **🔄 Recalculate Preservation & Live Editor Sync (`floorplan_parser.py`, `otis-companion-card.js`)**: Clicking **🔄 Recalculate** flushes any pending unsaved editor changes first, preserves re-added/custom rooms, merged polygons, custom boxes/stairs/doors/windows, deleted rooms/openings/features, and custom `canvas_size` dimensions, and filters Upper vs. Ground/Outdoor pins by room `area_id` (preventing L-shaped room bounding boxes or extended Ground canvases from misclassifying pins).
+
+### 🐛 Fixed
+- **🗺️ Passage-Only Spatial Adjacency Graph & Floor Plan Metadata Persistence (`spatial_manager.py`, `floorplan_parser.py`, `__init__.py`)**: Preserved `walkthrough_features`, `floor_assignments`, `contained_areas`, `detected_doors`, `detected_windows`, and `passage_connections` across `generate_floorplan` / `recalculate_floorplan`, and built `otis_ai_spatial_graph` strictly from verified walkthrough passages, doors, open archways, and stairs (eliminating `16px` grid-gap and solid-wall false edges).
+- **🌿 `Outdoor Only` Floor Plan Filter & East-Wall Window Bug (`otis-companion-card.js`, `floorplan_parser.py`)**: Re-rendered live lighting/temperature/presence overlays on `.zone-pill` switches, tightened outdoor pin filtering to `data-zone="outdoor"`, and fixed `right_shared` coordinate comparison (`x` vs `y`) in `detect_exterior_windows()`.
+
 ## [0.6.0] - 2026-12-16
 
 ### ✨ Added

@@ -1333,49 +1333,84 @@ class NotificationBroker:
         if action.startswith(ACTION_PREFIX_DONE):
             action_id = action.removeprefix(ACTION_PREFIX_DONE).strip()
             record = self._pending_actions.get(action_id)
-            if not record or record.get("completed"):
-                return {"handled": False, "reason": "unknown_or_already_completed", "action_id": action_id}
-            record["completed"] = True
-            prev_cancel = self._snooze_cancels.pop(action_id, None)
-            if callable(prev_cancel):
-                try:
-                    prev_cancel()
-                except Exception:
-                    pass
+            if record and record.get("completed"):
+                return {"handled": False, "reason": "already_completed", "action_id": action_id}
+
             actor = await self._async_resolve_actor_name(event)
-            record["completed_by"] = actor
-            record["completed_at"] = time.time()
+            if record:
+                record["completed"] = True
+                record["completed_by"] = actor
+                record["completed_at"] = time.time()
+                prev_cancel = self._snooze_cancels.pop(action_id, None)
+                if callable(prev_cancel):
+                    try:
+                        prev_cancel()
+                    except Exception:
+                        pass
+                raw_tag = str(record.get("clean_tag") or "").strip()
+                if record.get("persisted_in_ha") and raw_tag:
+                    try:
+                        await self.hass.services.async_call(
+                            "persistent_notification",
+                            "dismiss",
+                            {"notification_id": f"otis_{raw_tag}"},
+                            blocking=False,
+                        )
+                    except Exception:
+                        pass
+                task_title = str(record.get("title") or "this task")
+                targets = list(record.get("mobile_services") or [])
+                icon_val = record.get("icon")
+                area_val = record.get("area")
+                room_val = record.get("room")
+                deep_link_val = record.get("deep_link")
+                tag_val = record.get("tag")
+            else:
+                # Graceful fallback after HA restart (when in-memory _pending_actions was cleared):
+                # reconstruct task title/tag directly from Companion App event.data and broadcast to household!
+                raw_title = str(data.get("title") or "Task").strip()
+                task_title = re.sub(r"\s*\(Snoozed\)\s*$", "", raw_title, flags=re.I).strip() or "this task"
+                tag_val = str(data.get("tag") or "").strip() or None
+                targets = None
+                icon_val = None
+                area_val = None
+                room_val = None
+                deep_link_val = None
+                if tag_val:
+                    clean_dismiss_tag = tag_val.removeprefix("otis_").strip()
+                    if clean_dismiss_tag:
+                        try:
+                            await self.hass.services.async_call(
+                                "persistent_notification",
+                                "dismiss",
+                                {"notification_id": f"otis_{clean_dismiss_tag}"},
+                                blocking=False,
+                            )
+                        except Exception:
+                            pass
 
-            # Dismiss persistent HA drawer notification if one was created
-            raw_tag = str(record.get("clean_tag") or "").strip()
-            if record.get("persisted_in_ha") and raw_tag:
-                try:
-                    await self.hass.services.async_call(
-                        "persistent_notification",
-                        "dismiss",
-                        {"notification_id": f"otis_{raw_tag}"},
-                        blocking=False,
-                    )
-                except Exception:
-                    pass
-
-            task_title = str(record.get("title") or "this task")
-            targets = list(record.get("mobile_services") or [])
             broadcast_res = await self.async_notify(
                 title=f"Completed: {task_title}",
                 message=f"{actor} completed {task_title}.",
                 severity="success",
-                icon=record.get("icon"),
-                area=record.get("area"),
-                room=record.get("room"),
-                url=record.get("deep_link"),
-                tag=record.get("tag"),
+                icon=icon_val,
+                area=area_val,
+                room=room_val,
+                url=deep_link_val,
+                tag=tag_val,
                 targets=targets,
                 persistent=False,
                 tts=False,
                 actionable=False,
                 dedup_seconds=0,
                 _is_completion_broadcast=True,
+            )
+            _LOGGER.info(
+                "Actionable notification Done tapped by %s for '%s' (action_id=%s, delivered=%s)",
+                actor,
+                task_title,
+                action_id,
+                broadcast_res.get("delivered_targets"),
             )
             return {
                 "handled": True,
@@ -2116,29 +2151,305 @@ class NotificationBroker:
                 out.append(item)
         return out
 
+    @staticmethod
+    def _find_linked_source_for_player(state_obj: Any, player_entity_id: str) -> str | None:
+        """Return the matrix amp source name linked to `player_entity_id` via `linked_inputs`, if present."""
+        if state_obj is None or not player_entity_id:
+            return None
+        attrs = getattr(state_obj, "attributes", None) or {}
+        linked_inputs = attrs.get("linked_inputs")
+        if not isinstance(linked_inputs, dict):
+            return None
+        target = player_entity_id.strip().lower()
+        for src_name, ent_id in linked_inputs.items():
+            if str(ent_id or "").strip().lower() == target:
+                s_clean = str(src_name or "").strip()
+                if s_clean:
+                    return s_clean
+        return None
+
+    def _get_entity_area_map(self, mp_states: list[Any]) -> dict[str, str]:
+        """Resolve media_player entity_id -> lowercase area_id via HA registries."""
+        ent_area_map: dict[str, str] = {}
+        try:
+            ent_reg = er.async_get(self.hass)
+            dev_reg = dr.async_get(self.hass)
+            for st in mp_states:
+                eid = str(getattr(st, "entity_id", "") or "")
+                entry = ent_reg.async_get(eid) if ent_reg else None
+                aid = getattr(entry, "area_id", None) if entry else None
+                if not aid and entry and getattr(entry, "device_id", None) and dev_reg:
+                    dev = dev_reg.async_get(entry.device_id)
+                    aid = getattr(dev, "area_id", None) if dev else None
+                if aid:
+                    ent_area_map[eid] = str(aid).lower()
+        except Exception:
+            pass
+        return ent_area_map
+
+    def _get_occupied_areas(self) -> set[str]:
+        """Return currently occupied indoor area_ids from presence_manager or positive human occupancy sensors."""
+        occupied_areas: set[str] = set()
+        try:
+            domain_data = (getattr(self.hass, "data", None) or {}).get(DOMAIN) or {}
+            pm = domain_data.get("presence_manager")
+            if pm is not None and hasattr(pm, "get_occupied_areas"):
+                for oa in pm.get_occupied_areas() or []:
+                    if oa:
+                        occupied_areas.add(str(oa).lower())
+        except Exception:
+            pass
+        if not occupied_areas:
+            states_api = getattr(self.hass, "states", None)
+            if states_api is not None and hasattr(states_api, "async_all"):
+                try:
+                    for bst in states_api.async_all("binary_sensor") or []:
+                        beid = str(getattr(bst, "entity_id", "") or "").lower()
+                        if str(getattr(bst, "state", "") or "").lower() != "on":
+                            continue
+                        # Enforce positive human presence allowlist (never vehicle/car/package/all camera occupancy!)
+                        if any(bad in beid for bad in ("vehicle", "car_", "package", "usps", "ups", "fedex", "all_occupancy", "dog", "pet", "cat")):
+                            continue
+                        if "person_occupancy" in beid or beid.endswith("_occupancy"):
+                            battrs = getattr(bst, "attributes", None) or {}
+                            dc = str(battrs.get("device_class") or "").lower()
+                            if "person_occupancy" in beid or dc == "occupancy":
+                                try:
+                                    b_ent = er.async_get(self.hass).async_get(beid)
+                                    if b_ent and b_ent.area_id:
+                                        occupied_areas.add(str(b_ent.area_id).lower())
+                                except Exception:
+                                    pass
+                except Exception:
+                    pass
+        return occupied_areas
+
+    def _discover_linked_matrix_zones(
+        self,
+        player_entity_id: str,
+        *,
+        excluded_zones: list[str] | None = None,
+        target_area: str | None = None,
+        is_critical: bool = False,
+    ) -> tuple[list[str], dict[str, str]]:
+        """Auto-discover matrix amp zones that link `player_entity_id` in their `linked_inputs` attribute."""
+        states_api = getattr(self.hass, "states", None)
+        if states_api is None or not hasattr(states_api, "async_all"):
+            return [], {}
+        try:
+            mp_states = list(states_api.async_all("media_player") or [])
+        except Exception:
+            return [], {}
+
+        excl = {e.strip().lower() for e in (excluded_zones or []) if e}
+        player_low = player_entity_id.strip().lower()
+        matched_states: list[Any] = []
+        per_zone_source: dict[str, str] = {}
+
+        for st in mp_states:
+            eid = str(getattr(st, "entity_id", "") or "")
+            if not eid or eid.lower() == player_low or eid.lower() in excl:
+                continue
+            st_val = str(getattr(st, "state", "") or "").lower()
+            if st_val in ("unavailable", "unknown"):
+                continue
+            src = self._find_linked_source_for_player(st, player_entity_id)
+            if src:
+                matched_states.append(st)
+                per_zone_source[eid] = src
+
+        if not matched_states:
+            return [], {}
+
+        all_zone_ids = [str(getattr(st, "entity_id", "")) for st in matched_states]
+        if is_critical:
+            return all_zone_ids, per_zone_source
+
+        ent_area_map = self._get_entity_area_map(matched_states)
+        occupied_areas = self._get_occupied_areas()
+        if occupied_areas:
+            occ_zones = [
+                eid for eid in all_zone_ids
+                if ent_area_map.get(eid, "") in occupied_areas
+            ]
+            if occ_zones:
+                return occ_zones, {eid: per_zone_source[eid] for eid in occ_zones}
+
+        norm_target_area = str(target_area or "").strip().lower().replace(" ", "_")
+        if norm_target_area:
+            area_zones = [
+                eid for eid in all_zone_ids
+                if ent_area_map.get(eid, "") == norm_target_area or norm_target_area in eid.lower()
+            ]
+            if area_zones:
+                return area_zones, {eid: per_zone_source[eid] for eid in area_zones}
+
+        # Non-critical fallback when no specific room is occupied: keep announcements indoor-only
+        outdoor_kw = (
+            "patio", "deck", "porch", "backyard", "frontyard", "pool",
+            "outdoor", "outside", "yard", "lanai", "balcony", "garage",
+        )
+        indoor_zones = [
+            eid for eid in all_zone_ids
+            if not any(ok in eid.lower() or ok in ent_area_map.get(eid, "") for ok in outdoor_kw)
+        ]
+        chosen_zones = indoor_zones or all_zone_ids
+        return chosen_zones, {eid: per_zone_source[eid] for eid in chosen_zones}
+
+    def _resolve_intelligent_announcement_players(
+        self,
+        *,
+        explicit_player: str | None = None,
+        rules: dict[str, Any],
+        target_area: str | None = None,
+        is_critical: bool = False,
+    ) -> list[str]:
+        """Intelligently resolve announcement speaker(s) from explicit config, occupied rooms, or smart speaker registry."""
+        configured = (
+            str(explicit_player or "").strip()
+            or str(rules.get("announcement_tts_player") or "").strip()
+            or str(rules.get("preferred_speaker") or "").strip()
+        )
+        if configured:
+            return [configured]
+
+        states_api = getattr(self.hass, "states", None)
+        if states_api is None or not hasattr(states_api, "async_all"):
+            return []
+
+        try:
+            mp_states = list(states_api.async_all("media_player") or [])
+        except Exception:
+            return []
+        if not mp_states:
+            return []
+
+        # 1. Zero-config priority: if a multi-zone matrix amplifier has a dedicated HA/TTS input
+        # linked via `linked_inputs` (e.g., VLC Telnet -> "Home Assistant"), prefer it over standalone
+        # smart speakers so whole-home matrix audio works out of the box.
+        tts_input_kw = ("vlc", "home_assistant", "home assistant", "tts", "announce", "piper", "mpd")
+        avr_skip_kw = ("yamaha", "denon", "onkyo", "marantz", "receiver", "avr", "_tv", "bravia", "shield", "roku", "apple_tv")
+        available_eids = {
+            str(getattr(st, "entity_id", "") or "").lower(): str(getattr(st, "entity_id", "") or "")
+            for st in mp_states
+            if str(getattr(st, "state", "") or "").lower() not in ("unavailable", "unknown")
+        }
+        linked_candidates: list[tuple[int, str]] = []
+        seen_linked: set[str] = set()
+        for st in mp_states:
+            attrs = getattr(st, "attributes", None) or {}
+            raw_links = attrs.get("linked_inputs")
+            if not isinstance(raw_links, dict):
+                continue
+            for src_name, target_eid in raw_links.items():
+                t_low = str(target_eid or "").strip().lower()
+                if not t_low or t_low in seen_linked or t_low not in available_eids:
+                    continue
+                if any(bad in t_low for bad in avr_skip_kw):
+                    continue
+                seen_linked.add(t_low)
+                s_low = str(src_name or "").lower()
+                is_dedicated_tts = any(k in t_low or k in s_low for k in tts_input_kw)
+                linked_candidates.append((20 if is_dedicated_tts else 5, available_eids[t_low]))
+        dedicated_matrix_tts = [eid for sc, eid in sorted(linked_candidates, key=lambda x: (-x[0], x[1])) if sc >= 20]
+        if dedicated_matrix_tts:
+            return [dedicated_matrix_tts[0]]
+
+        ent_area_map = self._get_entity_area_map(mp_states)
+        occupied_areas = self._get_occupied_areas()
+
+        # Filter & rank available smart speakers (excluding TVs, AVRs, matrix amp zones, mobile phones, appliances)
+        exclude_kw = (
+            "_tv", "bravia", "shield", "roku", "apple_tv", "fire_tv", "google_tv", "googletv",
+            "yamaha", "denon", "onkyo", "marantz", "matrix_amp", "amp_", "mobile", "fridge",
+            "incontrol", "travel", "bridge", "everywhere", "this_device",
+        )
+        speaker_kw = (
+            "alexa", "echo", "sonos", "homepod", "nest", "google_home", "speaker",
+            "voice", "assist", "snapcast", "squeezebox", "mass_", "music_assistant", "tablet",
+        )
+        living_kw = ("great_room", "living", "family", "kitchen", "hallway", "foyer")
+        norm_target_area = str(target_area or "").strip().lower().replace(" ", "_")
+
+        candidates: list[tuple[int, str, str]] = []
+        for st in mp_states:
+            eid = str(getattr(st, "entity_id", "") or "")
+            st_val = str(getattr(st, "state", "") or "").lower()
+            if not eid or st_val in ("unavailable", "unknown"):
+                continue
+            low = eid.lower()
+            if any(bad in low for bad in exclude_kw):
+                continue
+            is_speaker = any(good in low for good in speaker_kw)
+            if not is_speaker:
+                continue
+            area_id = ent_area_map.get(eid, "")
+            # Score: occupied room match > target area match > living hub > other smart speaker
+            score = 10
+            if "tablet" in low:
+                score -= 4  # prefer dedicated smart speakers over wall tablets
+            if area_id and area_id in occupied_areas:
+                score += 40
+            if norm_target_area and (area_id == norm_target_area or norm_target_area in low):
+                score += 25
+            if any(lk in area_id or lk in low for lk in living_kw):
+                score += 12
+            candidates.append((score, eid, area_id))
+
+        if not candidates:
+            if linked_candidates:
+                linked_candidates.sort(key=lambda x: (-x[0], x[1]))
+                return [linked_candidates[0][1]]
+            return []
+
+        candidates.sort(key=lambda x: (-x[0], x[1]))
+
+        # If humans are detected in specific rooms with speakers, announce in those occupied rooms!
+        occ_speakers = [eid for sc, eid, aid in candidates if aid and aid in occupied_areas]
+        if occ_speakers:
+            if is_critical:
+                return occ_speakers[:4]
+            return occ_speakers[:2]
+
+        # If target_area has a dedicated speaker, prefer it
+        if norm_target_area:
+            area_speakers = [eid for _sc, eid, aid in candidates if aid == norm_target_area or norm_target_area in eid.lower()]
+            if area_speakers:
+                return [area_speakers[0]]
+
+        # Otherwise return primary living-area smart speaker(s)
+        return [candidates[0][1]]
+
     async def _async_announce_audio(
         self,
         *,
         spoken_text: str,
         media_url: str | None = None,
         explicit_player: str | None = None,
+        target_area: str | None = None,
         quiet_active: bool = False,
         is_critical: bool = False,
         explicit_tts_forced: bool = False,
         context: Context | None = None,
     ) -> dict[str, Any]:
-        """Orchestrate smart TTS / chime announcement with optional multi-zone amp pre/post-flight."""
+        """Orchestrate smart TTS / chime announcement with intelligent auto-speaker routing and amp pre/post-flight."""
         rules = self._get_rules()
         if not rules.get("announcements_enabled", True) and not (explicit_tts_forced and explicit_player):
             return {"announced": False, "suppressed": True, "reason": "announcements disabled in rules", "target": None}
 
-        player = (
-            str(explicit_player or "").strip()
-            or str(rules.get("announcement_tts_player") or "").strip()
-            or str(rules.get("preferred_speaker") or "").strip()
+        players = self._resolve_intelligent_announcement_players(
+            explicit_player=explicit_player,
+            rules=rules,
+            target_area=target_area,
+            is_critical=is_critical,
         )
-        if not player:
-            return {"announced": False, "suppressed": False, "reason": "no announcement_tts_player configured", "target": None}
+        if not players:
+            _LOGGER.warning(
+                "Smart Notification spoken announcement skipped: no announcement_tts_player configured and no available smart speaker discovered"
+            )
+            return {"announced": False, "suppressed": False, "reason": "no announcement speaker configured or discovered", "target": None}
+
+        player = players[0]
 
         if quiet_active and not is_critical:
             return {"announced": False, "suppressed": True, "reason": "quiet hours active", "target": player}
@@ -2151,6 +2462,17 @@ class NotificationBroker:
         excluded_zones = self._normalize_entity_list(rules.get("announcement_excluded_zones"))
         pause_targets = self._normalize_entity_list(rules.get("announcement_pause_targets"))
         zone_source = str(rules.get("announcement_zone_source_name") or "").strip()
+        effective_zone_sources: dict[str, str] = {}
+        if not zones:
+            auto_zones, auto_sources = self._discover_linked_matrix_zones(
+                player,
+                excluded_zones=excluded_zones,
+                target_area=target_area,
+                is_critical=is_critical,
+            )
+            if auto_zones:
+                zones = auto_zones
+                effective_zone_sources.update(auto_sources)
         restore_state = bool(rules.get("announcement_restore_state", True))
         raw_vol = rules.get("announcement_tts_volume")
         target_vol: float | None = None
@@ -2214,14 +2536,18 @@ class NotificationBroker:
                     )
                 except Exception as err:
                     _LOGGER.debug("Announcement turn_on failed for %s: %s", eid, err)
-            if zone_source:
+            resolved_source = zone_source or effective_zone_sources.get(eid) or (
+                self._find_linked_source_for_player(st, player) or ""
+            )
+            if resolved_source:
+                effective_zone_sources[eid] = resolved_source
                 cur_src = str((getattr(st, "attributes", None) or {}).get("source") or "") if st is not None else ""
-                if cur_src != zone_source:
+                if cur_src != resolved_source:
                     try:
                         await self.hass.services.async_call(
                             "media_player",
                             "select_source",
-                            {"entity_id": eid, "source": zone_source},
+                            {"entity_id": eid, "source": resolved_source},
                             blocking=False,
                             context=context,
                         )
@@ -2259,9 +2585,20 @@ class NotificationBroker:
                 except Exception as err:
                     _LOGGER.debug("Announcement volume_set failed for %s: %s", player, err)
 
-        # 5. Play media_url chime OR TTS speech
+        # 4b. Brief settle delay when multi-zone amp zones were powered on / switched so audio is never clipped
+        if active_zones:
+            await asyncio.sleep(0.8)
+
+        # 5. Play media_url chime OR smart-protocol TTS speech (Alexa announce vs tts.speak vs tts.*_say)
         clean_media_url = str(media_url or "").strip()
         delivered_label = ""
+        services_api = getattr(self.hass, "services", None)
+        has_alexa_svc = bool(
+            services_api is not None
+            and hasattr(services_api, "has_service")
+            and services_api.has_service("notify", "alexa_media")
+        )
+        alexa_targets = [p for p in players if "alexa" in p.lower() or "echo" in p.lower()]
         try:
             if clean_media_url:
                 await self.hass.services.async_call(
@@ -2276,6 +2613,20 @@ class NotificationBroker:
                     context=context,
                 )
                 delivered_label = f"media_player.play_media:{player}"
+            elif alexa_targets and has_alexa_svc:
+                # Alexa Media Player requires notify.alexa_media with type='announce' (it rejects tts.cloud_say)
+                await self.hass.services.async_call(
+                    "notify",
+                    "alexa_media",
+                    {
+                        "target": alexa_targets,
+                        "message": spoken_text,
+                        "data": {"type": "announce"},
+                    },
+                    blocking=False,
+                    context=context,
+                )
+                delivered_label = f"notify.alexa_media:{','.join(alexa_targets)}"
             else:
                 tts_svc_raw = str(rules.get("announcement_tts_service") or "tts.cloud_say").strip()
                 if "." in tts_svc_raw:
@@ -2284,11 +2635,29 @@ class NotificationBroker:
                     tts_domain, tts_service = "tts", tts_svc_raw or "cloud_say"
                 if tts_domain not in ("tts", "notify"):
                     tts_domain, tts_service = "tts", "cloud_say"
-                payload: dict[str, Any] = (
-                    {"media_player_entity_id": player, "message": spoken_text}
-                    if tts_service == "speak"
-                    else {"entity_id": player, "message": spoken_text}
-                )
+                if tts_domain == "tts" and tts_service == "speak":
+                    # HA's tts.speak requires entity_id='tts.<engine>' alongside media_player_entity_id
+                    tts_engine_eid = ""
+                    if states_api is not None and hasattr(states_api, "async_all"):
+                        try:
+                            tts_eids = [
+                                str(getattr(ts, "entity_id", ""))
+                                for ts in (states_api.async_all("tts") or [])
+                                if str(getattr(ts, "state", "")).lower() not in ("unavailable",)
+                            ]
+                            tts_engine_eid = next(
+                                (e for e in tts_eids if "cloud" in e or "piper" in e),
+                                tts_eids[0] if tts_eids else "",
+                            )
+                        except Exception:
+                            tts_engine_eid = ""
+                    payload: dict[str, Any] = {
+                        "media_player_entity_id": player,
+                        "message": spoken_text,
+                        **({"entity_id": tts_engine_eid} if tts_engine_eid else {}),
+                    }
+                else:
+                    payload = {"entity_id": player, "message": spoken_text}
                 await self.hass.services.async_call(
                     tts_domain,
                     tts_service,
@@ -2298,16 +2667,27 @@ class NotificationBroker:
                 )
                 delivered_label = f"{tts_domain}.{tts_service}:{player}"
         except Exception as err:
-            _LOGGER.debug("Announcement playback failed for %s: %s", player, err)
+            _LOGGER.warning("Announcement playback failed for %s: %s", player, err)
             return {"announced": False, "suppressed": False, "reason": f"playback error: {err}", "target": player, "error": str(err)}
 
-        # 6. Post-flight: wait briefly if player is actively playing, then resume paused targets & restore zones
+        # 6. Post-flight: wait for playback to START first (avoiding immediate restore before TTS begins!),
+        # then wait for playback to finish before resuming paused targets & restoring amp zones.
         if needs_orchestration:
-            for _ in range(20):
+            started_playing = False
+            for _ in range(6):
                 pst = _get_state(player)
-                if pst is None or str(getattr(pst, "state", "") or "").lower() != "playing":
+                if pst is not None and str(getattr(pst, "state", "") or "").lower() == "playing":
+                    started_playing = True
                     break
                 await asyncio.sleep(0.5)
+            if started_playing:
+                for _ in range(24):
+                    pst = _get_state(player)
+                    if pst is None or str(getattr(pst, "state", "") or "").lower() != "playing":
+                        break
+                    await asyncio.sleep(0.5)
+            else:
+                await asyncio.sleep(max(2.0, min(8.0, len(spoken_text) / 14.0)))
 
             for eid in paused_entities:
                 try:
@@ -2325,7 +2705,8 @@ class NotificationBroker:
                                 "media_player", "turn_off", {"entity_id": eid}, blocking=False, context=context
                             )
                             continue
-                        if snap.get("source") and eid in active_zones and zone_source and snap["source"] != zone_source:
+                        routed_src = effective_zone_sources.get(eid) or zone_source
+                        if snap.get("source") and eid in active_zones and routed_src and snap["source"] != routed_src:
                             await self.hass.services.async_call(
                                 "media_player",
                                 "select_source",
@@ -2344,7 +2725,16 @@ class NotificationBroker:
                     except Exception as err:
                         _LOGGER.debug("Announcement restore failed for %s: %s", eid, err)
 
-        return {"announced": True, "suppressed": False, "reason": "announced", "target": delivered_label}
+        if active_zones:
+            _LOGGER.info(
+                "Smart Notification spoken announcement delivered via %s (zones=%s, sources=%s)",
+                delivered_label,
+                active_zones,
+                effective_zone_sources,
+            )
+        else:
+            _LOGGER.info("Smart Notification spoken announcement delivered via %s", delivered_label)
+        return {"announced": True, "suppressed": False, "reason": "announced", "target": delivered_label, "zones": active_zones}
 
     async def async_notify(
         self,
@@ -2661,6 +3051,7 @@ class NotificationBroker:
                 spoken_text=spoken,
                 media_url=media_url,
                 explicit_player=tts_media_player,
+                target_area=area or room or display_room,
                 quiet_active=quiet_active,
                 is_critical=is_critical,
                 explicit_tts_forced=explicit_tts_forced,

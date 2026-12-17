@@ -40,7 +40,7 @@
           "local_max_tokens": "本地 LLM 最大响应 Token 数",
           "camera_stream_strategy": "摄像头视频流策略",
           "audio_follow_enabled": "启用自动音频随行（Follow-Me）",
-          "gemini_api_key": "Gemini API 密钥（可选）"
+          "local_vision_model": "Local Vision VLM Model (100% Local Camera & Walkthrough Analysis)"
         }
       }
     }
