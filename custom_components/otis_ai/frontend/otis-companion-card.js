@@ -7898,6 +7898,7 @@ class OtisCompanionCard extends HTMLElement {
     const applyZoneFilterToSvg = (zone) => {
       const svgEl = root.querySelector("#floorplan-viewport svg");
       if (!svgEl) return;
+      svgEl.setAttribute("preserveAspectRatio", "xMidYMin meet");
       const is3d = this._floorplanViewMode === "3d";
       const view2d = svgEl.querySelector("#view-mode-2d");
       const view3d = svgEl.querySelector("#view-mode-3d");

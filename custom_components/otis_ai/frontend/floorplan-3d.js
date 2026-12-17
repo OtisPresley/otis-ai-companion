@@ -609,6 +609,9 @@ export const floorplanMixin = {
           ? bounds.upper
           : bounds.full;
     const [vbX, vbY, vbW, vbH] = activeVb;
+    let upperShiftY = 0;
+    const upperTrM = (this._floorplanSvg || "").match(/<g\b[^>]*id="plan-upper"[^>]*transform="translate\(\s*[-+\d.]+\s*,\s*([-+\d.]+)\s*\)"/);
+    if (upperTrM) upperShiftY = parseFloat(upperTrM[1]) || 0;
     const areasMap = this._capabilityMap?.areas || {};
     const states = this._hass?.states || {};
 
@@ -620,8 +623,9 @@ export const floorplanMixin = {
           (curZone === "outdoor" && r.zone !== "outdoor");
         if (isHidden) return "";
 
+        const effY = r.zone === "upper" ? r.y + upperShiftY : r.y;
         const pctX = ((r.x - vbX) / vbW) * 100;
-        const pctY = ((r.y - vbY) / vbH) * 100;
+        const pctY = ((effY - vbY) / vbH) * 100;
         const pctW = (r.width / vbW) * 100;
         const pctH = (r.height / vbH) * 100;
 
