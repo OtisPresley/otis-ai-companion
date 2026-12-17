@@ -1127,7 +1127,6 @@ def test_multizone_announcement_orchestration_and_guards(tmp_path):
         res_dogs = await broker.async_notify(
             title="Dryer Finished",
             message="The dryer has finished",
-            tts="always",
             render_banner=False,
             now=daytime,
         )

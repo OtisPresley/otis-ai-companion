@@ -1226,6 +1226,12 @@ async def async_register_frontend_paths(hass: HomeAssistant) -> None:
                 hass.http.register_static_path("/otis_ai_card", frontend_path, cache_headers=False)
             except Exception as err:
                 _LOGGER.debug("Could not register static path for otis_ai_card: %s", err)
+        try:
+            from homeassistant.components.frontend import add_extra_js_url
+            from .const import INTEGRATION_VERSION
+            add_extra_js_url(hass, f"/otis_ai_card/otis-companion-card.js?v={INTEGRATION_VERSION}")
+        except Exception as err:
+            _LOGGER.debug("Could not register extra JS URL for otis_ai_card: %s", err)
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:

@@ -47,7 +47,7 @@ class TestFloorplan3DOrbitAndControls(unittest.TestCase):
 
         # 1. Check CSS 3D stage and canvas definitions
         self.assertIn(".floorplan-3d-stage", content)
-        self.assertIn("perspective: 1200px;", content)
+        self.assertIn("perspective: 2200px;", content)
         self.assertIn(".floorplan-3d-canvas", content)
         self.assertIn("transform-style: preserve-3d;", content)
 

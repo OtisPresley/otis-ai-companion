@@ -2660,7 +2660,7 @@ export const CARD_STYLES = `
 
         /* 3D Stage & Canvas Projection */
         .floorplan-3d-stage {
-          perspective: 1200px;
+          perspective: 2200px;
           perspective-origin: 50% 50%;
           transform-style: flat;
           pointer-events: none;
@@ -2702,6 +2702,7 @@ export const CARD_STYLES = `
 
         .floorplan-3d-room-shell {
           position: absolute;
+          box-sizing: border-box;
           transform-style: preserve-3d;
           pointer-events: none !important;
           background: rgba(14, 165, 233, 0.04);
@@ -2712,6 +2713,7 @@ export const CARD_STYLES = `
 
         .floorplan-3d-wall {
           position: absolute;
+          box-sizing: border-box;
           pointer-events: none !important;
           background: linear-gradient(to top, rgba(14, 165, 233, 0.15) 0%, rgba(56, 189, 248, 0.38) 60%, rgba(56, 189, 248, 0.75) 100%);
           border-left: 2px solid rgba(56, 189, 248, 0.85);
