@@ -7774,6 +7774,13 @@ class OtisCompanionCard extends HTMLElement {
       const vbY = !isNaN(vbParts[1]) ? vbParts[1] : 0;
       const vbW = (!isNaN(vbParts[2]) && vbParts[2] > 0) ? vbParts[2] : 1300;
       const vbH = (!isNaN(vbParts[3]) && vbParts[3] > 0) ? vbParts[3] : 1250;
+      let upperShiftY = 0;
+      const planUpper = currentSvgEl.querySelector("#plan-upper");
+      if (planUpper) {
+        const trAttr = planUpper.getAttribute("transform") || "";
+        const trM = trAttr.match(/translate\(\s*[-+\d.]+\s*,\s*([-+\d.]+)\s*\)/);
+        if (trM) upperShiftY = parseFloat(trM[1]) || 0;
+      }
 
       wallsOverlay.querySelectorAll(".floorplan-3d-room-shell").forEach((shell) => {
         const sZone = shell.getAttribute("data-zone");
@@ -7792,7 +7799,7 @@ class OtisCompanionCard extends HTMLElement {
         shell.style.display = "";
 
         const rx = parseFloat(shell.getAttribute("data-x") || 0);
-        const ry = parseFloat(shell.getAttribute("data-y") || 0);
+        const ry = parseFloat(shell.getAttribute("data-y") || 0) + (sZone === "upper" ? upperShiftY : 0);
         const rw = parseFloat(shell.getAttribute("data-w") || 0);
         const rh = parseFloat(shell.getAttribute("data-h") || 0);
 

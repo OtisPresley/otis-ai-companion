@@ -852,7 +852,8 @@ def test_actionable_classifier_and_reminder_stripping():
     assert "REMINDER" in reason
 
     # Actionable categories & finished appliances & action verbs
-    assert classify_actionable("Dryer Stopped", "The dryer has stopped running", canonical_icon="drum", severity="info")[0] is True
+    assert classify_actionable("Dryer Stopped", "The dryer has stopped running", canonical_icon="drum", severity="info")[0] is False
+    assert classify_actionable("Dryer Finished", "The dryer cycle is complete", canonical_icon="drum", severity="info")[0] is True
     assert classify_actionable("Take out recycling", "Curbside pickup tomorrow", canonical_icon="trash", severity="info")[0] is True
     assert classify_actionable("Heartworm Pill", "Give dog medication", canonical_icon="pill", severity="info")[0] is True
     assert classify_actionable("HVAC Filter", "Replace the downstairs filter", canonical_icon="calendar", severity="info")[0] is True
@@ -996,7 +997,7 @@ def test_classify_audio_announcement():
     )[0] is True
     assert classify_audio_announcement(
         tts="auto", severity="info", canonical_icon="drum", is_actionable=True,
-        has_reminder_tag=False, has_media_url=False, combined_text="Dryer Stopped The dryer has stopped running",
+        has_reminder_tag=False, has_media_url=False, combined_text="Dryer Finished The dryer has finished",
     )[0] is True
     assert classify_audio_announcement(
         tts="auto", severity="critical", canonical_icon="detector", is_actionable=False,
@@ -1027,7 +1028,7 @@ def test_classify_audio_announcement():
     # Respects rule category toggle (disable appliance_done)
     assert classify_audio_announcement(
         tts="auto", severity="info", canonical_icon="drum", is_actionable=True,
-        has_reminder_tag=False, has_media_url=False, combined_text="Dryer Stopped",
+        has_reminder_tag=False, has_media_url=False, combined_text="Dryer Finished",
         auto_categories=["critical", "reminder"],
     )[0] is False
 
@@ -1124,8 +1125,8 @@ def test_multizone_announcement_orchestration_and_guards(tmp_path):
         hass.services.async_call.reset_mock()
         entity_states["person.jamie"] = SimpleNamespace(entity_id="person.jamie", state="not_home", attributes={"friendly_name": "Jamie"})
         res_dogs = await broker.async_notify(
-            title="Dryer Stopped",
-            message="The dryer has stopped running",
+            title="Dryer Finished",
+            message="The dryer has finished",
             render_banner=False,
             now=daytime,
         )

@@ -84,8 +84,8 @@ _NON_ACTIONABLE_ICONS = frozenset(
 )
 _REMINDER_TAG_RE = re.compile(r"(?:^|\n)\s*reminder\s*:\s*", re.I)
 _APPLIANCE_DONE_RE = re.compile(
-    r"\b(?:dryer|washer|washing\s+machine|dishwasher|laundry)\b.*\b(?:stopped|finished|done|complete|completed|ready)\b"
-    r"|\b(?:stopped|finished|done|complete|completed|ready)\b.*\b(?:dryer|washer|washing\s+machine|dishwasher|laundry)\b",
+    r"\b(?:dryer|washer|washing\s+machine|dishwasher|laundry)\b.*\b(?:finished|done|complete|completed|ready)\b"
+    r"|\b(?:finished|done|complete|completed|ready)\b.*\b(?:dryer|washer|washing\s+machine|dishwasher|laundry)\b",
     re.I,
 )
 _APPLIANCE_RUNNING_RE = re.compile(
@@ -93,7 +93,7 @@ _APPLIANCE_RUNNING_RE = re.compile(
     re.I,
 )
 _PASSIVE_EVENT_RE = re.compile(
-    r"\b(?:holiday|birthday|anniversary|vacuum|is\s+now\s+running|started\s+running)\b",
+    r"\b(?:holiday|birthday|anniversary|vacuum|is\s+now\s+running|started\s+running|stopped\s+running)\b",
     re.I,
 )
 _ACTION_VERB_RE = re.compile(
