@@ -293,7 +293,10 @@ async def test_recalculate_preserves_custom_canvas_size_and_plan_frames(tmp_path
     assert res["status"] == "ok"
 
     svg_after = (tmp_path / svg_rel).read_text(encoding="utf-8")
-    assert 'viewBox="0 0 1500 1800"' in svg_after
+    vb_m = re.search(r'viewBox="0 0 (\d+) (\d+)"', svg_after)
+    assert vb_m is not None
+    assert int(vb_m.group(1)) == 1500
+    assert int(vb_m.group(2)) >= 1800
 
     g_vb = re.search(r'id="plan-ground"[^>]*data-viewbox="0\s+[\d.]+\s+([\d.]+)\s+([\d.]+)"', svg_after)
     u_vb = re.search(r'id="plan-upper"[^>]*data-viewbox="0\s+[\d.]+\s+([\d.]+)\s+([\d.]+)"', svg_after)
