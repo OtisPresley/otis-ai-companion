@@ -11279,10 +11279,13 @@ class DiscoveryEngine:
                 if isinstance(d, dict) and not d.get("area_id") and did not in inferred_devs
             ][:6]
             if unassigned_devs:
-                avail_areas = [
-                    {"id": aid, "name": str(ainfo.get("name") or aid)}
-                    for aid, ainfo in list(areas.items())[:12]
-                ]
+                avail_areas = sorted(
+                    [
+                        {"id": aid, "name": str(ainfo.get("name") or aid)}
+                        for aid, ainfo in areas.items()
+                    ],
+                    key=lambda a: a["name"].lower(),
+                )
                 suggestions.append({
                     "id": "inline_device_commissioning_picker",
                     "title": f"Assign {len(unassigned_devs)} Unassigned Device(s) to Rooms",
