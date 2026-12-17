@@ -7814,12 +7814,16 @@ class OtisCompanionCard extends HTMLElement {
       const planUpper = currentSvgEl.querySelector("#plan-upper");
 
       let uVbY = 730;
+      let upperShiftY = 0;
       if (planUpper) {
         const uvb = planUpper.getAttribute("data-viewbox");
         if (uvb) {
           const parts = uvb.split(" ").map(Number);
           if (parts.length >= 2 && !isNaN(parts[1])) uVbY = parts[1];
         }
+        const trAttr = planUpper.getAttribute("transform") || "";
+        const trM = trAttr.match(/translate\(\s*[-+\d.]+\s*,\s*([-+\d.]+)\s*\)/);
+        if (trM) upperShiftY = parseFloat(trM[1]) || 0;
       }
 
       const vbAttr = currentSvgEl.getAttribute("viewBox") || "0 0 1300 1250";
@@ -7882,8 +7886,9 @@ class OtisCompanionCard extends HTMLElement {
         pin.style.display = "flex";
         pin.style.opacity = "1";
 
+        const effBy = isUpperPin ? by + upperShiftY : by;
         const pctX = ((bx - vbX) / vbW) * 100;
-        const pctY = ((by - vbY) / vbH) * 100;
+        const pctY = ((effBy - vbY) / vbH) * 100;
 
         pin.style.left = `${pctX.toFixed(3)}%`;
         pin.style.top = `${pctY.toFixed(3)}%`;

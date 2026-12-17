@@ -4952,13 +4952,19 @@ class FloorplanParser:
 
         # PLAN 2: UPPER LEVEL FLOOR PLAN (Drawn Separately)
         if has_upper_plan:
-            u_vb_y = max(0, u_frame_y - 16)
+            upper_shift_y = 0.0
+            if has_ground_plan:
+                ground_bottom = frame_y + frame_h
+                if u_frame_y < ground_bottom + 24.0:
+                    upper_shift_y = round((ground_bottom + 24.0) - u_frame_y, 1)
+            u_vb_y = max(0, u_frame_y - 16) + upper_shift_y
             u_vb_h = u_frame_h + 32
+            upper_tr = f' transform="translate(0, {upper_shift_y})"' if upper_shift_y > 0 else ""
 
             svg_parts.append('  <!-- PLAN 2: UPPER LEVEL -->\n')
             svg_parts.append('  <!-- ZONE: UPPER LEVEL -->\n')
             svg_parts.append(
-                f'  <g id="plan-upper" data-plan="upper" data-viewbox="0 {u_vb_y} {canvas_width} {u_vb_h}" class="floor-zone" data-zone="upper">\n'
+                f'  <g id="plan-upper" data-plan="upper" data-viewbox="0 {u_vb_y} {canvas_width} {u_vb_h}" class="floor-zone" data-zone="upper"{upper_tr}>\n'
             )
             svg_parts.append(f'    <rect x="40" y="{u_frame_y}" width="{plan_frame_w}" height="{u_frame_h}" class="plan-frame" />\n')
             svg_parts.append(
