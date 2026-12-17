@@ -7100,13 +7100,25 @@ class OtisCompanionCard extends HTMLElement {
         const devName = btn.getAttribute("data-device-name") || deviceId;
         if (!deviceId || !areaId || !this._hass) return;
         try {
-          await this._hass.callService("otis_ai", "apply_suggestion", {
-            suggestion_id: "inline_device_commissioning_picker",
-            action_type: "assign_single_device_area",
-            action_payload: { device_id: deviceId, area_id: areaId },
-          });
+          const res = await this._hass.callService(
+            "otis_ai",
+            "apply_suggestion",
+            {
+              suggestion_id: "inline_device_commissioning_picker",
+              action_type: "assign_single_device_area",
+              action_payload: { device_id: deviceId, area_id: areaId },
+            },
+            undefined,
+            true,
+            true
+          );
+          const resp = res?.response || res;
+          if (resp && resp.success === false) {
+            this._showToast(`Failed to assign device: ${resp.error || "Unknown error"}`, true);
+            return;
+          }
           this._showToast(`✅ Assigned "${devName}" to ${areaName}!`);
-          await this._fetchData();
+          await this._fetchData(true);
         } catch (err) {
           this._showToast(`Failed to assign device: ${err.message || err}`, true);
         }

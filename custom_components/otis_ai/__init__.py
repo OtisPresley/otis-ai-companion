@@ -1914,10 +1914,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "message": "Generated your interactive vector Floor Plan from registered areas! (+6 Spatial Maturity pts)",
                 "floorplan": res,
             }
-        elif action_type == "assign_single_device_area":
+        elif action_type in ("assign_single_device_area", "commission_device_picker"):
+            req_payload = call.data.get("action_payload") if isinstance(call.data, dict) else {}
+            if action_type == "commission_device_picker":
+                dev_id = str((req_payload or {}).get("device_id") or "").strip()
+                area_id = str((req_payload or {}).get("area_id") or "").strip()
+                tracked_devs = {
+                    str(d.get("device_id") or "")
+                    for d in (payload.get("unassigned_devices") or [])
+                    if isinstance(d, dict)
+                }
+                tracked_areas = {
+                    str(a.get("id") or "")
+                    for a in (payload.get("available_areas") or [])
+                    if isinstance(a, dict)
+                }
+                if dev_id not in tracked_devs or area_id not in tracked_areas:
+                    return {"success": False, "error": "Device or area is not in tracked commissioning list"}
+            else:
+                dev_id = str(payload.get("device_id") or "").strip()
+                area_id = str(payload.get("area_id") or "").strip()
             device_reg = dr.async_get(hass)
-            dev_id = str(payload.get("device_id") or "").strip()
-            area_id = str(payload.get("area_id") or "").strip()
             if not dev_id or not area_id:
                 return {"success": False, "error": "Both device_id and area_id are required"}
             if hasattr(device_reg, "async_update_device"):
