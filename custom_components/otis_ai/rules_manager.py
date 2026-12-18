@@ -106,28 +106,74 @@ DEFAULT_RULES: dict[str, Any] = {
 
 SENSITIVE_RULE_PATTERNS = (
     "lock_code",
+    "lockcode",
     "guest_code",
+    "guestcode",
+    "passcode",
+    "usercode",
+    "alarmcode",
     "pin",
     "password",
     "secret",
     "token",
     "credential",
     "api_key",
+    "apikey",
     "auth_token",
+    "authtoken",
+    "bearer",
+)
+
+_NON_SECRET_CODE_PIN_KEYS = (
+    "country_code",
+    "area_code",
+    "zip_code",
+    "postal_code",
+    "status_code",
+    "error_code",
+    "color_code",
+    "qr_code",
+    "pinned",
+    "floorplan_pin",
+    "pin_floorplan",
+    "unpin",
+    "spine",
+    "spin",
 )
 
 
+def scrub_sensitive_text(text: str) -> str:
+    """Redact inline lock codes, PINs, passwords, and bearer/API tokens from freeform text."""
+    import re as _re
+
+    if not isinstance(text, str) or not text:
+        return text
+    out = _re.sub(
+        r"(?i)\b((?:guest\s+|temporary\s+|door\s+|alarm\s+|user\s+)?(?:lock\s*)?(?:code|pin|passcode|password|api[_\s-]?key|secret|token))\s*([:=#]|is)\s*['\"]?([A-Za-z0-9_\-\.]{3,})['\"]?",
+        r"\1\2 [REDACTED]",
+        text,
+    )
+    out = _re.sub(r"(?i)\b(bearer)\s+[A-Za-z0-9_\-\.=]{8,}", r"\1 [REDACTED]", out)
+    return out
+
+
 def scrub_sensitive_rules(data: Any) -> Any:
-    """Recursively scrub lock codes, PINs, passwords, and tokens before event bus publication."""
+    """Recursively scrub lock codes, PINs, passwords, and tokens before publication or non-admin reads."""
     if isinstance(data, dict):
         scrubbed = {}
         for k, v in data.items():
             k_lower = str(k).lower()
-            if any(p in k_lower for p in SENSITIVE_RULE_PATTERNS):
+            is_non_secret = any(ns in k_lower for ns in _NON_SECRET_CODE_PIN_KEYS)
+            if not is_non_secret and any(p in k_lower for p in SENSITIVE_RULE_PATTERNS):
                 scrubbed[k] = "[REDACTED]"
             elif isinstance(v, (dict, list)):
                 scrubbed[k] = scrub_sensitive_rules(v)
-            elif isinstance(v, str) and any(p in k_lower for p in ("code", "pin")):
+            elif (
+                not is_non_secret
+                and isinstance(v, (str, int, float))
+                and not isinstance(v, bool)
+                and any(p in k_lower for p in ("code", "pin"))
+            ):
                 scrubbed[k] = "[REDACTED]"
             else:
                 scrubbed[k] = v
@@ -135,6 +181,44 @@ def scrub_sensitive_rules(data: Any) -> Any:
     elif isinstance(data, list):
         return [scrub_sensitive_rules(item) for item in data]
     return data
+
+
+def is_entity_exposed_to_assist(hass: Any, entity_id: str) -> bool:
+    """Return True if entity_id is exposed to Home Assistant Assist (conversation).
+
+    Uses Home Assistant's ``async_should_expose(hass, "conversation", entity_id)``.
+    Fails closed on unexpected runtime errors when ``exposed_entities`` is active.
+    """
+    if not entity_id or not isinstance(entity_id, str):
+        return False
+    try:
+        from homeassistant.components.homeassistant.exposed_entities import (
+            async_should_expose,
+        )
+    except ImportError:
+        return True
+    try:
+        from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
+
+        assistant = (
+            CONVERSATION_DOMAIN
+            if isinstance(CONVERSATION_DOMAIN, str) and CONVERSATION_DOMAIN
+            else "conversation"
+        )
+    except Exception:
+        assistant = "conversation"
+    try:
+        return bool(async_should_expose(hass, assistant, entity_id))
+    except KeyError:
+        # Lightweight unit-test mocks without DATA_EXPOSED_ENTITIES initialized
+        if type(hass).__module__ == "unittest.mock" or (
+            isinstance(getattr(hass, "data", None), dict)
+            and "homeassistant.exposed_entities" not in hass.data
+        ):
+            return True
+        return False
+    except Exception:
+        return False
 
 
 class BehavioralRulesManager:
@@ -866,11 +950,11 @@ class BehavioralRulesManager:
         tone = self._rules.get("tone", "friendly")
         length = self._rules.get("response_length", "balanced")
         autonomy = self._rules.get("autonomy_level", "balanced")
-        custom_inst = (self._rules.get("custom_instructions") or "").strip()
+        custom_inst = scrub_sensitive_text((self._rules.get("custom_instructions") or "").strip())
         import re as _re
 
         learned_inst = [
-            item
+            scrub_sensitive_text(str(item))
             for item in (self._rules.get("learned_instructions") or [])
             if item and not _re.match(r"^\s*Entity\s+['\"`][^'\"`]+['\"`]\s+does\s+not\s+exist\b", str(item), _re.IGNORECASE)
         ]

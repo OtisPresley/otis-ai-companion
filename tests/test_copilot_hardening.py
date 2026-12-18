@@ -113,7 +113,7 @@ def test_direct_area_control_filters_to_lights_and_passes_brightness_pct():
     hass.services.async_call.assert_awaited_once_with(
         "light",
         "turn_on",
-        {"area_id": "study", "brightness_pct": 50},
+        {"brightness_pct": 50, "entity_id": ["light.study_main"]},
         blocking=True,
     )
     speech = resp.response.speech["plain"]["speech"]

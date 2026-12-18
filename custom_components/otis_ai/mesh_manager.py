@@ -359,6 +359,25 @@ class MeshManager:
             force_rebuild,
         )
 
+        def _resolve_child_entity_ids(device_or_entity_id: str) -> list[str]:
+            if isinstance(device_or_entity_id, str) and "." in device_or_entity_id:
+                return [device_or_entity_id]
+            if not device_or_entity_id:
+                return []
+            try:
+                ent_reg = er.async_get(self.hass)
+                if ent_reg and hasattr(ent_reg, "entities"):
+                    return [
+                        e.entity_id
+                        for e in ent_reg.entities.values()
+                        if getattr(e, "device_id", None) == device_or_entity_id
+                        and getattr(e, "entity_id", None)
+                        and not getattr(e, "disabled_by", None)
+                    ]
+            except Exception:
+                return []
+            return []
+
         try:
             if proto in ("zwave_js", "zwave"):
                 # 1. Z-Wave JS Healing: Ping -> Heal Node -> Rebuild Routes if forced
@@ -399,7 +418,7 @@ class MeshManager:
                         success = True
 
             elif proto in ("zha", "zigbee"):
-                # 2. ZHA Healing: Reconfigure device or warn/ping
+                # 2. ZHA Healing: Reconfigure device, or actually call homeassistant.update_entity on child entities
                 if hasattr(self.hass, "services") and hasattr(self.hass.services, "async_call"):
                     if self.hass.services.has_service("zha", "reconfigure_device"):
                         await self.hass.services.async_call(
@@ -410,10 +429,17 @@ class MeshManager:
                         )
                         actions_taken.append(f"zha.reconfigure_device(device_id={dev_id})")
                         success = True
-                    else:
-                        # Fallback to homeassistant.update_entity on child entities
-                        actions_taken.append(f"zha.refresh({dev_id})")
-                        success = True
+                    elif self.hass.services.has_service("homeassistant", "update_entity"):
+                        child_eids = _resolve_child_entity_ids(str(dev_id or ""))
+                        if child_eids:
+                            await self.hass.services.async_call(
+                                "homeassistant",
+                                "update_entity",
+                                {"entity_id": child_eids},
+                                blocking=True,
+                            )
+                            actions_taken.append(f"homeassistant.update_entity({','.join(child_eids[:5])})")
+                            success = True
 
             elif proto in ("zigbee2mqtt", "mqtt"):
                 # 3. Zigbee2MQTT Healing: Publish heal request via MQTT
@@ -432,11 +458,19 @@ class MeshManager:
                         success = True
 
             else:
-                # 4. Generic Mesh / Thread Device Healing: Request update on child entities
+                # 4. Generic Mesh / Thread Device Healing: Request update on real child entities
                 if hasattr(self.hass, "services") and hasattr(self.hass.services, "async_call"):
                     if self.hass.services.has_service("homeassistant", "update_entity"):
-                        actions_taken.append(f"homeassistant.update_entity({dev_id})")
-                        success = True
+                        child_eids = _resolve_child_entity_ids(str(dev_id or ""))
+                        if child_eids:
+                            await self.hass.services.async_call(
+                                "homeassistant",
+                                "update_entity",
+                                {"entity_id": child_eids},
+                                blocking=True,
+                            )
+                            actions_taken.append(f"homeassistant.update_entity({','.join(child_eids[:5])})")
+                            success = True
 
         except Exception as heal_err:
             _LOGGER.error("Failed executing mesh heal on node '%s': %s", node_id, heal_err)
@@ -473,7 +507,12 @@ class MeshManager:
             "node_id": node_id,
             "protocol": proto,
             "actions_taken": actions_taken,
-            "status": "remediated" if success else "failed",
+            "status": "remediated" if success else "no_action",
+            "message": (
+                f"Executed mesh healing action(s) for node '{node_id}': {', '.join(actions_taken)}."
+                if success
+                else f"No action taken: no supported {proto} healing service or target entities available for node '{node_id}'."
+            ),
             "timestamp": now,
         }
 

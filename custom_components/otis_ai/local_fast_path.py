@@ -1032,9 +1032,12 @@ async def async_cleanup_idle_media_players(
     include_paused = "paused" in str(text or "").lower()
     target_states = {"idle", "standby", "on"} | ({"paused"} if include_paused else set())
 
+    from .rules_manager import is_entity_exposed_to_assist
+
     players = _filter_media_states_for_scope(
         hass, capability_map, matched_rooms, ha_user=ha_user, permission_policy="control"
     )
+    players = [s for s in players if is_entity_exposed_to_assist(hass, str(getattr(s, "entity_id", "")))]
     scope_lbl = (
         f" in **{', '.join(r[1] for r in matched_rooms)}**"
         if matched_rooms

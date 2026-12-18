@@ -1,11 +1,11 @@
-import { CARD_STYLES } from "./card-styles.js?v=0.6.1";
-import { floorplanMixin } from "./floorplan-3d.js?v=0.6.1";
-import { modalsMixin } from "./card-modals.js?v=0.6.1";
-import { tabsMixin } from "./card-tabs.js?v=0.6.1";
+import { CARD_STYLES } from "./card-styles.js?v=0.6.2";
+import { floorplanMixin } from "./floorplan-3d.js?v=0.6.2";
+import { modalsMixin } from "./card-modals.js?v=0.6.2";
+import { tabsMixin } from "./card-tabs.js?v=0.6.2";
 
 /**
  * Otis AI Companion - Lovelace Dashboard Card
- * Version: 0.6.1
+ * Version: 0.6.2
  * 
  * An interactive, proactive smart home co-pilot card featuring:
  * - Frosted glassmorphism with Sky Cyan & Lavender Purple neon accents
@@ -18,7 +18,7 @@ import { tabsMixin } from "./card-tabs.js?v=0.6.1";
  * - Phase 10 Autonomous Home Commissioning & Multi-Node Federation Hub
  */
 
-const CARD_VERSION = "0.6.1";
+const CARD_VERSION = "0.6.2";
 console.info(
   `%c OTIS AI COMPANION CARD %c v${CARD_VERSION} `,
   "background: #0ea5e9; color: #fff; font-weight: bold; border-radius: 4px 0 0 4px; padding: 2px 6px;",
@@ -3651,7 +3651,7 @@ class OtisCompanionCard extends HTMLElement {
           label: u.name,
           confidence: 0.50,
           samples: 0,
-          entity_type: /dexter|charles|dog|cat|pet/i.test(u.name) ? "pet" : (/guest/i.test(u.name) ? "guest" : "resident"),
+          entity_type: /dog|cat|pet/i.test(u.name) ? "pet" : (/guest/i.test(u.name) ? "guest" : "resident"),
           training_enabled: true,
           verified_rooms: [],
         };
@@ -3677,7 +3677,7 @@ class OtisCompanionCard extends HTMLElement {
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px;">
           ${activeList.map((p) => {
       const pid = p.person_id;
-      const pType = p.entity_type || (/dexter|charles|pet|dog|cat/i.test(p.label || pid) ? "pet" : (/guest/i.test(p.label || pid) ? "guest" : "resident"));
+      const pType = p.entity_type || (/pet|dog|cat/i.test(p.label || pid) ? "pet" : (/guest/i.test(p.label || pid) ? "guest" : "resident"));
       const icon = pType === "pet" ? "🐾" : (pType === "guest" ? "👥" : "👤");
       const samples = Number(p.samples || 0);
       const confPct = Math.round((p.confidence || 0.50) * 100);
@@ -11541,7 +11541,7 @@ class OtisCompanionCardEditor extends HTMLElement {
 
         <div class="form-row">
           <label for="cfg-max">Max Suggestions Displayed</label>
-          <input type="number" id="cfg-max" data-config="max_suggestions" min="1" max="20" value="${this._config.max_suggestions || ""}" placeholder="All">
+          <input type="number" id="cfg-max" data-config="max_suggestions" min="1" max="20" value="${this._escapeHtml(this._config.max_suggestions ?? "")}" placeholder="All">
         </div>
 
         <div class="cardmod-badge">

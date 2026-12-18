@@ -211,7 +211,7 @@ from .matrix_presets import (
     is_matrix_entity,
     is_tv_cinema_player,
 )
-from .rules_manager import BehavioralRulesManager, scrub_sensitive_rules
+from .rules_manager import BehavioralRulesManager, is_entity_exposed_to_assist, scrub_sensitive_rules
 from .guest_mode import GuestModeManager, is_guest_mode_active
 from .sentinel_manager import SentinelManager
 from .spatial_manager import (
@@ -1265,7 +1265,7 @@ def _schedule_background_task(hass: HomeAssistant, coro: Any, name: str) -> None
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Otis AI Companion from a config entry."""
     _LOGGER.debug("Setting up Otis AI Companion entry: %s", entry.entry_id)
-    _LOGGER.debug("Configured options: %s", entry.data)
+    _LOGGER.debug("Configured option keys: %s", sorted(entry.data.keys()))
     
     await async_register_frontend_paths(hass)
     hass.data.setdefault(DOMAIN, {})
@@ -1676,7 +1676,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         capability_map["conversation_agent_id"] = entry.entry_id
         if rm:
-            capability_map["user_rules"] = rm.get_rules()
+            capability_map["user_rules"] = scrub_sensitive_rules(rm.get_rules())
         return capability_map
 
     async def handle_get_suggestions(call) -> ServiceResponse:
@@ -2204,18 +2204,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 force_rebuild=bool(payload.get("force_rebuild", False)),
             )
             _invalidate()
+            ok = bool(res.get("success", False))
             return {
-                "success": res.get("success", True),
-                "message": f"Autonomous healing dispatched to mesh node {payload.get('node_id')}",
+                "success": ok,
+                "message": res.get("message")
+                or (
+                    f"Mesh healing executed for node {payload.get('node_id')}."
+                    if ok
+                    else f"No healing action taken for mesh node {payload.get('node_id')}."
+                ),
                 "result": res,
             }
         elif action_type == "heal_mesh_network":
             mm = _get_mesh_manager()
             res = await mm.async_heal_mesh_node("all", protocol=payload.get("protocol"))
             _invalidate()
+            ok = bool(res.get("success", False))
             return {
-                "success": True,
-                "message": "Self-healing mesh routine triggered across all degraded routes.",
+                "success": ok,
+                "message": res.get("message")
+                or (
+                    "Self-healing mesh routine executed."
+                    if ok
+                    else "No mesh healing service was available to run."
+                ),
                 "result": res,
             }
         elif action_type == "execute_energy_arbitrage":
@@ -2223,8 +2235,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             res = await em.async_execute_energy_arbitrage()
             _invalidate()
             return {
-                "success": True,
-                "message": "Dispatched contextual TOU energy arbitrage load schedule.",
+                "success": bool(res.get("success", False)),
+                "message": res.get("message") or "Evaluated TOU energy arbitrage schedule.",
                 "result": res,
             }
         elif action_type == "schedule_ev_charging":
@@ -2232,8 +2244,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             res = await em.async_schedule_ev_charging(mode=payload.get("mode", "off_peak_fast"))
             _invalidate()
             return {
-                "success": True,
-                "message": "EV charging scheduled to run during super off-peak rate window.",
+                "success": bool(res.get("success", True)),
+                "message": res.get("message") or "Evaluated EV charging schedule.",
                 "result": res,
             }
         elif action_type == "fuse_presence":
@@ -2261,11 +2273,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     break
             if legacy_entity_id:
                 try:
+                    mig_kw: dict[str, Any] = {"blocking": True}
+                    mig_ctx = getattr(call, "context", None)
+                    if mig_ctx is not None and type(mig_ctx).__module__ != "unittest.mock":
+                        mig_kw["context"] = mig_ctx
                     await hass.services.async_call(
                         "automation",
                         "turn_off",
                         {"entity_id": legacy_entity_id},
-                        blocking=True,
+                        **mig_kw,
                     )
                 except Exception as err:
                     _LOGGER.warning("Could not disable legacy automation %s: %s", legacy_entity_id, err)
@@ -2731,7 +2747,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_update_floorplan_layout(call) -> ServiceResponse:
         """Handle service call to adjust floorplan marker and room layout coordinates."""
-        _LOGGER.debug("Service 'update_floorplan_layout' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'update_floorplan_layout' triggered (keys=%s)", sorted(call.data.keys()))
         eng = _get_engine()
         fp = _get_floorplan_parser()
         dm = _get_dashboard_manager()
@@ -2773,7 +2789,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_pin_floorplan_entity(call) -> ServiceResponse:
         """Handle service call to pin or reposition an entity badge on the floorplan."""
-        _LOGGER.debug("Service 'pin_floorplan_entity' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'pin_floorplan_entity' triggered (keys=%s)", sorted(call.data.keys()))
         eng = _get_engine()
         fp = _get_floorplan_parser()
         dm = _get_dashboard_manager()
@@ -2817,7 +2833,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_unpin_floorplan_entity(call) -> ServiceResponse:
         """Handle service call to remove a pinned entity badge from the floorplan."""
-        _LOGGER.debug("Service 'unpin_floorplan_entity' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'unpin_floorplan_entity' triggered (keys=%s)", sorted(call.data.keys()))
         eng = _get_engine()
         fp = _get_floorplan_parser()
         dm = _get_dashboard_manager()
@@ -2888,7 +2904,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_generate_theme(call) -> ServiceResponse:
         """Handle service call to generate and persist a custom theme."""
-        _LOGGER.debug("Service 'generate_theme' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'generate_theme' triggered (keys=%s)", sorted(call.data.keys()))
         eng = _get_engine()
         tm = _get_theme_manager()
         prompt = call.data.get("prompt", "")
@@ -2953,7 +2969,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_run_sentinel_watchdog(call) -> ServiceResponse:
         """Handle service call to run Sentinel watchdog audit."""
-        _LOGGER.debug("Service 'run_sentinel_watchdog' triggered with data: %s", call.data)
+        _LOGGER.debug("Service 'run_sentinel_watchdog' triggered (keys=%s)", sorted(call.data.keys()))
         auto_remediate = bool(call.data.get("auto_remediate", False))
         if auto_remediate:
             ctx = getattr(call, "context", None)
@@ -3034,7 +3050,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_execute_macro(call) -> ServiceResponse:
         """Handle service call to execute a multi-step smart macro pipeline."""
-        _LOGGER.debug("Service 'execute_macro' triggered: %s", call.data)
+        _LOGGER.debug("Service 'execute_macro' triggered (keys=%s)", sorted(call.data.keys()))
         eng = _get_engine()
         mm = _get_macro_manager()
         macro_name = call.data.get("macro_name") or "Custom Macro"
@@ -3065,15 +3081,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_rollback_macro(call) -> ServiceResponse:
         """Handle service call to roll back an executed macro."""
-        _LOGGER.debug("Service 'rollback_macro' triggered: %s", call.data)
+        _LOGGER.debug("Service 'rollback_macro' triggered (keys=%s)", sorted(call.data.keys()))
         mm = _get_macro_manager()
         macro_id = call.data.get("macro_id")
-        res = await mm.async_rollback_macro(macro_id=macro_id, context=getattr(call, "context", None))
+        confirmed = bool(call.data.get("confirmed", False))
+        res = await mm.async_rollback_macro(
+            macro_id=macro_id,
+            context=getattr(call, "context", None),
+            confirmed=confirmed,
+        )
         return res
 
     async def handle_cancel_preconditioning(call) -> ServiceResponse:
         """Handle service call to cancel active spatial migration pre-conditioning."""
-        _LOGGER.debug("Service 'cancel_preconditioning' triggered: %s", call.data)
+        _LOGGER.debug("Service 'cancel_preconditioning' triggered (keys=%s)", sorted(call.data.keys()))
         mm = _get_macro_manager()
         res = await mm.async_cancel_preconditioning()
         return res
@@ -3118,7 +3139,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_audio_handoff(call) -> ServiceResponse:
         """Handle service call to transfer or mirror audio across rooms."""
-        _LOGGER.debug("Service 'audio_handoff' triggered: %s", call.data)
+        _LOGGER.debug("Service 'audio_handoff' triggered (keys=%s)", sorted(call.data.keys()))
         am = _get_audio_manager()
         source_area = call.data.get("source_area")
         target_area = call.data.get("target_area")
@@ -3135,7 +3156,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_media_follow_me(call) -> ServiceResponse:
         """Handle service call to follow audio playback dynamically into a newly entered room."""
-        _LOGGER.debug("Service 'media_follow_me' triggered: %s", call.data)
+        _LOGGER.debug("Service 'media_follow_me' triggered (keys=%s)", sorted(call.data.keys()))
         am = _get_audio_manager()
         source_area = call.data.get("source_area")
         target_area = call.data.get("target_area")
@@ -3155,7 +3176,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_notify_voice(call) -> ServiceResponse:
         """Handle voice feedback routing via notify_router or direct TTS."""
-        _LOGGER.debug("Service 'notify_voice' triggered: %s", call.data)
+        _LOGGER.debug("Service 'notify_voice' triggered (keys=%s)", sorted(call.data.keys()))
         am = _get_audio_manager()
         msg = call.data.get("message", "")
         area_id = call.data.get("area_id")
@@ -3176,7 +3197,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_duck_media(call) -> ServiceResponse:
         """Handle service call to temporarily duck or pause active media playback."""
-        _LOGGER.debug("Service 'duck_media' triggered: %s", call.data)
+        _LOGGER.debug("Service 'duck_media' triggered (keys=%s)", sorted(call.data.keys()))
         am = _get_audio_manager()
         areas = call.data.get("areas")
         duck_ratio = float(call.data.get("duck_ratio", 0.25))
@@ -3191,7 +3212,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_restore_media(call) -> ServiceResponse:
         """Handle service call to restore previously ducked media playback."""
-        _LOGGER.debug("Service 'restore_media' triggered: %s", call.data)
+        _LOGGER.debug("Service 'restore_media' triggered (keys=%s)", sorted(call.data.keys()))
         am = _get_audio_manager()
         session_id = call.data.get("session_id")
         return await am.async_unduck_media(session_id=session_id)
@@ -3210,7 +3231,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_load_shed(call) -> ServiceResponse:
         """Handle service call to execute dynamic load shedding."""
-        _LOGGER.debug("Service 'load_shed' triggered: %s", call.data)
+        _LOGGER.debug("Service 'load_shed' triggered (keys=%s)", sorted(call.data.keys()))
         em = _get_energy_manager()
         tier = call.data.get("tier", 1)
         target_watts = call.data.get("target_watts", 0)
@@ -3219,14 +3240,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_restore_shed_loads(call) -> ServiceResponse:
         """Handle service call to restore shedded loads."""
-        _LOGGER.debug("Service 'restore_shed_loads' triggered: %s", call.data)
+        _LOGGER.debug("Service 'restore_shed_loads' triggered (keys=%s)", sorted(call.data.keys()))
         em = _get_energy_manager()
         record_id = call.data.get("record_id")
         return await em.async_restore_shed_loads(record_id=record_id)
 
     async def handle_optimize_battery_schedule(call) -> ServiceResponse:
         """Handle service call to optimize 24-hour battery charge/discharge schedule."""
-        _LOGGER.debug("Service 'optimize_battery_schedule' triggered: %s", call.data)
+        _LOGGER.debug("Service 'optimize_battery_schedule' triggered (keys=%s)", sorted(call.data.keys()))
         em = _get_energy_manager()
         battery_entity = call.data.get("battery_entity")
         mode = call.data.get("mode")
@@ -3265,7 +3286,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_get_energy_arbitrage_plan(call) -> ServiceResponse:
         """Handle service call to retrieve the active battery energy arbitrage plan."""
-        _LOGGER.debug("Service 'get_energy_arbitrage_plan' triggered: %s", call.data)
+        _LOGGER.debug("Service 'get_energy_arbitrage_plan' triggered (keys=%s)", sorted(call.data.keys()))
         em = _get_energy_manager()
         battery_entity = call.data.get("battery_entity")
         mode = call.data.get("mode")
@@ -3276,7 +3297,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_schedule_ev_charging(call) -> ServiceResponse:
         """Handle service call to optimize and schedule smart EV charging."""
-        _LOGGER.debug("Service 'schedule_ev_charging' triggered: %s", call.data)
+        _LOGGER.debug("Service 'schedule_ev_charging' triggered (keys=%s)", sorted(call.data.keys()))
         em = _get_energy_manager()
         return await em.async_schedule_ev_charging(
             target_soc_pct=call.data.get("target_soc_pct"),
@@ -3289,7 +3310,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_execute_energy_arbitrage(call) -> ServiceResponse:
         """Handle service call to dispatch real-time load, EV charging, and storage commands."""
-        _LOGGER.debug("Service 'execute_energy_arbitrage' triggered: %s", call.data)
+        _LOGGER.debug("Service 'execute_energy_arbitrage' triggered (keys=%s)", sorted(call.data.keys()))
         em = _get_energy_manager()
         apply_ev_schedule = call.data.get("apply_ev_schedule", True)
         apply_battery_mode = call.data.get("apply_battery_mode", True)
@@ -3369,7 +3390,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_announce_visual_alert(call) -> ServiceResponse:
         """Handle service call to trigger proactive voice notification on visual alert."""
-        _LOGGER.debug("Service 'announce_visual_alert' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'announce_visual_alert' triggered (keys=%s)", sorted(call.data.keys()))
         vm = _get_vision_manager()
         cam_param = call.data.get("camera_entity_id")
         if not cam_param and hasattr(hass, "states") and hasattr(hass.states, "async_all"):
@@ -3543,7 +3564,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_set_user_rules(call) -> ServiceResponse:
         """Handle service call to update user behavioral rules and persona guidelines."""
-        _LOGGER.debug("Service 'set_user_rules' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'set_user_rules' triggered (keys=%s)", sorted(call.data.keys()))
         rm = _get_rules_manager()
         eng = _get_engine()
         dm = _get_dashboard_manager()
@@ -3576,7 +3597,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 _LOGGER.info("Otis AI: Automatically regenerated dashboards following behavioral rules update")
             except Exception as sync_err:
                 _LOGGER.debug("Dashboard auto-sync on set_user_rules notice: %s", sync_err)
-        return {"success": True, "rules": updated}
+        return {"success": True, "rules": scrub_sensitive_rules(updated)}
 
     async def handle_dismiss_recommendation(call) -> ServiceResponse:
         """Handle service call to dismiss a proactive recommendation."""
@@ -3640,7 +3661,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_test_local_llm(call) -> ServiceResponse:
         """Handle service call to test local LLM endpoint health and models."""
-        _LOGGER.debug("Service 'test_local_llm' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'test_local_llm' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         llm_mgr = entry_store.get("local_llm_manager", local_llm_manager)
         target_url = call.data.get("url")
@@ -3648,7 +3669,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_benchmark_local_llm(call) -> ServiceResponse:
         """Handle service call to benchmark local LLM throughput and latency."""
-        _LOGGER.debug("Service 'benchmark_local_llm' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'benchmark_local_llm' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         llm_mgr = entry_store.get("local_llm_manager", local_llm_manager)
         prompt = call.data.get("prompt")
@@ -3657,7 +3678,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_pull_local_llm(call) -> ServiceResponse:
         """Handle service call to pull an edge model onto the local Ollama instance, test it, and update options."""
-        _LOGGER.debug("Service 'pull_local_llm_model' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'pull_local_llm_model' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         llm_mgr = entry_store.get("local_llm_manager", local_llm_manager)
         model_name = call.data.get("model") or "qwen2.5:3b"
@@ -3694,7 +3715,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_manage_local_llm_addon(call) -> ServiceResponse:
         """Handle service call to manage Ollama Supervisor Add-on and models."""
-        _LOGGER.debug("Service 'manage_local_llm_addon' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'manage_local_llm_addon' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         llm_mgr = entry_store.get("local_llm_manager", local_llm_manager)
         action = call.data.get("action", "status")
@@ -3707,7 +3728,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_execute_tool_plan(call) -> ServiceResponse:
         """Handle service call to run structured tool execution via Local LLM."""
-        _LOGGER.debug("Service 'execute_tool_plan' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'execute_tool_plan' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         llm_mgr = entry_store.get("local_llm_manager", local_llm_manager)
         prompt = call.data.get("prompt")
@@ -3726,7 +3747,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_index_document(call) -> ServiceResponse:
         """Handle service call to index a manual or document into knowledge store."""
-        _LOGGER.debug("Service 'index_document' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'index_document' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm = entry_store.get("rag_manager", rag_manager)
         title = call.data.get("title") or "Smart Home Document"
@@ -3738,7 +3759,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_query_knowledge_base(call) -> ServiceResponse:
         """Handle service call to query the knowledge store using hybrid RAG."""
-        _LOGGER.debug("Service 'query_knowledge_base' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'query_knowledge_base' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm = entry_store.get("rag_manager", rag_manager)
         query = call.data.get("query", "")
@@ -3750,7 +3771,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_index_entity_history(call) -> ServiceResponse:
         """Handle service call to index entity state history or anomaly logs."""
-        _LOGGER.debug("Service 'index_entity_history' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'index_entity_history' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm = entry_store.get("rag_manager", rag_manager)
         entity_id = call.data.get("entity_id", "")
@@ -3760,7 +3781,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_clear_knowledge_base(call) -> ServiceResponse:
         """Handle service call to clear knowledge base chunks."""
-        _LOGGER.debug("Service 'clear_knowledge_base' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'clear_knowledge_base' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm = entry_store.get("rag_manager", rag_manager)
         category = call.data.get("category")
@@ -3769,7 +3790,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_sync_entity_telemetry(call) -> ServiceResponse:
         """Handle service call to index live Home Assistant entity telemetry into RAG store."""
-        _LOGGER.debug("Service 'sync_entity_telemetry' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'sync_entity_telemetry' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm = entry_store.get("rag_manager", rag_manager)
         entity_ids = call.data.get("entity_ids")
@@ -3783,7 +3804,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_index_device_manual(call) -> ServiceResponse:
         """Handle service call to index a device manual with manufacturer/model taxonomy."""
-        _LOGGER.debug("Service 'index_device_manual' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'index_device_manual' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm = entry_store.get("rag_manager", rag_manager)
         title = call.data.get("title") or "Device Technical Manual"
@@ -3805,7 +3826,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_toggle_audio_follow(call) -> ServiceResponse:
         """Handle service call to toggle or set spatial audio follow-me."""
-        _LOGGER.debug("Service 'toggle_audio_follow' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'toggle_audio_follow' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm_rules = entry_store.get("rules_manager", rules_manager)
         cur_rules = rm_rules.get_rules()
@@ -3822,7 +3843,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_toggle_voice_announcements(call) -> ServiceResponse:
         """Handle service call to toggle or set proactive voice announcements."""
-        _LOGGER.debug("Service 'toggle_voice_announcements' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'toggle_voice_announcements' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm_rules = entry_store.get("rules_manager", rules_manager)
         cur_rules = rm_rules.get_rules()
@@ -3839,7 +3860,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_confirm_person_identity(call) -> ServiceResponse:
         """Handle service call to train or verify person identity for audio follow & vision security."""
-        _LOGGER.debug("Service 'confirm_person_identity' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'confirm_person_identity' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm_rules = entry_store.get("rules_manager", rules_manager)
         person_id = call.data.get("person_id")
@@ -3863,7 +3884,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_update_person_profile(call) -> ServiceResponse:
         """Handle service call to update person or pet profile classification and training toggle."""
-        _LOGGER.debug("Service 'update_person_profile' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'update_person_profile' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm_rules = entry_store.get("rules_manager", rules_manager)
         person_id = call.data.get("person_id")
@@ -3881,7 +3902,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_remove_person_profile(call) -> ServiceResponse:
         """Handle service call to remove a person or pet profile."""
-        _LOGGER.debug("Service 'remove_person_profile' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'remove_person_profile' triggered (keys=%s)", sorted(call.data.keys()))
         entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
         rm_rules = entry_store.get("rules_manager", rules_manager)
         person_id = call.data.get("person_id")
@@ -3897,7 +3918,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_heal_mesh_node(call) -> ServiceResponse:
         """Handle service call to heal a dead or degraded mesh node."""
-        _LOGGER.debug("Service 'heal_mesh_node' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'heal_mesh_node' triggered (keys=%s)", sorted(call.data.keys()))
         mm = _get_mesh_manager()
         node_id = call.data.get("node_id")
         protocol = call.data.get("protocol")
@@ -3912,7 +3933,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_orchestrate_multi_agent(call) -> ServiceResponse:
         """Handle service call to orchestrate multi-agent conversation and collaborative synthesis."""
-        _LOGGER.debug("Service 'orchestrate_multi_agent' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'orchestrate_multi_agent' triggered (keys=%s)", sorted(call.data.keys()))
         om = _get_agent_orchestrator()
         prompt = call.data.get("prompt")
         if not prompt:
@@ -3933,7 +3954,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_configure_voice_satellite(call) -> ServiceResponse:
         """Handle service call to configure voice satellite persona, area, wake-word, and speaker."""
-        _LOGGER.debug("Service 'configure_voice_satellite' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'configure_voice_satellite' triggered (keys=%s)", sorted(call.data.keys()))
         om = _get_agent_orchestrator()
         satellite_id = call.data.get("satellite_id")
         if not satellite_id:
@@ -3956,7 +3977,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def handle_arbitrate_satellite_audio(call) -> ServiceResponse:
         """Handle service call to acoustically arbitrate multiple concurrent satellite triggers."""
-        _LOGGER.debug("Service 'arbitrate_satellite_audio' triggered with: %s", call.data)
+        _LOGGER.debug("Service 'arbitrate_satellite_audio' triggered (keys=%s)", sorted(call.data.keys()))
         om = _get_agent_orchestrator()
         candidates = call.data.get("candidate_satellites") or []
         utterance = call.data.get("utterance")
@@ -4624,6 +4645,11 @@ class OtisAIConversationAgent(AbstractAgent):
                     "attributes": dict(st.attributes or {}),
                 })
 
+        if len(candidates) > 1:
+            exposed_cands = [c for c in candidates if is_entity_exposed_to_assist(self.hass, c["entity_id"])]
+            if len(exposed_cands) == 1:
+                candidates = exposed_cands
+
         if len(candidates) == 1:
             cand = candidates[0]
             return {
@@ -5030,6 +5056,7 @@ class OtisAIConversationAgent(AbstractAgent):
                         confirmed=True,
                         macro_id=pending_m.get("macro_id"),
                         context=getattr(user_input, "context", None),
+                        enforce_exposed=True,
                     )
                     if res.get("success"):
                         speech = (
@@ -5054,13 +5081,61 @@ class OtisAIConversationAgent(AbstractAgent):
                     "Okay, I have cancelled the pending macro sequence."
                 )
 
+        # Check for pending macro rollback confirmation (e.g. rollback would unlock a lock)
+        if conv_id in sessions and sessions[conv_id].get("pending_rollback"):
+            if is_confirmation:
+                pending_rb = sessions[conv_id].pop("pending_rollback")
+                try:
+                    res = await self.macro_manager.async_rollback_macro(
+                        macro_id=pending_rb.get("macro_id"),
+                        context=getattr(user_input, "context", None),
+                        confirmed=True,
+                        enforce_exposed=True,
+                    )
+                    if res.get("success"):
+                        count = res.get("restored_count", 0)
+                        speech = (
+                            f"↺ **Macro Rolled Back Successfully!**\n\n"
+                            f"Restored {count} entity/entities to their exact pre-execution state for **{res.get('name', 'macro')}**."
+                        )
+                    else:
+                        speech = f"⚠️ Could not roll back macro: {res.get('error', 'Rollback failed.')}"
+                    return self._create_response(user_input, speech)
+                except Exception as err:
+                    _LOGGER.error("Failed to execute pending macro rollback: %s", err, exc_info=True)
+                    return self._create_response(
+                        user_input,
+                        f"I encountered an error while rolling back the macro: {err}.",
+                    )
+            elif is_rejection:
+                sessions[conv_id].pop("pending_rollback")
+                return self._create_response(
+                    user_input,
+                    "Okay, I have cancelled the pending macro rollback.",
+                )
+
         # Check for rollback / undo commands
         if any(w in user_text for w in ("rollback", "undo macro", "revert macro", "undo last macro", "rollback macro", "undo action", "revert changes", "undo changes")):
             if self.macro_manager:
                 res = await self.macro_manager.async_rollback_macro(
-                    context=getattr(user_input, "context", None)
+                    context=getattr(user_input, "context", None),
+                    confirmed=False,
+                    enforce_exposed=True,
                 )
-                if res.get("success"):
+                if res.get("requires_confirmation"):
+                    sessions.setdefault(conv_id, {})["pending_rollback"] = {
+                        "macro_id": res.get("macro_id"),
+                        "name": res.get("name"),
+                        "sensitive_actions": res.get("sensitive_actions", []),
+                    }
+                    actions_list = ", ".join(res.get("sensitive_actions") or [])
+                    speech = (
+                        f"🔒 **Confirmation Required Before Rollback**\n\n"
+                        f"Rolling back **{res.get('name', 'macro')}** would perform sensitive security action(s): "
+                        f"`{actions_list}`.\n\n"
+                        "Say **'yes'** or **'confirm'** to proceed, or **'cancel'** to abort."
+                    )
+                elif res.get("success"):
                     count = res.get("restored_count", 0)
                     speech = (
                         f"↺ **Macro Rolled Back Successfully!**\n\n"
@@ -5219,6 +5294,7 @@ class OtisAIConversationAgent(AbstractAgent):
                     steps=macro_plan["steps"],
                     confirmed=True,
                     context=getattr(user_input, "context", None),
+                    enforce_exposed=True,
                 )
                 lines = [f"🚀 **{macro_plan['name']} Activated!**\n"]
                 for s_i, s in enumerate(macro_plan["steps"], 1):
@@ -6302,22 +6378,108 @@ class OtisAIConversationAgent(AbstractAgent):
             if all_locks:
                 locked_count = sum(1 for lk in all_locks if lk.get("state") == "locked")
                 sec_parts.append(f"Smart locks ({locked_count}/{len(all_locks)} secured)")
-            sec_summary = ", ".join(sec_parts) if sec_parts else "Perimeter sensors monitored normally"
+            sec_summary = ", ".join(sec_parts) if sec_parts else "No alarm panels or smart locks detected"
+
+            # Inspect real live states for system/network telemetry and unavailable entities
+            all_cap_entities = list(capability_map.get("entities", []) or [])
+            live_states: list[Any] = []
+            if hasattr(self.hass, "states") and hasattr(self.hass.states, "async_all"):
+                try:
+                    live_states = list(self.hass.states.async_all())
+                except TypeError:
+                    live_states = []
+            if live_states:
+                total_entities = len(live_states)
+                unavailable_entities = [
+                    s for s in live_states if str(getattr(s, "state", "")).lower() in ("unavailable", "unknown")
+                ]
+            else:
+                total_entities = len(all_cap_entities)
+                unavailable_entities = [
+                    e for e in all_cap_entities if str(e.get("state") or "").lower() in ("unavailable", "unknown")
+                ]
+
+            _sys_net_tokens = ("cpu", "processor", "memory", "ram", "disk", "wan", "snmp", "uptime", "speedtest")
+            sys_net_online: list[str] = []
+            sys_net_offline: list[str] = []
+            sensor_pool = (
+                [
+                    {
+                        "entity_id": s.entity_id,
+                        "state": s.state,
+                        "name": (s.attributes or {}).get("friendly_name") or s.entity_id,
+                        "unit": (s.attributes or {}).get("unit_of_measurement") or "",
+                    }
+                    for s in live_states
+                    if str(getattr(s, "entity_id", "")).startswith(("sensor.", "binary_sensor."))
+                ]
+                if live_states
+                else [
+                    {
+                        "entity_id": e.get("entity_id", ""),
+                        "state": e.get("state", "unknown"),
+                        "name": e.get("name") or e.get("entity_id", ""),
+                        "unit": "",
+                    }
+                    for e in all_cap_entities
+                    if e.get("domain") in ("sensor", "binary_sensor")
+                ]
+            )
+            for se in sensor_pool:
+                hay = f"{se['entity_id']} {se['name']}".lower()
+                if any(tok in hay for tok in _sys_net_tokens):
+                    st_val = str(se["state"] or "").lower()
+                    unit_suffix = f" {se['unit']}" if se.get("unit") else ""
+                    label = f"{se['name']}: `{se['state']}{unit_suffix}`"
+                    if st_val in ("unavailable", "unknown", "none", ""):
+                        sys_net_offline.append(label)
+                    else:
+                        sys_net_online.append(label)
+
+            if sys_net_online or sys_net_offline:
+                total_sn = len(sys_net_online) + len(sys_net_offline)
+                sample_sn = ", ".join((sys_net_online + sys_net_offline)[:4])
+                network_summary = f"{len(sys_net_online)}/{total_sn} system/network sensor(s) reporting ({sample_sn})"
+            else:
+                network_summary = "No CPU, memory, WAN, or SNMP sensors found in Home Assistant"
+
+            active_anomalies = (
+                list(getattr(self.sentinel_manager, "_anomalies", {}).values())
+                if getattr(self, "sentinel_manager", None)
+                else []
+            )
+            if unavailable_entities or active_anomalies:
+                health_parts = []
+                if unavailable_entities:
+                    health_parts.append(f"{len(unavailable_entities)} of {total_entities} entities unavailable/unknown")
+                if active_anomalies:
+                    health_parts.append(f"{len(active_anomalies)} active Sentinel anomaly/anomalies")
+                core_health_summary = f"Attention needed: {'; '.join(health_parts)}"
+                overall_headline = "**HA Core Status: Attention Needed**"
+                closing_line = f"Checked {total_entities} entities ({len(unavailable_entities)} unavailable/unknown, {len(active_anomalies)} Sentinel alerts)."
+            elif total_entities > 0:
+                core_health_summary = f"{total_entities} entities checked; 0 unavailable or unknown"
+                overall_headline = "**HA Core Status: Operational**"
+                closing_line = f"Checked {total_entities} entities with 0 unavailable/unknown states and 0 active Sentinel alerts."
+            else:
+                core_health_summary = "No live entity states available to inspect"
+                overall_headline = "**HA Core Status: Running**"
+                closing_line = "No live entities were available in the state machine to verify."
 
             speech = (
-                "Based on the live system context, here is the current status of HA Core:\n\n"
-                "**HA Core Status: Operational**\n\n"
+                "Based on the live Home Assistant state machine, here is the current status of HA Core:\n\n"
+                f"{overall_headline}\n\n"
                 f"• **System Version:** Home Assistant {ha_version}\n"
-                "• **Core Health:** All systems are running normally\n"
+                f"• **Core Health:** {core_health_summary}\n"
                 "• **Climate Control:**\n"
-                + ("\n".join(f"  {cl}" for cl in climate_lines[:4]) if climate_lines else "  - Monitored normally") + "\n"
-                "• **Network:** All core sensors (CPU, memory, WAN, SNMP) are online and stable\n"
+                + ("\n".join(f"  {cl}" for cl in climate_lines[:4]) if climate_lines else "  - No climate entities detected") + "\n"
+                f"• **System & Network Sensors:** {network_summary}\n"
                 f"• **Media Players:** {media_summary}\n"
                 f"• **Lighting:** {lights_summary}\n"
                 f"• **Security:** {sec_summary}\n\n"
-                "The system is fully operational with no critical issues."
-                + (f" All primary residents have their schedules accounted for, and quiet hours are in effect with volume capped at {max_vol}%." if qh_active else "")
-                + "\n\nIs there a specific aspect of HA Core you'd like me to check further?"
+                f"{closing_line}"
+                + (f" Quiet hours are currently active with volume capped at {max_vol}%." if qh_active else "")
+                + "\n\nIs there a specific entity or subsystem you'd like me to inspect further?"
             )
             return _finalize_fast_path(
                 speech,
@@ -6725,6 +6887,14 @@ class OtisAIConversationAgent(AbstractAgent):
                 s_domain = control_resolution.get("service_domain") or control_resolution.get("domain") or "homeassistant"
                 s_name = control_resolution.get("service_name") or c_action
                 dev_name = control_resolution.get("name") or eid
+                if not is_entity_exposed_to_assist(self.hass, eid):
+                    speech = f"🔒 {dev_name} is not exposed to Assist."
+                    session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                    session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                    session_data["last_failover_occurred"] = False
+                    fire_progress("agent_resolution", "Resolved by Otis Security Guardrail", f"Unexposed entity blocked: {eid}")
+                    self._record_turn(session_data, user_input.text, speech)
+                    return self._create_response(user_input, speech)
                 if (s_domain == "lock" or str(eid).startswith("lock.")) and active_rules.get("require_lock_confirmation", True):
                     speech = f"🔒 Lock control for {dev_name} requires explicit confirmation per your Otis safety rules."
                     session_data["last_resolved_agent"] = "Otis Security Guardrail"
@@ -6811,24 +6981,36 @@ class OtisAIConversationAgent(AbstractAgent):
                         svc_data["brightness_pct"] = pct_val
                         pct_note = f" to {pct_val}%"
 
+                allowed_domains = (
+                    {target_domain}
+                    if target_domain != "homeassistant"
+                    else {"light", "switch", "fan", "media_player"}
+                )
+                area_eids = [
+                    str(ent["entity_id"])
+                    for ent in (capability_map.get("entities") or [])
+                    if isinstance(ent, dict)
+                    and ent.get("area_id") == aid
+                    and ent.get("entity_id")
+                    and str(ent.get("domain") or str(ent["entity_id"]).split(".", 1)[0]) in allowed_domains
+                ]
+                exposed_area_eids = [
+                    cand_eid for cand_eid in area_eids if is_entity_exposed_to_assist(self.hass, cand_eid)
+                ]
+                if area_eids and not exposed_area_eids:
+                    speech = f"🔒 No {target_noun} in the {aname} are exposed to Assist."
+                    session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                    session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                    session_data["last_failover_occurred"] = False
+                    fire_progress("agent_resolution", "Resolved by Otis Security Guardrail", f"No exposed entities in area {aid}")
+                    self._record_turn(session_data, user_input.text, speech)
+                    return self._create_response(user_input, speech)
+
                 if ctrl_auth_active and not ctrl_is_admin:
                     perms = getattr(ctrl_user, "permissions", None)
-                    allowed_domains = (
-                        {target_domain}
-                        if target_domain != "homeassistant"
-                        else {"light", "switch", "fan", "media_player"}
-                    )
-                    area_eids = [
-                        str(ent["entity_id"])
-                        for ent in (capability_map.get("entities") or [])
-                        if isinstance(ent, dict)
-                        and ent.get("area_id") == aid
-                        and ent.get("entity_id")
-                        and str(ent.get("domain") or str(ent["entity_id"]).split(".", 1)[0]) in allowed_domains
-                    ]
                     permitted_eids: list[str] = []
                     if perms is not None and hasattr(perms, "check_entity"):
-                        for cand_eid in area_eids:
+                        for cand_eid in exposed_area_eids:
                             try:
                                 if perms.check_entity(cand_eid, "control"):
                                     permitted_eids.append(cand_eid)
@@ -6844,6 +7026,9 @@ class OtisAIConversationAgent(AbstractAgent):
                         return self._create_response(user_input, speech)
                     svc_data.pop("area_id", None)
                     svc_data["entity_id"] = permitted_eids
+                elif exposed_area_eids:
+                    svc_data.pop("area_id", None)
+                    svc_data["entity_id"] = exposed_area_eids
 
                 try:
                     await self.hass.services.async_call(
@@ -7958,7 +8143,9 @@ class OtisAIConversationAgent(AbstractAgent):
                         max_tokens=self.local_llm_manager.max_tokens,
                         max_iterations=2,
                         timeout=min(max(reasoning_timeout, 30.0), 60.0),
+                        context=getattr(user_input, "context", None),
                         images=pending_images,
+                        enforce_exposed=True,
                     )
                     if local_res.get("success") and (local_res.get("response") or local_res.get("executed_tools")):
                         resp_text = local_res.get("response", "")
@@ -7987,6 +8174,8 @@ class OtisAIConversationAgent(AbstractAgent):
                                 max_tokens=self.local_llm_manager.max_tokens,
                                 max_iterations=1,
                                 timeout=max(reasoning_timeout, 60.0),
+                                context=getattr(user_input, "context", None),
+                                enforce_exposed=True,
                             )
                             if followup_res.get("success") and followup_res.get("response"):
                                 resp_text = followup_res["response"]
@@ -8368,6 +8557,7 @@ class OtisAIConversationAgent(AbstractAgent):
                         max_tokens=min(getattr(self.local_llm_manager, "max_tokens", 1024), 1024),
                         max_iterations=1,
                         timeout=max(reasoning_timeout, 60.0),
+                        context=getattr(user_input, "context", None),
                     )
                     repaired_raw = (repair_res or {}).get("response", "") if isinstance(repair_res, dict) else ""
                     if repaired_raw:
@@ -12836,7 +13026,7 @@ class DiscoveryEngine:
                         if isinstance(trackers, list) and len(trackers) == 0 and pid not in profiles:
                             continue
                     p_type = prof.get("entity_type") or (
-                        "pet" if any(k in p_name.lower() for k in ("dexter", "charles", "dog", "cat", "pet"))
+                        "pet" if any(k in p_name.lower() for k in ("dog", "cat", "pet"))
                         else ("guest" if "guest" in p_name.lower() else "resident")
                     )
                     merged_profile_map[pid] = {

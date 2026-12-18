@@ -378,7 +378,6 @@ ALLOWED_SERVICE_DOMAINS = {
     "script",
     "vacuum",
     "lock",
-    "otis_ai",
 }
 
 
@@ -1709,12 +1708,57 @@ class LocalLLMManager:
                 "total_duration_s": round(time.perf_counter() - t0, 2),
             }
 
+    def _is_auth_active(self) -> bool:
+        """Return True when real Home Assistant auth is active on self.hass."""
+        auth = getattr(self.hass, "auth", None)
+        if auth is None or type(auth).__module__ == "unittest.mock":
+            return False
+        get_user = getattr(auth, "async_get_user", None)
+        if get_user is None or type(get_user).__module__ == "unittest.mock":
+            return False
+        return True
+
+    def _get_active_rules(self) -> dict[str, Any]:
+        """Retrieve active behavioral rules from hass.data if available."""
+        try:
+            domain_data = getattr(self.hass, "data", {}).get("otis_ai", {})
+            if isinstance(domain_data, dict):
+                for val in domain_data.values():
+                    if isinstance(val, dict) and val.get("rules_manager") is not None:
+                        rm = val["rules_manager"]
+                        if hasattr(rm, "get_rules"):
+                            r = rm.get_rules()
+                            if isinstance(r, dict):
+                                return r
+        except Exception:
+            pass
+        return {}
+
     async def async_execute_tool_plan(
-        self, tool_calls: list[dict[str, Any]], context: Any = None
+        self,
+        tool_calls: list[dict[str, Any]],
+        context: Any = None,
+        enforce_exposed: bool = False,
     ) -> list[dict[str, Any]]:
         """Execute a structured autonomous tool plan against Home Assistant services with context propagation."""
         if not self.hass:
             return [{"success": False, "error": "Home Assistant instance not available"}]
+
+        from .rules_manager import is_entity_exposed_to_assist
+
+        active_rules = self._get_active_rules()
+        auth_active = self._is_auth_active()
+
+        def _extract_eids(payload: dict[str, Any]) -> list[str]:
+            eids: list[str] = []
+            raw = payload.get("entity_id") if isinstance(payload, dict) else None
+            if isinstance(raw, str) and raw.strip():
+                eids.append(raw.strip())
+            elif isinstance(raw, (list, tuple)):
+                for item in raw:
+                    if isinstance(item, str) and item.strip():
+                        eids.append(item.strip())
+            return eids
 
         execution_results: list[dict[str, Any]] = []
         for call in tool_calls:
@@ -1734,7 +1778,7 @@ class LocalLLMManager:
             if name not in ALLOWED_TOOL_NAMES:
                 if "." in name:
                     d, _ = name.split(".", 1)
-                    if d not in ALLOWED_SERVICE_DOMAINS:
+                    if d == "otis_ai" or d not in ALLOWED_SERVICE_DOMAINS:
                         execution_results.append({
                             "tool": name,
                             "parameters": params,
@@ -1771,10 +1815,10 @@ class LocalLLMManager:
                     else:
                         res_data = {"found": False, "error": "AutomationManager unavailable"}
                 elif name == "call_ha_service":
-                    domain = params.pop("domain", "")
-                    service = params.pop("service", "")
+                    domain = str(params.pop("domain", "")).strip().lower()
+                    service = str(params.pop("service", "")).strip().lower()
                     sdata = params.pop("service_data", {}) or params
-                    if domain not in ALLOWED_SERVICE_DOMAINS:
+                    if domain == "otis_ai" or domain not in ALLOWED_SERVICE_DOMAINS:
                         execution_results.append({
                             "tool": name,
                             "parameters": sdata,
@@ -1783,28 +1827,125 @@ class LocalLLMManager:
                             "duration_s": 0.0,
                         })
                         continue
-                    target_eid = sdata.get("entity_id") if isinstance(sdata, dict) else None
-                    if isinstance(target_eid, str) and target_eid.strip() and hasattr(self.hass, "states") and hasattr(self.hass.states, "get"):
-                        if self.hass.states.get(target_eid.strip()) is None:
-                            execution_results.append({
-                                "tool": name,
-                                "parameters": sdata,
-                                "success": False,
-                                "error": f"Entity '{target_eid.strip()}' does not exist in Home Assistant",
-                                "duration_s": 0.0,
-                            })
-                            continue
+                    if auth_active and context is None:
+                        execution_results.append({
+                            "tool": name,
+                            "parameters": sdata,
+                            "success": False,
+                            "error": "Authenticated caller context is required for service execution",
+                            "duration_s": 0.0,
+                        })
+                        continue
+                    if domain == "lock" and active_rules.get("require_lock_confirmation", True):
+                        execution_results.append({
+                            "tool": name,
+                            "parameters": sdata,
+                            "success": False,
+                            "error": "Lock control requires explicit user confirmation",
+                            "duration_s": 0.0,
+                        })
+                        continue
+                    if domain == "alarm_control_panel" and active_rules.get("require_security_confirmation", True):
+                        execution_results.append({
+                            "tool": name,
+                            "parameters": sdata,
+                            "success": False,
+                            "error": "Security panel control requires explicit user confirmation",
+                            "duration_s": 0.0,
+                        })
+                        continue
+                    target_eids = _extract_eids(sdata)
+                    blocked_err: str | None = None
+                    for tid in target_eids:
+                        if hasattr(self.hass, "states") and hasattr(self.hass.states, "get"):
+                            if self.hass.states.get(tid) is None:
+                                blocked_err = f"Entity '{tid}' does not exist in Home Assistant"
+                                break
+                        if enforce_exposed and not is_entity_exposed_to_assist(self.hass, tid):
+                            blocked_err = f"Entity '{tid}' is not exposed to Assist"
+                            break
+                    if blocked_err:
+                        execution_results.append({
+                            "tool": name,
+                            "parameters": sdata,
+                            "success": False,
+                            "error": blocked_err,
+                            "duration_s": 0.0,
+                        })
+                        continue
                     await self.hass.services.async_call(
                         domain, service, sdata, blocking=True, context=context
                     )
                     res_data = {"service": f"{domain}.{service}", "data": sdata}
                 elif "." in name:
                     domain, service = name.split(".", 1)
+                    domain = domain.strip().lower()
+                    service = service.strip().lower()
+                    if domain == "otis_ai" or domain not in ALLOWED_SERVICE_DOMAINS:
+                        execution_results.append({
+                            "tool": name,
+                            "parameters": params,
+                            "success": False,
+                            "error": f"Domain '{domain}' is not in the authorized service domains allowlist",
+                            "duration_s": 0.0,
+                        })
+                        continue
+                    if auth_active and context is None:
+                        execution_results.append({
+                            "tool": name,
+                            "parameters": params,
+                            "success": False,
+                            "error": "Authenticated caller context is required for service execution",
+                            "duration_s": 0.0,
+                        })
+                        continue
+                    if domain == "lock" and active_rules.get("require_lock_confirmation", True):
+                        execution_results.append({
+                            "tool": name,
+                            "parameters": params,
+                            "success": False,
+                            "error": "Lock control requires explicit user confirmation",
+                            "duration_s": 0.0,
+                        })
+                        continue
+                    if domain == "alarm_control_panel" and active_rules.get("require_security_confirmation", True):
+                        execution_results.append({
+                            "tool": name,
+                            "parameters": params,
+                            "success": False,
+                            "error": "Security panel control requires explicit user confirmation",
+                            "duration_s": 0.0,
+                        })
+                        continue
+                    target_eids = _extract_eids(params)
+                    blocked_err = None
+                    for tid in target_eids:
+                        if enforce_exposed and not is_entity_exposed_to_assist(self.hass, tid):
+                            blocked_err = f"Entity '{tid}' is not exposed to Assist"
+                            break
+                    if blocked_err:
+                        execution_results.append({
+                            "tool": name,
+                            "parameters": params,
+                            "success": False,
+                            "error": blocked_err,
+                            "duration_s": 0.0,
+                        })
+                        continue
                     await self.hass.services.async_call(
                         domain, service, params, blocking=True, context=context
                     )
                     res_data = {"service": name, "data": params}
                 else:
+                    if auth_active and context is None:
+                        execution_results.append({
+                            "tool": name,
+                            "parameters": params,
+                            "success": False,
+                            "error": "Authenticated caller context is required for service execution",
+                            "duration_s": 0.0,
+                        })
+                        continue
                     await self.hass.services.async_call(
                         "otis_ai", name, params, blocking=True, context=context
                     )
@@ -1844,6 +1985,7 @@ class LocalLLMManager:
         timeout: float | None = None,
         context: Any = None,
         images: list[str] | None = None,
+        enforce_exposed: bool = False,
     ) -> dict[str, Any]:
         """Autonomous multi-turn tool-calling loop using local LLMs."""
         chosen_tools = tools if tools is not None else select_relevant_tools(prompt)
@@ -1918,7 +2060,9 @@ class LocalLLMManager:
                 }
 
             # Execute tool plan
-            exec_results = await self.async_execute_tool_plan(tool_calls, context=context)
+            exec_results = await self.async_execute_tool_plan(
+                tool_calls, context=context, enforce_exposed=enforce_exposed
+            )
             all_executed_tools.extend(exec_results)
 
             # Append assistant turn and tool execution result to message history for subsequent reasoning

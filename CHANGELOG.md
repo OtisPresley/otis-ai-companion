@@ -7,6 +7,15 @@ All notable changes to the Otis AI Companion integration are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-12-18
+
+### 🐛 Fixed
+- **🔐 Secret Scrubbing & Safe Service Debug Logging (`__init__.py`, `rules_manager.py`)**: Scrubbed `capability_map["user_rules"]` in `get_capability_map` and the return payload of `set_user_rules` via `scrub_sensitive_rules(...)` so `wizard_state.guestLockCode` and other credentials never reach non-admins; expanded secret redaction to handle numeric codes/PINs and inline prompt snippets; and replaced all raw `call.data` / `entry.data` debug log statements with keys-only logging (`sorted(call.data.keys())`).
+- **🛡️ Local LLM Context Propagation & Service Domain Allowlist (`__init__.py`, `local_llm.py`, `local_system_broker.py`)**: Forwarded `user_input.context` (and `enforce_exposed=True`) into all `async_chat_with_tools(...)` calls (main fallback, broker follow-up, and YAML repair), removed `"otis_ai"` from `ALLOWED_SERVICE_DOMAINS` (blocking dotted `otis_ai.*` and `call_ha_service` escalation), enforced lock/alarm confirmation guardrails inside `async_execute_tool_plan`, and failed closed when active HA auth receives `context=None`.
+- **🔒 Assist Exposure Gating (`async_should_expose`) & Macro Rollback Unlock Confirmation (`__init__.py`, `macro_manager.py`, `local_fast_path.py`, `local_system_broker.py`, `services.yaml`)**: Enforced Home Assistant's `async_should_expose(hass, "conversation", entity_id)` across direct entity/area control (resolving areas to exposed `entity_id`s rather than raw `area_id`), idle media cleanup, broker service calls, Assist macros, and LLM tools; and required explicit user confirmation before any macro rollback / `"undo changes"` that would unlock a lock or disarm an alarm panel.
+- **🧹 Frontend XSS Escaping & Telemetry Coercion (`card-modals.js`, `card-tabs.js`, `floorplan-3d.js`, `otis-companion-card.js`)**: Escaped `_uploadProgressText` inside the walkthrough upload progress modal via `_escapeHtml`, hardened `max_suggestions`, `m.sender`, and numeric telemetry/CSS geometry interpolations across all Lovelace frontend modules, and removed legacy hardcoded personal pet names.
+- **📊 Truthful System Status & Zero No-Op Action Claims (`__init__.py`, `mesh_manager.py`, `sentinel_manager.py`, `energy_manager.py`)**: Replaced hardcoded "all systems running normally" / "CPU, memory, WAN, SNMP online and stable" status prose with live Home Assistant state inspection; replaced fake `zha.refresh` / uncalled `homeassistant.update_entity` entries in `mesh_manager.py` with real child-entity `homeassistant.update_entity` calls (or `success: False` when unavailable); and ensured `sentinel_manager.py`, `energy_manager.py`, and `apply_suggestion` never return `success: True` or `"Dispatched ..."` when no real HA service was invoked.
+
 ## [0.6.1] - 2026-12-17
 
 ### ✨ Added

@@ -409,6 +409,13 @@ rollback_macro:
       required: false
       selector:
         text:
+    confirmed:
+      name: Confirmed
+      description: Explicit confirmation required when rolling back would unlock a door or disarm an alarm panel.
+      required: false
+      default: false
+      selector:
+        boolean:
 
 cancel_preconditioning:
   name: Cancel Spatial Pre-Conditioning

@@ -395,7 +395,7 @@ export const modalsMixin = {
             <div style="display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0;">
               <div class="spinner" style="width: 28px; height: 28px;"></div>
               <div id="walkthrough-status-text" style="font-size: 0.86rem; font-weight: 700; color: var(--otis-primary); text-align: center;">
-                ${this._uploadProgressText || "Uploading videos"}
+                ${this._escapeHtml(this._uploadProgressText || "Uploading videos")}
               </div>
               <div id="walkthrough-discovered-list" style="display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-height: 110px; overflow-y: auto; padding: 2px 6px;">
                 ${(this._discoveredWalkthroughAreas || [])
@@ -1688,7 +1688,7 @@ export const modalsMixin = {
             <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start; gap: 6px;">
               <div class="rules-setting-label">Garage Open Alert Threshold (Minutes):</div>
               <div class="rules-setting-desc">Time before alert is triggered if garage door remains open after sunset.</div>
-              <input type="number" id="wiz-garage-mins" min="5" max="120" value="${w.garageAlertMinutes || 15}" style="width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              <input type="number" id="wiz-garage-mins" min="5" max="120" value="${Number(w.garageAlertMinutes) || 15}" style="width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
             </div>
 
             <label class="rules-setting-row" style="cursor: pointer;">
@@ -1741,9 +1741,9 @@ export const modalsMixin = {
             <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start; gap: 8px;">
               <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
                 <div class="rules-setting-label">Quiet Hours Spoken Volume Limit:</div>
-                <span id="wiz-vol-label" style="font-weight: 700; color: var(--otis-primary);">${w.quietVolume || 25}%</span>
+                <span id="wiz-vol-label" style="font-weight: 700; color: var(--otis-primary);">${Number(w.quietVolume) || 25}%</span>
               </div>
-              <input type="range" id="wiz-quiet-vol" min="5" max="100" value="${w.quietVolume || 25}" style="width: 100%; cursor: pointer;" />
+              <input type="range" id="wiz-quiet-vol" min="5" max="100" value="${Number(w.quietVolume) || 25}" style="width: 100%; cursor: pointer;" />
             </div>
           </div>
         `
@@ -1805,7 +1805,7 @@ export const modalsMixin = {
           label: u.name,
           confidence: 0.50,
           samples: 0,
-          entity_type: /dexter|charles|dog|cat|pet/i.test(u.name) ? "pet" : (/guest/i.test(u.name) ? "guest" : "resident"),
+          entity_type: /dog|cat|pet/i.test(u.name) ? "pet" : (/guest/i.test(u.name) ? "guest" : "resident"),
           training_enabled: true,
           tracks: [],
           features: {},
@@ -1827,7 +1827,7 @@ export const modalsMixin = {
         <div style="display: flex; flex-direction: column; gap: 10px;">
           ${profileList.map((p) => {
       const pid = p.person_id;
-      const pType = p.entity_type || (/dexter|charles|pet|dog|cat/i.test(p.label || pid) ? "pet" : (/guest/i.test(p.label || pid) ? "guest" : "resident"));
+      const pType = p.entity_type || (/pet|dog|cat/i.test(p.label || pid) ? "pet" : (/guest/i.test(p.label || pid) ? "guest" : "resident"));
       const typeIcon = pType === "pet" ? "🐾" : (pType === "guest" ? "👥" : (pType === "ignored" ? "🚫" : "👤"));
       const confPct = Math.round((p.confidence || 0.50) * 100);
       const samples = Number(p.samples || 0);

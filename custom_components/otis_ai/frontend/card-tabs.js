@@ -393,7 +393,7 @@ export const tabsMixin = {
         : this._chatMessages
           .map(
             (m) => `
-                <div class="chat-bubble ${m.sender} ${m.isError ? "error" : ""}">
+                <div class="chat-bubble ${m.sender === "user" ? "user" : "otis"} ${m.isError ? "error" : ""}">
                   ${m.sender === "user"
                 ? `
                     <button type="button" class="prompt-copy-btn" title="Copy prompt to input" data-prompt="${this._escapeHtml(m.text)}">
@@ -783,7 +783,7 @@ export const tabsMixin = {
             ${(comm.total_unassigned_entities ?? 0) === 0
         ? `<div style="color: #4ade80;">✨ All entities and devices are mapped to physical rooms!</div>`
         : `
-                  <div>Found <strong>${comm.total_unassigned_entities}</strong> unassigned entities (${comm.high_confidence_count} high-confidence matches).</div>
+                  <div>Found <strong>${Number(comm.total_unassigned_entities) || 0}</strong> unassigned entities (${Number(comm.high_confidence_count) || 0} high-confidence matches).</div>
                   <div style="margin-top: 6px;">
                     <button type="button" class="btn-toolbar" id="btn-auto-commission-tab" style="padding: 4px 10px; font-size: 0.72rem; color: var(--otis-primary); border-color: var(--otis-primary);">
                       ⚡ 1-Click Auto Commission
@@ -876,9 +876,9 @@ export const tabsMixin = {
                     <span class="topo-tag" style="font-size: 0.66rem;">${gpuBadge}</span>
                   </div>
                   <div style="color: var(--otis-text-muted); font-size: 0.71rem; margin-top: 3px;">
-                    <strong>CPU:</strong> ${this._escapeHtml(suit.cpu_model || "Detected Host CPU")} (${suit.cpu_cores || 0} threads) •
-                    <strong>RAM:</strong> ${suit.ram_avail_gb ?? 0} GB free / ${suit.ram_total_gb ?? 0} GB total •
-                    <strong>Disk:</strong> ${suit.disk_free_gb ?? 0} GB free
+                    <strong>CPU:</strong> ${this._escapeHtml(suit.cpu_model || "Detected Host CPU")} (${Number(suit.cpu_cores) || 0} threads) •
+                    <strong>RAM:</strong> ${Number(suit.ram_avail_gb ?? 0)} GB free / ${Number(suit.ram_total_gb ?? 0)} GB total •
+                    <strong>Disk:</strong> ${Number(suit.disk_free_gb ?? 0)} GB free
                   </div>
                 </div>
 
@@ -890,7 +890,7 @@ export const tabsMixin = {
                     </div>
                     <div style="font-size: 0.69rem; color: var(--otis-text-muted); margin-top: 2px;">
                       Add-on: <strong>${suit.addon_installed ? `${this._escapeHtml(suit.addon_slug || "local_otis_ollama")} (${this._escapeHtml(suit.addon_state || "stopped")})` : "Not Installed"}</strong>
-                      ${statsObj.memory_mb !== undefined ? ` • CPU ${statsObj.cpu_percent ?? 0}% • RAM ${statsObj.memory_mb} MB` : ""}
+                      ${statsObj.memory_mb !== undefined ? ` • CPU ${Number(statsObj.cpu_percent ?? 0)}% • RAM ${Number(statsObj.memory_mb) || 0} MB` : ""}
                     </div>
                   </div>
                   <div style="background: rgba(168, 85, 247, 0.06); border: 1px solid rgba(168, 85, 247, 0.16); border-radius: 6px; padding: 5px 8px;">

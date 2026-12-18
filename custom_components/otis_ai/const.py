@@ -14,7 +14,7 @@ except ImportError:
         SWITCH = "switch"
 
 DOMAIN = "otis_ai"
-INTEGRATION_VERSION = "0.6.1"
+INTEGRATION_VERSION = "0.6.2"
 
 PLATFORMS: list[Platform] = [
     Platform.CONVERSATION,

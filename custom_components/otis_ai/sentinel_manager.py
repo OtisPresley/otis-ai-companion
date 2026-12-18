@@ -711,11 +711,14 @@ class SentinelManager:
                         {
                             "title": f"🔋 Battery Alert: {name} ({lvl}%)",
                             "message": f"Device **{name}** (`{eid}`) battery is critically low at **{lvl}%**. Immediate replacement recommended.",
-                            "notification_id": f"otis_battery_{eid.replace('.', '_')}",
+                            "notification_id": f"otis_battery_{str(eid or anomaly_id).replace('.', '_')}",
                         },
                     )
-                success = True
-                message = f"Created persistent reminder notification for battery {eid}."
+                    success = True
+                    message = f"Created persistent reminder notification for battery {eid}."
+                else:
+                    success = False
+                    message = f"No action taken: persistent_notification.create service is unavailable for battery {eid}."
 
             elif act == "turn_off_stuck_actuator":
                 eid = payload.get("entity_id")
@@ -723,6 +726,9 @@ class SentinelManager:
                     await self._async_call_service("homeassistant", "turn_off", {"entity_id": eid})
                     success = True
                     message = f"Successfully turned off runaway actuator {eid}."
+                else:
+                    success = False
+                    message = f"No action taken: missing target entity for runaway actuator {anomaly_id}."
 
             elif act == "restart_ble_proxy":
                 btn = payload.get("button_entity")
@@ -734,33 +740,33 @@ class SentinelManager:
                 elif eid and hasattr(self.hass, "services") and self.hass.services.has_service("homeassistant", "reload_config_entry"):
                     await self._async_call_service("homeassistant", "reload_config_entry", {"entity_id": eid})
                     success = True
-                    message = f"Dispatched reload config entry for BLE proxy {eid}."
+                    message = f"Reloaded config entry for BLE proxy {eid}."
                 else:
-                    success = True
-                    message = f"Dispatched restart command for BLE proxy {eid}."
+                    success = False
+                    message = f"No action taken: no restart button or reload_config_entry service available for BLE proxy {eid}."
 
             elif act == "heal_mesh_node":
                 eid = payload.get("entity_id")
                 mesh_type = payload.get("mesh_type", "mesh")
-                if mesh_type == "Z-Wave" and hasattr(self.hass, "services") and self.hass.services.has_service("zwave_js", "ping"):
+                if mesh_type == "Z-Wave" and eid and hasattr(self.hass, "services") and self.hass.services.has_service("zwave_js", "ping"):
                     await self._async_call_service("zwave_js", "ping", {"entity_id": eid})
                     success = True
-                    message = f"Dispatched Z-Wave ping to {eid}."
-                elif mesh_type == "Zigbee" and hasattr(self.hass, "services") and self.hass.services.has_service("zha", "issue_zigbee_cluster_command"):
-                    await self._async_call_service("zha", "issue_zigbee_cluster_command", {"entity_id": eid})
+                    message = f"Executed Z-Wave ping on {eid}."
+                elif mesh_type == "Zigbee" and eid and hasattr(self.hass, "services") and self.hass.services.has_service("homeassistant", "update_entity"):
+                    await self._async_call_service("homeassistant", "update_entity", {"entity_id": eid})
                     success = True
-                    message = f"Dispatched Zigbee cluster ping to {eid}."
+                    message = f"Requested entity refresh for Zigbee entity {eid}."
                 else:
-                    success = True
-                    message = f"Dispatched {mesh_type} self-healing ping/heal to {eid}."
+                    success = False
+                    message = f"No action taken: no supported {mesh_type} healing service available for {eid}."
 
             elif act == "dismiss":
                 success = True
                 message = f"Dismissed anomaly {anomaly_id}."
 
             else:
-                success = True
-                message = f"Remediation processed for {anomaly_id}."
+                success = False
+                message = f"No action taken: unsupported remediation action '{act}' for {anomaly_id}."
 
         except Exception as err:
             _LOGGER.error("Otis Sentinel failed to remediate anomaly %s: %s", anomaly_id, err, exc_info=True)

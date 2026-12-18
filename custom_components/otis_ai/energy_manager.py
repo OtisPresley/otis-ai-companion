@@ -1398,6 +1398,7 @@ class EnergyManager:
         ev_kw = ev_plan.get("current_ev_charge_kw", 0.0)
 
         dispatched_actions: list[dict[str, Any]] = []
+        failed_actions: list[dict[str, Any]] = []
 
         if apply_ev_schedule and topo.get("ev_chargers"):
             for charger in topo["ev_chargers"]:
@@ -1406,55 +1407,80 @@ class EnergyManager:
 
                 if c_type == "charger_switch":
                     if ev_action in (ACTION_EV_SOLAR_CHARGE, ACTION_EV_OFFPEAK_CHARGE):
-                        dispatched_actions.append({
+                        entry = {
                             "entity_id": c_id,
                             "domain": "switch",
                             "service": "turn_on",
                             "action": ev_action,
                             "reason": ev_plan.get("current_reason", "Scheduled EV charging active"),
-                        })
-                        if not dry_run:
+                        }
+                        if dry_run:
+                            dispatched_actions.append({**entry, "dry_run": True})
+                        else:
                             try:
                                 await self.hass.services.async_call("switch", "turn_on", {"entity_id": c_id}, blocking=True)
+                                dispatched_actions.append(entry)
                             except Exception as err:
                                 _LOGGER.warning("Failed to turn on EV charger %s: %s", c_id, err)
+                                failed_actions.append({**entry, "error": str(err)})
                     elif ev_action == ACTION_EV_PAUSE_PEAK:
-                        dispatched_actions.append({
+                        entry = {
                             "entity_id": c_id,
                             "domain": "switch",
                             "service": "turn_off",
                             "action": ev_action,
                             "reason": "Paused EV charging during peak tariff window",
-                        })
-                        if not dry_run:
+                        }
+                        if dry_run:
+                            dispatched_actions.append({**entry, "dry_run": True})
+                        else:
                             try:
                                 await self.hass.services.async_call("switch", "turn_off", {"entity_id": c_id}, blocking=True)
+                                dispatched_actions.append(entry)
                             except Exception as err:
                                 _LOGGER.warning("Failed to pause EV charger %s: %s", c_id, err)
+                                failed_actions.append({**entry, "error": str(err)})
 
                 elif c_type == "charge_rate_selector" and ev_kw > 0:
                     target_amps = round((ev_kw * 1000.0) / 240.0)
-                    dispatched_actions.append({
+                    entry = {
                         "entity_id": c_id,
                         "domain": "number",
                         "service": "set_value",
                         "value": target_amps,
                         "action": ev_action,
                         "reason": f"Adjusted charging rate to {target_amps}A ({round(ev_kw, 1)}kW)",
-                    })
-                    if not dry_run:
+                    }
+                    if dry_run:
+                        dispatched_actions.append({**entry, "dry_run": True})
+                    else:
                         try:
                             await self.hass.services.async_call("number", "set_value", {"entity_id": c_id, "value": target_amps}, blocking=True)
+                            dispatched_actions.append(entry)
                         except Exception as err:
                             _LOGGER.warning("Failed to adjust EV charge amperage %s: %s", c_id, err)
+                            failed_actions.append({**entry, "error": str(err)})
 
         return {
-            "success": True,
+            "success": len(failed_actions) == 0,
             "dry_run": dry_run,
             "current_battery_action": current_action,
             "current_ev_action": ev_action,
             "dispatched_count": len(dispatched_actions),
             "dispatches": dispatched_actions,
-            "message": f"Successfully evaluated arbitrage dispatch: {len(dispatched_actions)} action(s) processed.",
+            "failed_actions": failed_actions,
+            "message": (
+                f"Dry run evaluated: {len(dispatched_actions)} planned action(s), no services called."
+                if dry_run
+                else (
+                    f"Executed {len(dispatched_actions)} arbitrage control action(s)."
+                    if not failed_actions and dispatched_actions
+                    else (
+                        "No arbitrage control actions were needed."
+                        if not failed_actions
+                        else f"Executed {len(dispatched_actions)} action(s) with {len(failed_actions)} failure(s)."
+                    )
+                )
+            ),
         }
 

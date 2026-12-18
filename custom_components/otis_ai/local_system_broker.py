@@ -23,7 +23,7 @@ from homeassistant.helpers import (
 
 from .local_llm import ALLOWED_SERVICE_DOMAINS
 from .log_monitor import sanitize_log_data
-from .rules_manager import scrub_sensitive_rules
+from .rules_manager import is_entity_exposed_to_assist, scrub_sensitive_rules
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -898,15 +898,10 @@ class LocalSystemBroker:
 
         if not domain or not service:
             return {"success": False, "error": "Both 'domain' and 'service' are required."}
-        if domain not in ALLOWED_SERVICE_DOMAINS:
+        if domain == "otis_ai" or domain not in ALLOWED_SERVICE_DOMAINS:
             return {
                 "success": False,
                 "error": f"Domain '{domain}' is not permitted for broker service execution.",
-            }
-        if domain == "otis_ai" and not caller.is_admin:
-            return {
-                "success": False,
-                "error": "Admin privileges required for otis_ai service execution.",
             }
 
         # Guard sensitive lock/alarm mutations per rules_manager
@@ -951,6 +946,8 @@ class LocalSystemBroker:
         state_before: str | None = None
         entity_id = target_eids[0] if target_eids else ""
         for idx, t_eid in enumerate(target_eids):
+            if not is_entity_exposed_to_assist(self.hass, t_eid):
+                return {"success": False, "error": f"Entity '{t_eid}' is not exposed to Assist."}
             if not self.can_control_entity(caller, t_eid):
                 return {"success": False, "error": f"Permission denied for '{t_eid}'."}
             st_before = self.hass.states.get(t_eid) if hasattr(self.hass.states, "get") else None

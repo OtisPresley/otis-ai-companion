@@ -212,7 +212,7 @@ export const floorplanMixin = {
               ${this._editorActive && isAdmin && !isControlOnly ? `<div class="editor-hud" id="editor-hud">📐 Pointer: --, --</div>` : ''}
               ${this._floorplanViewMode === '3d' && (!this._editorActive || isControlOnly) ? this._renderFloorplan3dControls(isControlOnly) : ''}
               <div class="floorplan-3d-stage" id="floorplan-3d-stage">
-                <div class="floorplan-3d-canvas" id="floorplan-canvas" style="--floorplan-azimuth: ${this._floorplanAzimuth}deg; --floorplan-pitch: ${this._floorplanPitch}deg; --wall-height: ${this._floorplanWallHeight || 28}px; aspect-ratio: ${(() => { const b = this._getSvgZoneBounds(); const z = this._selectedFloorZone || 'all'; const vb = z === 'main' || z === 'outdoor' ? b.ground : (z === 'upper' ? b.upper : b.full); return `${vb[2]} / ${vb[3]}`; })()};">
+                <div class="floorplan-3d-canvas" id="floorplan-canvas" style="--floorplan-azimuth: ${Number(this._floorplanAzimuth) || 0}deg; --floorplan-pitch: ${Number(this._floorplanPitch) || 0}deg; --wall-height: ${Number(this._floorplanWallHeight) || 28}px; aspect-ratio: ${(() => { const b = this._getSvgZoneBounds(); const z = this._selectedFloorZone || 'all'; const vb = z === 'main' || z === 'outdoor' ? b.ground : (z === 'upper' ? b.upper : b.full); return `${Number(vb[2]) || 1300} / ${Number(vb[3]) || 900}`; })()};">
                   ${this._editorActive && this._fpTraceUnderlayUrl
                     ? `<img class="floorplan-trace-underlay" src="${this._escapeHtml(this._fpTraceUnderlayUrl)}" alt="Blueprint Trace Underlay" style="opacity: ${Number(this._fpTraceUnderlayOpacity ?? 0.35)};" />`
                     : ""}
@@ -243,7 +243,7 @@ export const floorplanMixin = {
               const isOccupied = presState?.state === "on";
               const prob = presState?.attributes?.probability ? Math.round(presState.attributes.probability * 100) : null;
               const presBadge = isOccupied
-                ? `<span style="color: #10b981; font-weight: 700;">🟢 Active (${prob || 85}%)</span>`
+                ? `<span style="color: #10b981; font-weight: 700;">🟢 Active (${Number(prob) || 85}%)</span>`
                 : `<span style="color: #94a3b8;">⚪ Vacant</span>`;
               return `Zone: ${String(this._selectedRoomInfo.zone).toUpperCase()} • ${this._selectedRoomInfo.entities.length} Devices • ${presBadge}`;
             })()}

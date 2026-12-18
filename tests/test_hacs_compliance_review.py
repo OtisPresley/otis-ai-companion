@@ -234,14 +234,14 @@ async def test_broker_call_verified_service_blocks_nested_data_and_unauthenticat
     assert res_area["success"] is False
     assert "Admin privileges or an explicit permitted entity_id" in res_area["error"]
 
-    # 2c. Calling otis_ai services must require admin
+    # 2c. Calling otis_ai services must be blocked completely from broker tool execution
     res_otis = await broker.async_execute_broker_tool(
         "call_verified_service",
         {"domain": "otis_ai", "service": "regenerate_dashboards"},
         non_admin,
     )
     assert res_otis["success"] is False
-    assert "Admin privileges required" in res_otis["error"]
+    assert "not permitted" in res_otis["error"]
 
     hass.services.async_call.assert_not_awaited()
 

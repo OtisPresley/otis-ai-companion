@@ -214,6 +214,7 @@ class MacroManager:
         confirmed: bool = False,
         macro_id: str | None = None,
         context: Any = None,
+        enforce_exposed: bool = False,
     ) -> dict[str, Any]:
         """Execute a multi-step macro pipeline with atomic snapshotting and safety checks."""
         if not steps:
@@ -305,6 +306,35 @@ class MacroManager:
                 if "device_id" in target and "device_id" not in merged_data:
                     merged_data["device_id"] = target["device_id"]
 
+            if enforce_exposed and "entity_id" in merged_data:
+                from .rules_manager import is_entity_exposed_to_assist
+
+                raw_eids = merged_data["entity_id"]
+                if isinstance(raw_eids, str):
+                    if not is_entity_exposed_to_assist(self.hass, raw_eids):
+                        executed_details.append({
+                            "step_index": step["step_index"],
+                            "name": step["name"],
+                            "domain": domain,
+                            "service": service,
+                            "status": "skipped",
+                            "error": f"Entity '{raw_eids}' is not exposed to Assist",
+                        })
+                        continue
+                elif isinstance(raw_eids, (list, tuple)):
+                    exposed_eids = [e for e in raw_eids if isinstance(e, str) and is_entity_exposed_to_assist(self.hass, e)]
+                    if not exposed_eids:
+                        executed_details.append({
+                            "step_index": step["step_index"],
+                            "name": step["name"],
+                            "domain": domain,
+                            "service": service,
+                            "status": "skipped",
+                            "error": "No target entities are exposed to Assist",
+                        })
+                        continue
+                    merged_data["entity_id"] = exposed_eids
+
             call_kwargs["service_data"] = merged_data
 
             try:
@@ -356,7 +386,11 @@ class MacroManager:
         }
 
     async def async_rollback_macro(
-        self, macro_id: str | None = None, context: Any = None
+        self,
+        macro_id: str | None = None,
+        context: Any = None,
+        confirmed: bool = False,
+        enforce_exposed: bool = False,
     ) -> dict[str, Any]:
         """Roll back an executed macro by restoring entities to their snapshotted states."""
         if not self._history:
@@ -398,14 +432,50 @@ class MacroManager:
                 "error": f"No state snapshot found for macro '{target_record.get('name')}'.",
             }
 
+        # Pre-flight security check: require explicit confirmation before a rollback
+        # that would unlock a door or disarm an alarm panel.
+        rules = self.rules_manager.get_rules() if getattr(self, "rules_manager", None) else {}
+        if not isinstance(rules, dict):
+            rules = {}
+        require_lock = rules.get("require_lock_confirmation", True)
+        require_sec = rules.get("require_security_confirmation", True)
+        sensitive_rollback_actions: list[str] = []
+        for entity_id, snap in snapshot.items():
+            domain = entity_id.split(".", 1)[0]
+            prev_state = snap.get("state")
+            if domain == "lock" and prev_state == "unlocked" and require_lock:
+                sensitive_rollback_actions.append(f"lock.unlock ({entity_id})")
+            elif domain == "alarm_control_panel" and prev_state == "disarmed" and require_sec:
+                sensitive_rollback_actions.append(f"alarm_control_panel.alarm_disarm ({entity_id})")
+
+        if sensitive_rollback_actions and not confirmed:
+            return {
+                "success": False,
+                "requires_confirmation": True,
+                "status": "requires_confirmation",
+                "macro_id": target_record.get("macro_id"),
+                "name": target_record.get("name"),
+                "sensitive_actions": sensitive_rollback_actions,
+                "error": (
+                    f"Confirmation required before rolling back macro '{target_record.get('name')}' "
+                    f"because it would execute sensitive security action(s): {', '.join(sensitive_rollback_actions)}."
+                ),
+            }
+
         restored_entities: list[str] = []
+        skipped_unexposed: list[str] = []
         restore_errors: list[dict[str, Any]] = []
 
         ctx_kwargs: dict[str, Any] = {"blocking": True}
         if context is not None:
             ctx_kwargs["context"] = context
 
+        from .rules_manager import is_entity_exposed_to_assist
+
         for entity_id, snap in snapshot.items():
+            if enforce_exposed and not is_entity_exposed_to_assist(self.hass, entity_id):
+                skipped_unexposed.append(entity_id)
+                continue
             domain = entity_id.split(".", 1)[0]
             prev_state = snap.get("state")
             prev_attrs = snap.get("attributes") or {}
