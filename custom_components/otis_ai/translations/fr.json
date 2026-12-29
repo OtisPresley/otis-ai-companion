@@ -19,7 +19,7 @@
         "title": "Prise en main d'Otis AI Companion",
         "description": "Aucun agent de conversation IA actif (ex. Gemini, OpenAI, Ollama) n'a été trouvé dans votre configuration Home Assistant.\n\nOtis AI Companion nécessite un fournisseur d'IA pour l'interaction vocale/textuelle, la cartographie spatiale et les suggestions d'automatisation. Nous vous recommandons de configurer d'abord l'intégration **Google Generative AI** ou **OpenAI**.\n\nSouhaitez-vous continuer avec des fonctionnalités locales limitées ?",
         "data": {
-          "understand_limitations": "Je comprends et je souhaite continuer avec des fonctionnalités limitées"
+          "acknowledge_no_agent": "Je comprends et je souhaite continuer avec des fonctionnalités locales limitées"
         }
       }
     },
@@ -41,6 +41,1514 @@
           "camera_stream_strategy": "Stratégie de flux caméra",
           "audio_follow_enabled": "Activer le suivi audio automatique (Follow-Me)",
           "local_vision_model": "Local Vision VLM Model (100% Local Camera & Walkthrough Analysis)"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "Saisissez une URL HTTP/HTTPS valide (sans identifiants intégrés ni adresses link-local ou de métadonnées)."
+    }
+  },
+  "services": {
+    "get_capability_map": {
+      "name": "Obtenir la carte des capacités",
+      "description": "Compile une carte complète des capacités de l'instance Home Assistant, incluant les intégrations actives, les zones, les appareils, les entités actives, les entités orphelines et les suggestions proactives.",
+      "fields": {
+        "force_refresh": {
+          "name": "Forcer l'actualisation",
+          "description": "Contourner le cache serveur à courte durée de vie et réanalyser les registres."
+        },
+        "include_suggestions": {
+          "name": "Inclure les suggestions proactives",
+          "description": "Définir sur false pour des chargements légers de cartes Studio/Pièce qui ignorent Habit Mining, Sentinel et HA News."
+        }
+      }
+    },
+    "get_suggestions": {
+      "name": "Obtenir les suggestions proactives",
+      "description": "Récupère les suggestions proactives intelligentes générées par Otis AI à partir des zones, entités et configurations actuelles."
+    },
+    "apply_suggestion": {
+      "name": "Appliquer une suggestion proactive",
+      "description": "Applique automatiquement une suggestion proactive (p. ex. générer une automatisation, un script ou nettoyer des entités orphelines).",
+      "fields": {
+        "suggestion_id": {
+          "name": "ID de suggestion",
+          "description": "L'identifiant unique de la suggestion à appliquer."
+        }
+      }
+    },
+    "chat": {
+      "name": "Discuter avec Otis",
+      "description": "Requête conversationnelle du copilote domotique avec contexte actif des capacités spatiales et basculement LLM transparent.",
+      "fields": {
+        "text": {
+          "name": "Message",
+          "description": "La phrase ou requête textuelle à envoyer à Otis AI."
+        },
+        "conversation_id": {
+          "name": "ID de conversation",
+          "description": "Identifiant de conversation facultatif pour maintenir un contexte à plusieurs tours."
+        },
+        "attachments": {
+          "name": "Pièces jointes",
+          "description": "Liste facultative de fichiers ou d'images joints à l'invite de discussion."
+        }
+      }
+    },
+    "get_spatial_map": {
+      "name": "Obtenir la carte d'adjacence spatiale",
+      "description": "Récupère la topologie de connexion spatiale et le graphe d'adjacence des zones représentant les liaisons physiques entre les pièces du logement."
+    },
+    "update_spatial_map": {
+      "name": "Mettre à jour la connexion d'adjacence spatiale",
+      "description": "Connecte ou déconnecte deux zones physiques dans la topologie d'adjacence spatiale.",
+      "fields": {
+        "area_1": {
+          "name": "Zone 1",
+          "description": "L'ID ou le nom de la première zone (p. ex. 'foyer', 'kitchen')."
+        },
+        "area_2": {
+          "name": "Zone 2",
+          "description": "L'ID ou le nom de la deuxième zone (p. ex. 'hallway', 'great_room')."
+        },
+        "connected": {
+          "name": "Connecté",
+          "description": "Indique si les deux zones sont physiquement connectées/adjacentes."
+        },
+        "connection_type": {
+          "name": "Type de connexion",
+          "description": "Le type de transition physique entre les zones ('door', 'open', 'hallway', 'stairs')."
+        }
+      }
+    },
+    "generate_floorplan": {
+      "name": "Générer le plan SVG",
+      "description": "Synthétise un plan vectoriel SVG interactif avec vues multi-étages et extérieures basé sur l'adjacence spatiale et les visites guidées. Les fichiers vectoriels générés sont stockés strictement dans .storage/otis_ai/media/otis_floorplan.svg.",
+      "fields": {
+        "theme": {
+          "name": "Thème",
+          "description": "Esthétique visuelle des couleurs pour le plan ('cyberpunk', 'blueprint', 'emerald')."
+        },
+        "video_path": {
+          "name": "Chemin de la vidéo de visite",
+          "description": "Chemin facultatif vers un fichier vidéo de visite téléversé pour analyser les mentions de pièces."
+        },
+        "reset_layout": {
+          "name": "Réinitialiser la disposition existante",
+          "description": "Supprime les limites de pièces personnalisées, les épingles et les éléments en cache avant de générer le plan de zéro."
+        },
+        "reanalyze_walkthrough": {
+          "name": "Réanalyser les vidéos de visite enregistrées",
+          "description": "Relance l'analyse dense des images clés et de l'audio sur les vidéos de visite stockées dans .storage/otis_ai/media."
+        }
+      }
+    },
+    "recalculate_floorplan": {
+      "name": "Recalculer le plan",
+      "description": "Force le recalcul de toutes les entités de pièces du plan, du placement des épingles du centre vers l'extérieur et de la disposition vectorielle SVG.",
+      "fields": {
+        "preserve_custom_pins": {
+          "name": "Conserver les épingles personnalisées",
+          "description": "Conserve les épingles explicitement personnalisées par l'utilisateur tout en recalculant toutes les entités de pièces placées automatiquement et la disposition."
+        }
+      }
+    },
+    "update_floorplan_layout": {
+      "name": "Mettre à jour la disposition du plan",
+      "description": "Repositionne les badges marqueurs d'appareils et ajuste les coordonnées des polygones de limites de pièces directement sur le plan vectoriel SVG dans le stockage géré.",
+      "fields": {
+        "badges": {
+          "name": "Badges marqueurs d'appareils",
+          "description": "Liste de marqueurs d'appareils avec entity_id et coordonnées x et y."
+        },
+        "rooms": {
+          "name": "Limites des pièces",
+          "description": "Liste des pièces avec id, x, y, width, height ou points de polygone."
+        },
+        "deleted_rooms": {
+          "name": "ID des pièces supprimées",
+          "description": "Liste des ID de zone/pièce à supprimer et retirer du plan vectoriel."
+        },
+        "custom_features": {
+          "name": "Éléments architecturaux personnalisés",
+          "description": "Escaliers déplaçables indépendants ou encadrés étiquetés placés sur le plan."
+        },
+        "canvas_size": {
+          "name": "Taille du canevas",
+          "description": "Dimensions personnalisées facultatives du canevas SVG du plan (width et height)."
+        }
+      }
+    },
+    "pin_floorplan_entity": {
+      "name": "Épingler une entité sur le plan",
+      "description": "Épingle ou repositionne un badge d'entité sur le plan 2D par zone de pièce ou coordonnées explicites dans le stockage géré.",
+      "fields": {
+        "entity_id": {
+          "name": "ID d'entité",
+          "description": "ID d'entité Home Assistant à épingler (p. ex. light.patio_lights)."
+        },
+        "area_id": {
+          "name": "ID de zone de pièce",
+          "description": "Zone de pièce cible où placer l'épingle (p. ex. dining_room ou backyard)."
+        },
+        "x": {
+          "name": "Coordonnée X",
+          "description": "Coordonnée horizontale explicite sur le canevas vectoriel (0-1300)."
+        },
+        "y": {
+          "name": "Coordonnée Y",
+          "description": "Coordonnée verticale explicite sur le canevas vectoriel."
+        }
+      }
+    },
+    "unpin_floorplan_entity": {
+      "name": "Désépingler une entité du plan",
+      "description": "Retire une épingle de badge d'entité du plan interactif dans le stockage géré.",
+      "fields": {
+        "entity_id": {
+          "name": "ID d'entité",
+          "description": "ID d'entité Home Assistant à désépingler."
+        }
+      }
+    },
+    "generate_theme": {
+      "name": "Générer un thème personnalisé",
+      "description": "Génère des définitions de thème Home Assistant personnalisées directement dans /config/themes/otis_(theme_name).yaml à partir d'invites en langage naturel ou de préréglages et recharge automatiquement les thèmes.",
+      "fields": {
+        "prompt": {
+          "name": "Invite de thème",
+          "description": "Instruction de style en langage naturel (p. ex. 'Cyberpunk neon dark mode with glowing cyan accents and 16px rounded cards')."
+        },
+        "name": {
+          "name": "Nom du thème",
+          "description": "Nom d'affichage facultatif pour le thème."
+        },
+        "base_palette": {
+          "name": "Préréglage de palette de base",
+          "description": "Préréglage de palette de base facultatif ('cyberpunk', 'midnight_slate', 'oled_black', 'sunset_amber', 'emerald_luxury', 'nordic_frost', 'high_contrast')."
+        },
+        "dark_mode": {
+          "name": "Mode sombre",
+          "description": "Indique si le thème est en mode sombre (true) ou en mode clair (false)."
+        },
+        "border_radius": {
+          "name": "Rayon de bordure",
+          "description": "Remplacement facultatif du rayon de bordure (p. ex. '14px', '8px', '0px')."
+        },
+        "glow_effect": {
+          "name": "Effet lumineux",
+          "description": "Indique si les cartes disposent d'une bordure d'ombre néon lumineuse."
+        },
+        "apply_immediately": {
+          "name": "Appliquer immédiatement",
+          "description": "Indique s'il faut définir et activer ce thème immédiatement sur toute l'interface Home Assistant."
+        }
+      }
+    },
+    "apply_theme": {
+      "name": "Appliquer un thème",
+      "description": "Active instantanément un thème Home Assistant sur toute l'interface.",
+      "fields": {
+        "name": {
+          "name": "Nom / clé du thème",
+          "description": "Nom ou clé du thème (p. ex. 'otis_cyberpunk', 'otis_midnight_slate')."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "Mode d'affichage facultatif ('dark', 'light', 'auto')."
+        }
+      }
+    },
+    "list_themes": {
+      "name": "Lister les thèmes Otis",
+      "description": "Liste tous les thèmes personnalisés générés par Otis dans /config/themes/ avec leurs nuanciers de couleurs et propriétés de style."
+    },
+    "delete_theme": {
+      "name": "Supprimer un thème Otis",
+      "description": "Supprime un fichier de thème Otis personnalisé de /config/themes/ et recharge les thèmes.",
+      "fields": {
+        "name": {
+          "name": "Clé du thème",
+          "description": "Clé ou slug du thème à supprimer (p. ex. 'otis_cyberpunk')."
+        }
+      }
+    },
+    "run_sentinel_watchdog": {
+      "name": "Exécuter l'audit Sentinel Watchdog",
+      "description": "Exécute une analyse complète de télémétrie Otis Sentinel sur les cycles courts de climatisation, la décharge de batterie, les accès périmétriques de sécurité bloqués, les proxies BLE sans réponse, les interrupteurs bloqués et la santé du routage maillé.",
+      "fields": {
+        "auto_remediate": {
+          "name": "Auto-remédier",
+          "description": "Exécuter automatiquement des actions d'auto-réparation pour les anomalies détectées sans danger (p. ex. éteindre des lumières/ventilateurs emballés, recharger des intégrations en échec, redémarrer des proxies BLE, envoyer un ping aux nœuds maillés morts)."
+        }
+      }
+    },
+    "remediate_anomaly": {
+      "name": "Remédier à une anomalie Sentinel",
+      "description": "Déclenche une remédiation d'auto-réparation en 1 clic pour une anomalie détectée par Otis Sentinel.",
+      "fields": {
+        "anomaly_id": {
+          "name": "ID d'anomalie",
+          "description": "Identifiant de l'anomalie à corriger."
+        },
+        "action": {
+          "name": "Remplacement d'action",
+          "description": "Remplacement facultatif de l'action de remédiation (p. ex. 'secure_perimeter_entity', 'adjust_climate_target', 'reload_config_entry', 'turn_off_stuck_actuator', 'restart_ble_proxy', 'heal_mesh_node', 'notify_battery_replacement', 'dismiss')."
+        }
+      }
+    },
+    "get_sentinel_telemetry": {
+      "name": "Obtenir la télémétrie Sentinel",
+      "description": "Récupère l'état en direct de la surveillance des anomalies Sentinel, la liste des anomalies actives et l'historique des remédiations."
+    },
+    "ignore_sentinel_alert": {
+      "name": "Ignorer une alerte Sentinel",
+      "description": "Met en sourdine une alerte Sentinel spécifique ou toute une catégorie d'alertes dans le flux proactif.",
+      "fields": {
+        "anomaly_id": {
+          "name": "ID d'anomalie",
+          "description": "ID d'anomalie spécifique à mettre en sourdine (facultatif si all_in_category vaut true)."
+        },
+        "category": {
+          "name": "Catégorie d'alerte",
+          "description": "Catégorie à mettre en sourdine (p. ex. 'battery', 'offline_node')."
+        },
+        "all_in_category": {
+          "name": "Tout ignorer dans la catégorie",
+          "description": "Définir sur true pour mettre en sourdine toutes les alertes actuelles et futures de cette catégorie."
+        }
+      }
+    },
+    "sync_dashboards": {
+      "name": "Synchroniser les tableaux de bord",
+      "description": "Synchronise les Studios (Plan, Média, Sécurité, Climat, Énergie) et les vues de pièces depuis le tableau de bord Otis AI Companion vers le tableau de bord Command Center utilisateur.",
+      "fields": {
+        "regenerate": {
+          "name": "Forcer une régénération propre",
+          "description": "Reconstruire toutes les vues de zéro selon les préférences de style actuelles de l'utilisateur (disposition, style de navigation, vue calendrier) sans conserver les dispositions obsolètes."
+        }
+      }
+    },
+    "regenerate_dashboards": {
+      "name": "Régénérer Command Center et Studios",
+      "description": "Reconstruit proprement le Command Center, tous les Studios (Média, Sécurité, Climat & Piscine, Énergie, Plan) et les sous-vues de pièces avec les dernières préférences de disposition et de style."
+    },
+    "create_command_center": {
+      "name": "Créer / synchroniser le Command Center utilisateur",
+      "description": "Génère ou actualise le tableau de bord Command Center utilisateur non-admin (/command-center) reliant les Studios et les sous-vues de pièces pour les membres de la famille."
+    },
+    "execute_macro": {
+      "name": "Exécuter une séquence macro",
+      "description": "Exécute un modèle de macro domotique intégré (ou des étapes autorisées fournies par un administrateur) avec vérifications de sécurité préalables et instantané d'état préalable pour un retour arrière en 1 clic.",
+      "fields": {
+        "macro_name": {
+          "name": "Nom de macro / modèle",
+          "description": "Nom du modèle de macro intégré ('movie_night', 'goodnight', 'party_mode', 'away_mode', 'welcome_home')."
+        },
+        "confirmed": {
+          "name": "Confirmé",
+          "description": "Indicateur de confirmation explicite pour contourner les invites de sécurité préalables pour les étapes critiques (p. ex. serrures/désarmement)."
+        },
+        "macro_id": {
+          "name": "ID de macro",
+          "description": "Identifiant unique pour le suivi et les confirmations en attente."
+        }
+      }
+    },
+    "rollback_macro": {
+      "name": "Annuler une macro (rollback)",
+      "description": "Annule la macro exécutée le plus récemment (ou l'ID de macro spécifié), restaurant toutes les entités cibles dans leur état exact d'avant exécution.",
+      "fields": {
+        "macro_id": {
+          "name": "ID de macro",
+          "description": "ID d'exécution de macro spécifique à annuler (par défaut la dernière macro exécutée)."
+        },
+        "confirmed": {
+          "name": "Confirmé",
+          "description": "Confirmation explicite requise lorsque le retour arrière déverrouillerait une porte ou désarmerait une centrale d'alarme."
+        }
+      }
+    },
+    "cancel_preconditioning": {
+      "name": "Annuler le préconditionnement spatial",
+      "description": "Annule le préconditionnement actif de migration spatiale et rétablit immédiatement les consignes des appareils à leurs états d'avant migration."
+    },
+    "list_macros": {
+      "name": "Lister les macros et l'historique d'exécution",
+      "description": "Liste les modèles de macros intelligentes intégrés disponibles et l'historique d'exécution récent avec les statuts de retour arrière."
+    },
+    "audio_handoff": {
+      "name": "Transfert audio",
+      "description": "Transfère ou met en miroir la lecture audio en cours entre les pièces via des amplificateurs matriciels multizones et des lecteurs multimédias, validé par adjacence spatiale.",
+      "fields": {
+        "source_area": {
+          "name": "Zone / pièce source",
+          "description": "La pièce/zone qui diffuse actuellement l'audio ou qui est quittée."
+        },
+        "target_area": {
+          "name": "Zone / pièce cible",
+          "description": "La pièce/zone dans laquelle on entre et où l'audio doit suivre ou être transféré."
+        },
+        "mode": {
+          "name": "Mode de transfert",
+          "description": "Mode de transfert ('handoff' déplace l'audio et éteint la pièce source ; 'follow' ou 'mirror' garde les deux pièces synchronisées)."
+        },
+        "idle_power_guard": {
+          "name": "Protection contre la consommation à vide",
+          "description": "Vérifie et libère automatiquement les sources de streaming et d'amplificateur en amont inactives."
+        }
+      }
+    },
+    "media_follow_me": {
+      "name": "Routage média Follow-Me",
+      "description": "Évalue dynamiquement la présence et fait suivre l'audio de l'utilisateur dans les pièces nouvellement occupées.",
+      "fields": {
+        "source_area": {
+          "name": "Zone source"
+        },
+        "target_area": {
+          "name": "Zone cible"
+        },
+        "mode": {
+          "name": "Mode"
+        }
+      }
+    },
+    "release_idle_sources": {
+      "name": "Libérer les sources matricielles inactives",
+      "description": "Inspecte les zones d'amplificateur matriciel multizone et met en pause les lecteurs réseau en amont non surveillés pour éviter le gaspillage d'énergie en veille."
+    },
+    "notify_voice": {
+      "name": "Routeur de retour vocal",
+      "description": "Délivre un retour vocal/audio routé dynamiquement vers une zone spécifique ou suivant la présence d'une personne via le notify_router central.",
+      "fields": {
+        "message": {
+          "name": "Message",
+          "description": "Texte ou annonce vocale à diffuser."
+        },
+        "area_id": {
+          "name": "Zone cible",
+          "description": "Zone où l'annonce doit être diffusée."
+        },
+        "person_entity_id": {
+          "name": "ID d'entité de personne",
+          "description": "Personne dont l'emplacement actuel détermine le haut-parleur de sortie."
+        },
+        "announce": {
+          "name": "Annoncer (audio)",
+          "description": "Indique s'il faut lire une synthèse vocale TTS audible."
+        },
+        "duck_media": {
+          "name": "Atténuer les médias actifs",
+          "description": "Indique s'il faut atténuer temporairement la lecture multimédia active dans la zone cible pendant la parole."
+        },
+        "duck_duration": {
+          "name": "Durée d'atténuation",
+          "description": "Durée de remplacement facultative en secondes pour maintenir la lecture atténuée avant restauration automatique."
+        },
+        "whisper_mode": {
+          "name": "Mode chuchotement / silencieux",
+          "description": "Appliquer le plafond de volume des heures calmes et le mode vocal chuchoté."
+        }
+      }
+    },
+    "get_energy_summary": {
+      "name": "Obtenir le résumé d'énergie et de charge",
+      "description": "Récupère la télémétrie de puissance électrique en temps réel, les principaux appareils consommateurs, l'état de production solaire, le stockage sur batterie et la plage tarifaire."
+    },
+    "load_shed": {
+      "name": "Exécuter le délestage de charge",
+      "description": "Déleste les charges non essentielles ou différables à forte consommation (recharge de VE, pompes de piscine, abaissements CVC) pendant les heures tarifaires de pointe du réseau.",
+      "fields": {
+        "tier": {
+          "name": "Palier de délestage",
+          "description": "Palier de priorité de charge maximal à délester (1=Appareils différables/VE/pompes, 2=Abaissements AV/CVC secondaires)."
+        },
+        "target_watts": {
+          "name": "Réduction cible (Watts)",
+          "description": "Objectif facultatif de réduction en watts. Arrête le délestage dès que ce seuil est atteint."
+        },
+        "dry_run": {
+          "name": "Simulation",
+          "description": "Prévisualiser quelles charges seraient délestées et les économies estimées en watts sans modifier l'état."
+        }
+      }
+    },
+    "restore_shed_loads": {
+      "name": "Rétablir les charges délestées",
+      "description": "Rétablit les appareils précédemment délestés dans leurs états de fonctionnement antérieurs au délestage.",
+      "fields": {
+        "record_id": {
+          "name": "ID d'enregistrement",
+          "description": "Enregistrement d'exécution de délestage spécifique à rétablir (par défaut le dernier enregistrement actif)."
+        }
+      }
+    },
+    "get_presence_states": {
+      "name": "Obtenir les états de présence des pièces",
+      "description": "Récupère les états en direct de probabilité d'occupation spatiale fusionnés à partir du radar mmWave, des mouvements PIR, de la lecture multimédia et du suivi BLE."
+    },
+    "fuse_presence": {
+      "name": "Fusion multimodale de présence",
+      "description": "Effectue une fusion multimodale avancée de l'occupation des pièces via trilatération BLE, micro-mouvements mmWave, imagerie thermique, empreinte acoustique et mouvement PIR avec rejet des animaux/aspirateurs.",
+      "fields": {
+        "force_refresh": {
+          "name": "Forcer l'actualisation",
+          "description": "Contourner la courte fenêtre de cache pour effectuer un réaudit immédiat de toutes les modalités de détection."
+        }
+      }
+    },
+    "trilaterate_ble": {
+      "name": "Trilatérer une cible BLE",
+      "description": "Calcule les coordonnées 2D (x, y) d'une balise BLE à l'aide de l'affaiblissement de parcours log-distance et d'observations RSSI de plusieurs récepteurs d'ancrage.",
+      "fields": {
+        "beacon_id": {
+          "name": "ID de balise",
+          "description": "Identifiant ou adresse MAC de la balise BLE ou du traceur d'appareil."
+        },
+        "observations": {
+          "name": "Observations d'ancres",
+          "description": "Liste d'observations de récepteurs avec les valeurs anchor_id et rssi (p. ex. anchor_id: proxy_1, rssi: -65.0)."
+        },
+        "ref_rssi": {
+          "name": "RSSI de référence (1m)",
+          "description": "Valeur RSSI calibrée à 1 mètre de distance en dBm (par défaut -59.0)."
+        },
+        "path_loss_exponent": {
+          "name": "Exposant d'affaiblissement de parcours",
+          "description": "Exposant d'atténuation de l'environnement RF intérieur (par défaut 2.2)."
+        }
+      }
+    },
+    "analyze_camera": {
+      "name": "Analyser un instantané de caméra",
+      "description": "Capture et évalue un instantané de caméra à l'aide de la vision multimodale LLM local / Ollama ou de capteurs périphériques pour détecter une activité de visiteur, des livraisons de colis ou des anomalies de sécurité.",
+      "fields": {
+        "camera_entity_id": {
+          "name": "Entité caméra",
+          "description": "Entité caméra à capturer et auditer."
+        },
+        "prompt": {
+          "name": "Invite d'analyse visuelle",
+          "description": "Instructions ou requête spécifiques pour l'analyse de vision."
+        },
+        "model": {
+          "name": "Modèle de vision",
+          "description": "Nom facultatif du modèle de vision multimodal (p. ex. llama3.2-vision, llava, qwen2.5-vl)."
+        }
+      }
+    },
+    "audit_perimeter": {
+      "name": "Auditer les caméras périmétriques",
+      "description": "Exécute des analyses simultanées d'anomalies par instantané sur toutes les caméras périmétriques (allée, porche, portails, jardin) à l'aide de la vision multimodale locale.",
+      "fields": {
+        "camera_entities": {
+          "name": "Entités caméra",
+          "description": "Sous-ensemble facultatif de caméras à analyser. En cas d'omission, toutes les caméras périmétriques sont découvertes automatiquement."
+        }
+      }
+    },
+    "get_intruder_tracks": {
+      "name": "Obtenir les trajectoires d'intrus",
+      "description": "Interroge les trajectoires spatiales d'intrus actives et historiques avec points de passage triangulés par plusieurs caméras, cinématique et zones cibles prédites."
+    },
+    "announce_visual_alert": {
+      "name": "Annoncer une alerte visuelle",
+      "description": "Synthétise et annonce une notification vocale conversationnelle naturelle pour une alerte visuelle avec atténuation audio spatiale et ton de persona.",
+      "fields": {
+        "camera_entity_id": {
+          "name": "ID d'entité caméra",
+          "description": "Entité caméra associée à la détection."
+        },
+        "message": {
+          "name": "Remplacement de message",
+          "description": "Texte explicite facultatif à annoncer au lieu de la synthèse dynamique de persona."
+        },
+        "detected_objects": {
+          "name": "Objets détectés",
+          "description": "Liste des objets détectés (p. ex. person, vehicle, package)."
+        },
+        "perimeter_zone": {
+          "name": "Zone périmétrique",
+          "description": "Zone de détection (p. ex. driveway, front_porch, backyard)."
+        },
+        "severity": {
+          "name": "Niveau de gravité",
+          "description": "Gravité de l'alerte (low, medium, high, critical)."
+        },
+        "target_area": {
+          "name": "Zone de haut-parleur cible",
+          "description": "Zone de pièce spécifique où annoncer. Par défaut les pièces occupées ou le haut-parleur préféré."
+        },
+        "force": {
+          "name": "Forcer l'annonce",
+          "description": "Contourner le minuteur de refroidissement des annonces."
+        }
+      }
+    },
+    "evaluate_contextual_alerts": {
+      "name": "Évaluer les alertes contextuelles de présence",
+      "description": "Audite les états du périmètre du logement (portes de garage restées ouvertes, portes déverrouillées la nuit, appareils laissés sans surveillance dans des pièces vides) et renvoie des alertes exploitables."
+    },
+    "mine_habits": {
+      "name": "Extraire les habitudes historiques",
+      "description": "Analyse les tendances de l'enregistreur SQLite de Home Assistant pour détecter les routines de vie récurrentes de type déclencheur-action.",
+      "fields": {
+        "days": {
+          "name": "Jours",
+          "description": "Nombre de jours de tendances historiques de l'enregistreur à analyser (par défaut 14)."
+        }
+      }
+    },
+    "get_circadian_curves": {
+      "name": "Obtenir les courbes circadiennes et saisonnières",
+      "description": "Calcule les courbes adaptatives de température de couleur, de luminosité et de confort CVC saisonnier.",
+      "fields": {
+        "solar_elevation": {
+          "name": "Élévation solaire",
+          "description": "Élévation solaire explicite en degrés (calculée automatiquement si omise)."
+        }
+      }
+    },
+    "audit_habit_deviations": {
+      "name": "Auditer les écarts d'habitudes",
+      "description": "Audite l'état en direct du logement par rapport aux références comportementales apprises pour détecter les routines manquées (p. ex. heure du coucher, lumière du matin)."
+    },
+    "audit_unassigned_entities": {
+      "name": "Auditer les entités non assignées",
+      "description": "Analyse les registres d'entités et d'appareils Home Assistant à la recherche de pièces non assignées et calcule des suggestions heuristiques et de similarité spatiale.",
+      "fields": {
+        "min_confidence": {
+          "name": "Seuil de confiance minimal",
+          "description": "Seuil de confiance pour l'éligibilité à l'assignation automatique (0.0 à 1.0, par défaut 0.85)."
+        }
+      }
+    },
+    "auto_commission_entities": {
+      "name": "Mise en service autonome des entités",
+      "description": "Assigne automatiquement toutes les entités et appareils éligibles non assignés aux pièces correspondantes à l'aide d'heuristiques sans configuration.",
+      "fields": {
+        "min_confidence": {
+          "name": "Seuil de confiance minimal",
+          "description": "Score de confiance minimal requis pour l'assignation automatique (0.0 à 1.0, par défaut 0.85)."
+        }
+      }
+    },
+    "register_federated_node": {
+      "name": "Enregistrer un nœud périphérique fédéré",
+      "description": "Enregistre ou met à jour une instance Home Assistant distante pour la fédération multi-nœuds et la synchronisation en périphérie.",
+      "fields": {
+        "node_id": {
+          "name": "Identifiant du nœud",
+          "description": "Slug identifiant unique pour le nœud distant (p. ex. guest_house, workshop, camper)."
+        },
+        "name": {
+          "name": "Nom convivial",
+          "description": "Nom descriptif pour le nœud périphérique distant."
+        },
+        "host": {
+          "name": "Nom d'hôte ou IP",
+          "description": "Adresse IP ou nom d'hôte de l'instance Home Assistant distante."
+        },
+        "port": {
+          "name": "Port",
+          "description": "Port HTTP/HTTPS de l'instance distante (par défaut 8123)."
+        },
+        "token": {
+          "name": "Jeton d'accès longue durée",
+          "description": "Jeton d'accès Bearer généré sur le nœud Home Assistant distant."
+        },
+        "ssl": {
+          "name": "Utiliser HTTPS / SSL",
+          "description": "Indique si le nœud distant requiert HTTPS."
+        },
+        "enabled": {
+          "name": "Activé",
+          "description": "Indique si la synchronisation périphérique est activée pour ce nœud."
+        },
+        "role": {
+          "name": "Rôle du nœud",
+          "description": "Rôle architectural de cette instance (primary, satellite, outbuilding, mobile_marine)."
+        },
+        "allowed_domains": {
+          "name": "Domaines autorisés",
+          "description": "Liste des domaines d'entité à synchroniser (laisser vide pour synchroniser tous les domaines)."
+        },
+        "excluded_domains": {
+          "name": "Domaines exclus",
+          "description": "Liste des domaines d'entité à exclure de la synchronisation (p. ex. camera, media_player)."
+        }
+      }
+    },
+    "remove_federated_node": {
+      "name": "Supprimer un nœud périphérique fédéré",
+      "description": "Désenregistre un nœud Home Assistant distant de la fédération multi-nœuds.",
+      "fields": {
+        "node_id": {
+          "name": "Identifiant du nœud",
+          "description": "Identifiant du nœud à supprimer."
+        }
+      }
+    },
+    "sync_federated_nodes": {
+      "name": "Synchroniser les nœuds fédérés",
+      "description": "Synchronise les caches de machine d'état en direct et les métriques de latence sur les nœuds périphériques fédérés.",
+      "fields": {
+        "node_id": {
+          "name": "Identifiant du nœud",
+          "description": "Nœud spécifique à synchroniser (omettre pour synchroniser tous les nœuds actifs)."
+        }
+      }
+    },
+    "call_remote_service": {
+      "name": "Appeler un service de nœud distant",
+      "description": "Envoie un appel de service à exécuter sur une instance Home Assistant fédérée distante.",
+      "fields": {
+        "node_id": {
+          "name": "Identifiant du nœud",
+          "description": "Identifiant du nœud périphérique fédéré cible."
+        },
+        "domain": {
+          "name": "Domaine du service",
+          "description": "Domaine du service distant (p. ex. light, switch, climate)."
+        },
+        "service": {
+          "name": "Nom du service",
+          "description": "Nom du service distant (p. ex. turn_on, turn_off, toggle)."
+        },
+        "service_data": {
+          "name": "Données du service",
+          "description": "Paramètres clé-valeur transmis au service distant."
+        }
+      }
+    },
+    "get_federation_status": {
+      "name": "Obtenir l'état de la fédération",
+      "description": "Récupère la santé en direct, la latence, le statut en ligne et les métriques de synchronisation pour tous les nœuds périphériques fédérés."
+    },
+    "broadcast_cluster_message": {
+      "name": "Diffuser un message de cluster",
+      "description": "Diffuse une alerte ou une notification persistante sur tous les nœuds périphériques fédérés actifs en ligne.",
+      "fields": {
+        "message": {
+          "name": "Message",
+          "description": "Contenu de l'alerte ou de la notification à diffuser."
+        },
+        "title": {
+          "name": "Titre de la notification",
+          "description": "Titre de la notification."
+        },
+        "target_nodes": {
+          "name": "ID des nœuds cibles",
+          "description": "Nœuds spécifiques devant recevoir la diffusion (omettre pour tous les nœuds périphériques activés)."
+        }
+      }
+    },
+    "forward_remote_command": {
+      "name": "Transférer une commande distante",
+      "description": "Route de manière transparente une exécution de service vers une entité fédérée distante ou un ID d'entité à espace de noms.",
+      "fields": {
+        "entity_id": {
+          "name": "Identifiant d'entité",
+          "description": "ID d'entité cible (p. ex. federated.guest_house.light.bed ou light.bed)."
+        },
+        "service": {
+          "name": "Nom du service",
+          "description": "Nom du service à invoquer (p. ex. turn_on, turn_off, toggle)."
+        },
+        "node_id": {
+          "name": "Identifiant du nœud",
+          "description": "ID du nœud cible (facultatif si entity_id contient l'espace de noms federated.(node_id))."
+        },
+        "service_data": {
+          "name": "Données du service",
+          "description": "Paramètres clé-valeur transmis au service distant."
+        }
+      }
+    },
+    "get_user_rules": {
+      "name": "Obtenir les règles utilisateur",
+      "description": "Récupère les règles comportementales de l'utilisateur, les directives de persona et les préférences de prise en main."
+    },
+    "set_user_rules": {
+      "name": "Définir les règles utilisateur",
+      "description": "Enregistre ou met à jour les règles comportementales de l'utilisateur, les directives de persona et les préférences de prise en main.",
+      "fields": {
+        "rules": {
+          "name": "Règles",
+          "description": "Le dictionnaire des préférences comportementales, paramètres de persona et règles du foyer à persister."
+        }
+      }
+    },
+    "duck_media": {
+      "name": "Atténuer la lecture multimédia",
+      "description": "Atténue ou met temporairement en pause la lecture multimédia active dans les pièces ciblées et adjacentes pour la clarté vocale.",
+      "fields": {
+        "areas": {
+          "name": "Zones cibles",
+          "description": "Pièce ou liste de pièces à atténuer (omettre pour atténuer toute lecture multimédia active)."
+        },
+        "duck_ratio": {
+          "name": "Ratio de volume atténué",
+          "description": "Fraction du volume actuel à conserver pendant la parole (p. ex. 0.25 = 25 % du volume actuel)."
+        },
+        "duck_level": {
+          "name": "Plafond de volume atténué maximal",
+          "description": "Plafond strict de volume maximal (0.0 à 1.0) pendant l'atténuation."
+        },
+        "session_id": {
+          "name": "Identifiant de session",
+          "description": "ID de suivi facultatif pour la session d'atténuation."
+        }
+      }
+    },
+    "restore_media": {
+      "name": "Rétablir les médias atténués",
+      "description": "Rétablit les lecteurs multimédias précédemment atténués ou mis en pause à leurs volumes et états d'origine.",
+      "fields": {
+        "session_id": {
+          "name": "Identifiant de session",
+          "description": "ID de session d'atténuation spécifique à rétablir, ou omettre/passer 'all' pour rétablir toutes les sessions actives."
+        }
+      }
+    },
+    "get_voice_assist_status": {
+      "name": "Obtenir l'état de Voice Assist",
+      "description": "Inspecte les pipelines Home Assistant Assist, les satellites vocaux, les moteurs de mot de réveil et l'état des heures calmes."
+    },
+    "dismiss_recommendation": {
+      "name": "Ignorer la recommandation",
+      "description": "Met en sourdine / ignore une recommandation domotique proactive afin qu'elle reste masquée du flux proactif.",
+      "fields": {
+        "recommendation_id": {
+          "name": "ID de recommandation",
+          "description": "L'identifiant unique de la recommandation ou suggestion à ignorer."
+        }
+      }
+    },
+    "hide_recommendation": {
+      "name": "Masquer la recommandation",
+      "description": "Masque définitivement une recommandation ignorée ou terminée du flux proactif sans l'ajouter à la liste des éléments ignorés.",
+      "fields": {
+        "recommendation_id": {
+          "name": "ID de recommandation",
+          "description": "L'identifiant unique de la recommandation ou suggestion à masquer."
+        }
+      }
+    },
+    "restore_recommendation": {
+      "name": "Rétablir la recommandation",
+      "description": "Affiche à nouveau / rétablit une recommandation précédemment ignorée dans le flux proactif actif.",
+      "fields": {
+        "recommendation_id": {
+          "name": "ID de recommandation",
+          "description": "L'identifiant unique de la recommandation à rétablir."
+        }
+      }
+    },
+    "reset_dismissed_recommendations": {
+      "name": "Réinitialiser les recommandations ignorées",
+      "description": "Efface les recommandations ignorées/rejetées (et facultativement masquées), en les rétablissant dans le flux proactif.",
+      "fields": {
+        "include_hidden": {
+          "name": "Inclure les cartes masquées",
+          "description": "Rétablir également les cartes qui ont été masquées définitivement (via X ou achèvement)."
+        },
+        "hidden_only": {
+          "name": "Cartes masquées uniquement",
+          "description": "Rétablir uniquement les cartes masquées sans effacer les recommandations ignorées/rejetées."
+        }
+      }
+    },
+    "test_local_llm": {
+      "name": "Tester le point de terminaison LLM local",
+      "description": "Interroge un serveur LLM local (Ollama, vLLM ou LocalAI) pour vérifier la santé du point de terminaison, les modèles découverts et la latence aller-retour.",
+      "fields": {
+        "url": {
+          "name": "URL du point de terminaison",
+          "description": "URL de remplacement facultative (par défaut l'URL du LLM local configurée)."
+        }
+      }
+    },
+    "benchmark_local_llm": {
+      "name": "Évaluer le LLM local (benchmark)",
+      "description": "Exécute une invite de raisonnement domotique standardisée sur le LLM local et enregistre le débit (jetons/s), la latence de génération et la fidélité d'inférence.",
+      "fields": {
+        "prompt": {
+          "name": "Invite",
+          "description": "Invite personnalisée facultative à évaluer (par défaut le test standard de raisonnement de télémétrie domotique)."
+        },
+        "model": {
+          "name": "Modèle",
+          "description": "Nom de modèle facultatif à évaluer (par défaut le modèle LLM local actif)."
+        }
+      }
+    },
+    "pull_local_llm_model": {
+      "name": "Télécharger un modèle LLM local",
+      "description": "Télécharge un modèle LLM local (tel que qwen2.5:3b ou qwen2.5:7b) sur l'instance Ollama locale, le teste et le définit comme modèle actif.",
+      "fields": {
+        "model": {
+          "name": "Nom du modèle",
+          "description": "Le nom et l'étiquette du modèle à télécharger (p. ex. qwen2.5:3b, qwen2.5:7b)."
+        },
+        "url": {
+          "name": "URL du point de terminaison",
+          "description": "URL de remplacement facultative (par défaut l'URL du LLM local configurée)."
+        },
+        "test_after_pull": {
+          "name": "Tester le modèle après téléchargement",
+          "description": "Évaluer/tester automatiquement le modèle téléchargé pour vérifier son état avant activation (par défaut true)."
+        },
+        "set_as_active": {
+          "name": "Définir comme actif dans les options",
+          "description": "Mettre automatiquement à jour les options d'intégration pour activer le nouveau modèle après téléchargement et test réussis (par défaut true)."
+        }
+      }
+    },
+    "execute_tool_plan": {
+      "name": "Exécuter le plan d'outils structuré du LLM local",
+      "description": "Exécution autonome d'appels de fonctions en plusieurs étapes à l'aide de modèles locaux Ollama ou vLLM avec validation de schéma d'outils et application de la liste blanche autorisée.",
+      "fields": {
+        "prompt": {
+          "name": "Invite",
+          "description": "Invite ou demande en langage naturel pour que le LLM local raisonne et exécute des actions de manière autonome."
+        },
+        "auto_execute": {
+          "name": "Exécution automatique",
+          "description": "Exécuter automatiquement les appels d'outils découverts ou planifiés sur les services Home Assistant."
+        },
+        "model": {
+          "name": "Remplacement de modèle",
+          "description": "Remplacement facultatif du nom du modèle LLM local."
+        }
+      }
+    },
+    "index_document": {
+      "name": "Indexer un document domotique",
+      "description": "Ingère un manuel d'utilisation, un guide de configuration ou un document de dépannage dans la base de connaissances RAG locale avec découpage automatique et plongements vectoriels.",
+      "fields": {
+        "title": {
+          "name": "Titre",
+          "description": "Titre descriptif du manuel ou du document."
+        },
+        "content": {
+          "name": "Contenu",
+          "description": "Corps texte ou Markdown du document à indexer."
+        },
+        "category": {
+          "name": "Catégorie",
+          "description": "Catégorie de classification pour un filtrage ciblé des recherches (p. ex. manual, troubleshooting, device_spec, note)."
+        },
+        "document_id": {
+          "name": "ID du document",
+          "description": "Identifiant unique facultatif du document pour mise à jour ou suppression (p. ex. manual:tp_link_ks205)."
+        },
+        "metadata": {
+          "name": "Métadonnées",
+          "description": "Dictionnaire facultatif d'attributs de métadonnées (p. ex. entity_id, area, manufacturer)."
+        }
+      }
+    },
+    "query_knowledge_base": {
+      "name": "Interroger la base de connaissances (RAG)",
+      "description": "Effectue une recherche hybride par vecteur sémantique et mots-clés lexicaux dans les manuels domotiques, guides et journaux d'événements historiques indexés.",
+      "fields": {
+        "query": {
+          "name": "Requête de recherche",
+          "description": "Question ou phrase de recherche (p. ex. \"What does blinking amber light on switch mean?\")."
+        },
+        "limit": {
+          "name": "Résultats max",
+          "description": "Nombre maximal de fragments de connaissances pertinents à renvoyer."
+        },
+        "category": {
+          "name": "Filtre de catégorie",
+          "description": "Filtre facultatif pour restreindre la recherche à une catégorie spécifique."
+        },
+        "min_score": {
+          "name": "Score de pertinence minimal",
+          "description": "Seuil de score de similarité (0.0 à 1.0) en dessous duquel les résultats sont exclus."
+        }
+      }
+    },
+    "index_entity_history": {
+      "name": "Indexer l'historique des événements d'entité",
+      "description": "Ingère l'historique des changements d'état ou les journaux d'anomalies Sentinel d'une entité dans la base de connaissances RAG pour un dépannage contextuel.",
+      "fields": {
+        "entity_id": {
+          "name": "ID d'entité",
+          "description": "Identifiant d'entité Home Assistant (p. ex. switch.patio_heater)."
+        },
+        "events": {
+          "name": "Liste d'événements",
+          "description": "Liste explicite facultative d'objets d'événement (time, state, description) à indexer."
+        },
+        "max_events": {
+          "name": "Événements max",
+          "description": "Nombre maximal d'événements à traiter."
+        }
+      }
+    },
+    "clear_knowledge_base": {
+      "name": "Vider la base de connaissances",
+      "description": "Supprime les fragments de connaissances et documents indexés du magasin vectoriel persistant.",
+      "fields": {
+        "category": {
+          "name": "Catégorie",
+          "description": "Catégorie facultative à effacer (en conservant les autres catégories intactes)."
+        },
+        "document_id": {
+          "name": "ID du document",
+          "description": "Identifiant de document spécifique facultatif à supprimer."
+        }
+      }
+    },
+    "sync_entity_telemetry": {
+      "name": "Synchroniser la télémétrie des entités (RAG)",
+      "description": "Analyse les états en direct de Home Assistant, les attributs d'appareils et les affectations de zones pour indexer la télémétrie fraîche des entités dans le magasin vectoriel local pour une recherche sémantique en temps réel.",
+      "fields": {
+        "entity_ids": {
+          "name": "Entités cibles",
+          "description": "Liste facultative ou ID d'entités séparés par des virgules à indexer."
+        },
+        "domains": {
+          "name": "Filtre de domaines",
+          "description": "Liste facultative ou domaines séparés par des virgules (p. ex. climate, sensor, light, lock)."
+        },
+        "include_attributes": {
+          "name": "Inclure les attributs de télémétrie",
+          "description": "Indique s'il faut extraire et intégrer les attributs opérationnels détaillés (température, puissance, batterie, etc.)."
+        }
+      }
+    },
+    "index_device_manual": {
+      "name": "Indexer un manuel technique d'appareil",
+      "description": "Ingère un guide utilisateur matériel ou manuel d'installation avec étiquettes taxonomiques de fabricant, modèle et domaine dans le magasin vectoriel RAG.",
+      "fields": {
+        "title": {
+          "name": "Titre du manuel",
+          "description": "Titre descriptif du manuel de l'équipement."
+        },
+        "content": {
+          "name": "Contenu du manuel",
+          "description": "Texte intégral ou contenu Markdown du manuel."
+        },
+        "manufacturer": {
+          "name": "Fabricant",
+          "description": "Fabricant du matériel (p. ex. Lutron, Shelly, Control4, Ubiquiti, Yale)."
+        },
+        "model": {
+          "name": "Numéro de modèle",
+          "description": "Modèle matériel spécifique (p. ex. PD-6WCL, Plus 1PM, C4-AMP108)."
+        },
+        "domain": {
+          "name": "Domaine principal",
+          "description": "Domaine de plateforme Home Assistant associé (light, switch, media_player, lock)."
+        },
+        "document_id": {
+          "name": "ID du document",
+          "description": "Identifiant unique pour les mises à jour ou suppressions ultérieures du document."
+        },
+        "metadata": {
+          "name": "Métadonnées personnalisées",
+          "description": "Objet de métadonnées clé-valeur facultatif."
+        }
+      }
+    },
+    "toggle_audio_follow": {
+      "name": "Basculer le suivi audio spatial (Follow-Me)",
+      "description": "Active, désactive ou bascule la migration audio spatiale autonome lorsque les utilisateurs se déplacent entre les pièces.",
+      "fields": {
+        "enabled": {
+          "name": "État activé",
+          "description": "Définir explicitement sur true ou false. Omettre pour basculer l'état actuel."
+        }
+      }
+    },
+    "optimize_battery_schedule": {
+      "name": "Optimiser le programme de batterie",
+      "description": "Calcule et optimise un programme horaire de charge/décharge de batterie sur 24 heures basé sur les prévisions solaires, la tarification électrique TOU et la charge du foyer.",
+      "fields": {
+        "mode": {
+          "name": "Mode de fonctionnement",
+          "description": "Stratégie d'arbitrage de batterie (auto, peak_arbitrage, self_consumption, backup_reserve)."
+        },
+        "battery_entity": {
+          "name": "Entité batterie",
+          "description": "ID d'entité de capteur spécifique de l'état de charge de la batterie (p. ex. sensor.powerwall_battery)."
+        },
+        "battery_capacity_kwh": {
+          "name": "Capacité utile de la batterie",
+          "description": "Capacité utile totale de la batterie en kilowattheures (kWh)."
+        },
+        "min_reserve_soc_pct": {
+          "name": "Seuil de réserve minimal",
+          "description": "Pourcentage minimal d'état de charge de la batterie conservé pour le secours d'urgence."
+        },
+        "daily_solar_kwh": {
+          "name": "Prévision de production solaire journalière",
+          "description": "Production solaire totale attendue pour la journée en kilowattheures (kWh)."
+        },
+        "baseline_load_kw": {
+          "name": "Charge de base du foyer",
+          "description": "Consommation électrique résidentielle de base moyenne en kilowatts (kW)."
+        }
+      }
+    },
+    "get_energy_arbitrage_plan": {
+      "name": "Obtenir le plan d'arbitrage énergétique",
+      "description": "Récupère le programme actif de batterie sur 24 heures, le flux de puissance recommandé actuel, la plage tarifaire et les économies projetées.",
+      "fields": {
+        "battery_entity": {
+          "name": "Entité batterie",
+          "description": "Entité SoC de batterie facultative à inspecter."
+        },
+        "mode": {
+          "name": "Remplacement du mode de fonctionnement",
+          "description": "Remplacement de stratégie (auto, peak_arbitrage, self_consumption, backup_reserve)."
+        }
+      }
+    },
+    "schedule_ev_charging": {
+      "name": "Planifier la recharge intelligente de VE",
+      "description": "Calcule et génère un programme de recharge de VE optimisé sur 24 heures équilibrant l'utilisation du surplus solaire et les tarifs heures creuses à bas coût avant le départ prévu.",
+      "fields": {
+        "target_soc_pct": {
+          "name": "État de charge cible (%)",
+          "description": "Pourcentage de charge souhaité de la batterie du VE avant le départ."
+        },
+        "target_departure_time": {
+          "name": "Heure de départ prévue",
+          "description": "Heure à laquelle le véhicule doit atteindre la charge cible (format HH:MM)."
+        },
+        "battery_capacity_kwh": {
+          "name": "Capacité de la batterie du VE (kWh)",
+          "description": "Capacité utile totale de la batterie du véhicule électrique."
+        },
+        "max_charge_rate_kw": {
+          "name": "Puissance de charge maximale (kW)",
+          "description": "Vitesse maximale de charge CA/CC de la borne EVSE."
+        },
+        "prefer_solar_surplus": {
+          "name": "Prioriser le surplus solaire",
+          "description": "Indique s'il faut prioriser la recharge à partir de l'excédent de production solaire plutôt que du réseau."
+        },
+        "ev_entity": {
+          "name": "Capteur de batterie du VE",
+          "description": "ID d'entité représentant le niveau de batterie du VE."
+        }
+      }
+    },
+    "execute_energy_arbitrage": {
+      "name": "Exécuter l'arbitrage énergétique",
+      "description": "Applique les recommandations actives du programme sur 24 heures aux bornes de VE et aux équipements de stockage sur batterie découverts.",
+      "fields": {
+        "apply_ev_schedule": {
+          "name": "Appliquer les contrôles de recharge VE",
+          "description": "Allumer/éteindre ou moduler automatiquement les bornes VE selon le programme."
+        },
+        "apply_battery_mode": {
+          "name": "Appliquer le mode de fonctionnement batterie",
+          "description": "Mettre à jour le mode de fonctionnement de la batterie domestique stationnaire pour correspondre à la stratégie d'arbitrage active."
+        },
+        "dry_run": {
+          "name": "Simulation",
+          "description": "Prévisualiser quelles actions de contrôle seraient envoyées sans exécuter d'appels de service."
+        }
+      }
+    },
+    "toggle_voice_announcements": {
+      "name": "Basculer les annonces vocales",
+      "description": "Active ou désactive les annonces vocales proactives parlées pour les détections de sécurité et de caméras.",
+      "fields": {
+        "enabled": {
+          "name": "Activé",
+          "description": "Indicateur booléen pour activer ou désactiver les annonces. En cas d'omission, bascule l'état."
+        }
+      }
+    },
+    "confirm_person_identity": {
+      "name": "Confirmer l'identité d'une personne",
+      "description": "Entraîne ou vérifie l'identité d'une personne pour relier les utilisateurs Home Assistant aux trajectoires de caméra et personnaliser le suivi audio.",
+      "fields": {
+        "person_id": {
+          "name": "ID d'entité de personne",
+          "description": "L'ID d'entité de personne Home Assistant (p. ex. person.resident)."
+        },
+        "track_id": {
+          "name": "ID de trajectoire",
+          "description": "ID de trajectoire caméra facultatif à associer à la personne."
+        },
+        "label": {
+          "name": "Libellé / Nom",
+          "description": "Nom d'affichage de la personne."
+        },
+        "confirmed": {
+          "name": "Confirmé",
+          "description": "Indique si la confirmation d'identité est positive (true) ou négative (false)."
+        }
+      }
+    },
+    "update_person_profile": {
+      "name": "Mettre à jour le profil d'une personne",
+      "description": "Met à jour ou crée une classification de profil géré de personne ou d'animal et le commutateur d'entraînement.",
+      "fields": {
+        "person_id": {
+          "name": "ID d'entité de personne",
+          "description": "L'ID d'entité de personne Home Assistant (p. ex. person.resident)."
+        },
+        "label": {
+          "name": "Libellé / Nom",
+          "description": "Nom d'affichage de la personne ou de l'animal."
+        },
+        "entity_type": {
+          "name": "Type d'entité",
+          "description": "Classification de l'entité (resident, pet, guest, ignored)."
+        },
+        "training_enabled": {
+          "name": "Entraînement activé",
+          "description": "Indique si l'entraînement de reconnaissance est activé pour ce profil."
+        }
+      }
+    },
+    "remove_person_profile": {
+      "name": "Supprimer un profil de personne",
+      "description": "Supprime un profil de personne ou d'animal de l'entraînement de reconnaissance.",
+      "fields": {
+        "person_id": {
+          "name": "ID d'entité de personne",
+          "description": "L'ID d'entité de personne Home Assistant à supprimer."
+        }
+      }
+    },
+    "audit_mesh_health": {
+      "name": "Auditer la santé du réseau maillé",
+      "description": "Audit complet et non bloquant de la santé des réseaux maillés Zigbee (ZHA / Zigbee2MQTT), Z-Wave JS et Thread."
+    },
+    "heal_mesh_node": {
+      "name": "Réparer un nœud maillé",
+      "description": "Remédie de manière autonome aux nœuds maillés morts ou dégradés via ping adapté au protocole, réparation de routes et auto-réparation.",
+      "fields": {
+        "node_id": {
+          "name": "ID de nœud / d'appareil",
+          "description": "Identifiant de l'appareil ou du nœud maillé à réparer."
+        },
+        "protocol": {
+          "name": "Protocole",
+          "description": "Remplacement facultatif du protocole maillé (zwave_js, zha, zigbee2mqtt, thread)."
+        },
+        "force_rebuild": {
+          "name": "Forcer la reconstruction des routes",
+          "description": "Indique s'il faut forcer la reconstruction des routes sur tout le réseau."
+        }
+      }
+    },
+    "orchestrate_multi_agent": {
+      "name": "Orchestrer une conversation multi-agents",
+      "description": "Achemine ou synthétise collaborativement des invites domotiques en langage naturel entre des personas d'agents spécialisés (Executive, Sentinel, Energy, Media/Spatial, Automator).",
+      "fields": {
+        "prompt": {
+          "name": "Invite",
+          "description": "La demande ou instruction utilisateur à orchestrer entre les agents."
+        },
+        "conversation_id": {
+          "name": "ID de conversation",
+          "description": "ID de fil de conversation facultatif pour la continuité de session."
+        },
+        "agent_ids": {
+          "name": "Agents spécialisés",
+          "description": "Liste facultative ou ID d'agents séparés par des virgules (executive, sentinel, energy, media_spatial, automator) à cibler spécifiquement."
+        },
+        "collaboration_mode": {
+          "name": "Mode de collaboration",
+          "description": "Stratégie d'orchestration (auto, single, collaborative_synthesis, debate)."
+        },
+        "timeout": {
+          "name": "Délai d'attente (secondes)",
+          "description": "Délai d'attente maximal de raisonnement entre les spécialistes."
+        }
+      }
+    },
+    "configure_voice_satellite": {
+      "name": "Configurer un satellite vocal",
+      "description": "Configure le mot de réveil localisé, la zone de pièce, la persona spécialisée et le haut-parleur de lecture pour un satellite vocal Assist.",
+      "fields": {
+        "satellite_id": {
+          "name": "ID d'entité du satellite",
+          "description": "ID d'entité du satellite Assist (p. ex. assist_satellite.kitchen_satellite)."
+        },
+        "area_id": {
+          "name": "Pièce / Zone",
+          "description": "Zone spatiale ou pièce où se trouve le satellite."
+        },
+        "assigned_agent": {
+          "name": "Persona assignée",
+          "description": "Persona d'agent spécialisé assignée aux requêtes provenant de ce satellite."
+        },
+        "wake_word": {
+          "name": "Mot de réveil",
+          "description": "Nom du modèle de mot de réveil localisé (p. ex. Hey Otis, Computer, Jarvis)."
+        },
+        "wake_word_engine": {
+          "name": "Moteur de mot de réveil",
+          "description": "Moteur local de détection du mot de réveil."
+        },
+        "preferred_speaker": {
+          "name": "Haut-parleur préféré",
+          "description": "ID d'entité de lecteur multimédia vers lequel acheminer les réponses vocales acoustiques."
+        }
+      }
+    },
+    "arbitrate_satellite_audio": {
+      "name": "Arbitrer l'audio des satellites",
+      "description": "Arbitre acoustiquement plusieurs événements de réveil simultanés de satellites vocaux à l'aide du RSSI, du SNR et de la fusion de présence pour éliminer les déclenchements vocaux en double.",
+      "fields": {
+        "candidate_satellites": {
+          "name": "Satellites candidats",
+          "description": "Liste d'observations acoustiques de satellites (p. ex. satellite_id: assist_satellite.kitchen, rssi: -55.0, snr: 18.0)."
+        },
+        "utterance": {
+          "name": "Énoncé",
+          "description": "Phrase parlée ou transcription entendue par les satellites."
+        }
+      }
+    },
+    "manage_local_llm_addon": {
+      "name": "Gérer le point de terminaison et les modèles Ollama locaux",
+      "description": "Inspecte la compatibilité matérielle de l'hôte, interroge l'état du point de terminaison ou télécharge/bascule/supprime des modèles sur le point de terminaison HTTP Ollama configuré (renvoie des instructions sur le Magasin de modules complémentaires pour les actions de cycle de vie du module).",
+      "fields": {
+        "action": {
+          "name": "Action",
+          "description": "État du point de terminaison, vérification d'adéquation ou opération HTTP sur un modèle Ollama."
+        },
+        "model": {
+          "name": "Étiquette du modèle",
+          "description": "Étiquette facultative du modèle Ollama (p. ex. qwen2.5:3b, qwen2.5:1.5b, llama3.2-vision:latest)."
+        }
+      }
+    },
+    "copilot_tune_rule": {
+      "name": "Ajuster une règle d'invite Co-Pilot",
+      "description": "Crée ou met à jour une règle d'invite Assist Co-Pilot réglable à l'exécution dans .storage/otis_ai.copilot_config.",
+      "fields": {
+        "rule_key": {
+          "name": "Clé de règle",
+          "description": "Identifiant de la règle d'invite (p. ex. sun_elevation_grounding)."
+        },
+        "rule_text": {
+          "name": "Texte de la règle",
+          "description": "Texte complet de l'instruction injectée dans les invites système de Co-Pilot."
+        },
+        "enabled": {
+          "name": "Activé",
+          "description": "Indique si cette règle d'invite est active."
+        }
+      }
+    },
+    "copilot_set_alias": {
+      "name": "Définir un alias d'entité Co-Pilot",
+      "description": "Associe une expression en langage naturel ou un alias à une entity_id canonique Home Assistant dans .storage/otis_ai.copilot_config.",
+      "fields": {
+        "alias": {
+          "name": "Alias",
+          "description": "Expression en langage naturel (p. ex. \"solar elevation\")."
+        },
+        "entity_id": {
+          "name": "ID d'entité",
+          "description": "ID d'entité canonique Home Assistant."
+        }
+      }
+    },
+    "copilot_set_condition_template": {
+      "name": "Définir un modèle de condition Co-Pilot",
+      "description": "Stocke ou met à jour un modèle de condition Home Assistant réutilisable dans .storage/otis_ai.copilot_config.",
+      "fields": {
+        "template_key": {
+          "name": "Clé du modèle",
+          "description": "Identifiant du modèle de condition (p. ex. sun_elevation_below)."
+        },
+        "template": {
+          "name": "Dictionnaire du modèle",
+          "description": "Dictionnaire de condition Home Assistant."
+        }
+      }
+    },
+    "copilot_manage_fact": {
+      "name": "Gérer les faits appris Co-Pilot",
+      "description": "Liste, ajoute ou supprime des faits appris vérifiés dans .storage/otis_ai.copilot_memory.",
+      "fields": {
+        "action": {
+          "name": "Action",
+          "description": "Opération à effectuer (list, add ou remove)."
+        },
+        "fact": {
+          "name": "Fait",
+          "description": "Texte du fait appris (requis lorsque action vaut add)."
+        },
+        "category": {
+          "name": "Catégorie",
+          "description": "Catégorie de fait (user_correction, entity_status, entity_preference, yaml_preference)."
+        },
+        "fact_id": {
+          "name": "ID du fait",
+          "description": "ID du fait appris (requis lorsque action vaut remove)."
+        }
+      }
+    },
+    "notify": {
+      "name": "Courtier de notifications intelligentes",
+      "description": "Génère une bannière PNG haute résolution stylisée selon le thème dans le .storage privé, la signe via hass.http.async_sign_path et l'achemine vers la Companion App (avec lien profond de zone), le tiroir de notifications persistantes HA et le TTS facultatif avec heures calmes et déduplication par étiquette.",
+      "fields": {
+        "title": {
+          "name": "Titre",
+          "description": "Titre de la notification (l'icône, la catégorie, la métrique, la zone et le lien profond sont déduits automatiquement)."
+        },
+        "message": {
+          "name": "Message",
+          "description": "Corps du message de notification. Préfixez avec 'REMINDER:' pour marquer un message de calendrier ou de tâche comme actionnable."
+        },
+        "audience": {
+          "name": "Public cible",
+          "description": "'auto' (par défaut) achemine les alertes système/réseau aux administrateurs, les utilisateurs nommés vers leurs propres appareils et les alertes du foyer à tout le monde."
+        },
+        "actionable": {
+          "name": "Tâche actionnable (Terminé / Répéter)",
+          "description": "'auto' (par défaut) joint des boutons Terminé et Répéter aux entrées REMINDER:, tâches ménagères, médicaments, factures, soins des animaux et appareils terminés, et diffuse l'achèvement à tous les appareils notifiés."
+        },
+        "tts": {
+          "name": "Annonce vocale",
+          "description": "'auto' (par défaut) prononce les rappels, alertes critiques/de sécurité, sonnettes et appareils terminés via les Annonces Otis tout en supprimant l'audio pendant les heures calmes et lorsque la maison est vide."
+        },
+        "severity": {
+          "name": "Gravité",
+          "description": "'auto' (par défaut) déduit la gravité, la couleur d'accentuation, le niveau d'interruption push et la mise en miroir dans le tiroir HA à partir du titre et du message."
+        },
+        "area": {
+          "name": "Remplacement de zone",
+          "description": "Remplacement facultatif de la zone Home Assistant pour le badge de pièce et le lien profond."
+        },
+        "camera_entity_id": {
+          "name": "Remplacement d'instantané de caméra",
+          "description": "Entité caméra facultative dont l'instantané en direct est intégré sur la bannière (découverte automatiquement pour les alertes de périmètre/sonnette/livraison)."
+        },
+        "persistent": {
+          "name": "Mode du tiroir de notifications HA",
+          "description": "'auto' (par défaut) ne met en miroir dans persistent_notification.create que les alertes d'avertissement/critiques/d'urgence."
+        },
+        "tag": {
+          "name": "Étiquette / Clé de remplacement",
+          "description": "Clé facultative pour remplacer sur place les notifications correspondantes et dédupliquer les rafales."
+        },
+        "url": {
+          "name": "Remplacement d'URL de lien profond",
+          "description": "Remplacement facultatif du chemin relatif du tableau de bord Home Assistant (p. ex. '/calendar')."
+        },
+        "snooze_minutes": {
+          "name": "Durée de répétition (minutes)",
+          "description": "Minutes d'attente avant de renvoyer une notification actionnable mise en pause (par défaut 30)."
+        },
+        "actions": {
+          "name": "Boutons d'action personnalisés",
+          "description": "Liste facultative de 3 dictionnaires de boutons d'action personnalisés au maximum (action, title, uri)."
+        },
+        "media_url": {
+          "name": "URL de carillon / média audio",
+          "description": "URL facultative de fichier audio (p. ex. carillon de sonnette) à lire à la place de la synthèse vocale TTS."
+        }
+      }
+    },
+    "restyle_dashboard": {
+      "name": "Restyler un tableau de bord existant",
+      "description": "Convertit un tableau de bord Home Assistant existant dans le style Otis AI Companion (cartes d'appareil SVG compactes, sections sémantiques, cartes personnalisées conservées) tout en réparant automatiquement les entités renommées sans ambiguïté et en notifiant les entités indisponibles ou cassées.",
+      "fields": {
+        "source_url_path": {
+          "name": "Chemin URL du tableau de bord source",
+          "description": "url_path du tableau de bord existant (p. ex. 'lovelace' pour la Vue d'ensemble par défaut, ou 'home-dash')."
+        },
+        "apply_in_place": {
+          "name": "Appliquer sur place (avec sauvegarde)",
+          "description": "Si false (recommandé), crée une copie non destructive à '(slug)-otis'. Si true, enregistre une sauvegarde dans .storage/otis_ai/dashboard_backups/ avant la mise à jour sur place."
+        },
+        "layout_style": {
+          "name": "Style de disposition",
+          "description": "Style de disposition Lovelace cible."
+        },
+        "theme": {
+          "name": "Remplacement de thème",
+          "description": "Clé de thème facultative à appliquer aux vues converties."
+        },
+        "notify_broken": {
+          "name": "Notifier les entités cassées",
+          "description": "Envoyer une alerte otis_ai.notify listant toutes les entités indisponibles/manquantes qui n'ont pas pu être réparées automatiquement."
+        }
+      }
+    },
+    "restore_dashboard_backup": {
+      "name": "Restaurer une sauvegarde de tableau de bord",
+      "description": "Restaure un tableau de bord vers sa sauvegarde JSON précédemment enregistrée depuis .storage/otis_ai/dashboard_backups/.",
+      "fields": {
+        "url_path": {
+          "name": "Chemin URL du tableau de bord",
+          "description": "url_path du tableau de bord à restaurer (p. ex. 'lovelace' ou 'home-dash')."
+        },
+        "backup_filename": {
+          "name": "Nom du fichier de sauvegarde (facultatif)",
+          "description": "Nom de fichier JSON de sauvegarde spécifique ; omettre pour restaurer la sauvegarde la plus récente."
+        }
+      }
+    },
+    "audit_home_blueprint": {
+      "name": "Auditer le modèle de bonnes pratiques du foyer",
+      "description": "Audite de façon déterministe les entités en direct et génère des packs d'automatisation de base Home Assistant 2026 reproductibles (House Modes, Lighting, Safety/Security, Climate, Appliances, Media, Energy) avec du YAML prêt à copier-coller.",
+      "fields": {
+        "packs": {
+          "name": "Packs de blueprint (facultatif)",
+          "description": "Sous-ensemble facultatif de packs à auditer (house_modes, lighting, safety_security, climate, appliances, media, energy). Omettre pour auditer les 7 packs."
+        }
+      }
+    },
+    "categorize_automations": {
+      "name": "Catégoriser automatiquement automatisations, scripts et scènes",
+      "description": "Attribue des catégories natives standardisées Home Assistant (Lighting, Safety & Security, Climate & Comfort, Presence & House Modes, Media & Audio, Appliances, Energy & Power, Notifications & Alerts, System & Maintenance) aux automatisations, scripts et scènes existants via category_registry.",
+      "fields": {
+        "scopes": {
+          "name": "Portées",
+          "description": "Quelles portées Home Assistant catégoriser (par défaut automatisations, scripts et scènes)."
+        },
+        "dry_run": {
+          "name": "Simulation",
+          "description": "Prévisualiser les attributions de catégories proposées sans modifier les registres Home Assistant."
+        },
+        "overwrite_existing": {
+          "name": "Écraser les catégories existantes",
+          "description": "Recatégoriser les éléments qui ont déjà une catégorie attribuée."
+        }
+      }
+    },
+    "upgrade_automation_best_practices": {
+      "name": "Mettre à niveau chirurgicalement l'automatisation selon les bonnes pratiques",
+      "description": "Applique des améliorations ciblées de bonnes pratiques (PIR vers otis_presence_*, mode: manquant, gardes guest/house-mode, otis_ai.notify facultatif) à un YAML d'automatisation sans réécrire la logique sans rapport, en renvoyant du YAML prêt à copier-coller.",
+      "fields": {
+        "automation_yaml": {
+          "name": "YAML de l'automatisation",
+          "description": "Bloc YAML d'automatisation existant à inspecter et mettre à niveau chirurgicalement."
+        },
+        "upgrade_pir": {
+          "name": "Mettre à niveau PIR vers Otis Presence",
+          "description": "Remplace les capteurs de mouvement PIR bruts par binary_sensor.otis_presence_(area) fusionné lorsqu'il est disponible."
+        },
+        "add_mode": {
+          "name": "Ajouter le mode d'exécution manquant",
+          "description": "Insère un mode approprié (restart/single) lorsqu'il est absent."
+        },
+        "add_guards": {
+          "name": "Ajouter les gardes Guest/House-Mode manquantes",
+          "description": "Ajoute les conditions de garde guest_mode ou house_mode sans supprimer les conditions existantes."
+        },
+        "upgrade_notify": {
+          "name": "Mettre à niveau les appels Notify hérités",
+          "description": "Remplace chirurgicalement les appels notify.* hérités par otis_ai.notify."
         }
       }
     }

@@ -19,7 +19,7 @@
         "title": "Otis AI Companion-introductie",
         "description": "Er zijn geen actieve AI-gespreksagenten (zoals Gemini, OpenAI, Ollama) gevonden in uw Home Assistant-configuratie.\n\nOtis AI Companion vereist een AI-provider voor spraak-/tekstinteractie, ruimtelijke kaarten en automatiseringssuggesties. We raden aan om eerst de integratie **Google Generative AI** of **OpenAI** te configureren.\n\nWilt u doorgaan met beperkte lokale functies?",
         "data": {
-          "understand_limitations": "Ik begrijp het en wil doorgaan met beperkte functies"
+          "acknowledge_no_agent": "Ik begrijp het en wil doorgaan met beperkte functies"
         }
       }
     },
@@ -41,6 +41,1514 @@
           "camera_stream_strategy": "Camerastreamstrategie",
           "audio_follow_enabled": "Automatische Audio Follow-Me inschakelen",
           "local_vision_model": "Local Vision VLM Model (100% Local Camera & Walkthrough Analysis)"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "Voer een geldige HTTP/HTTPS-URL in (zonder ingesloten inloggegevens of link-local-/metadata-adressen)."
+    }
+  },
+  "services": {
+    "get_capability_map": {
+      "name": "Capaciteitskaart ophalen",
+      "description": "Stelt een volledige capaciteitskaart samen van de Home Assistant-instantie, inclusief actieve integraties, gebieden, apparaten, actieve entiteiten, zwevende entiteiten en proactieve suggesties.",
+      "fields": {
+        "force_refresh": {
+          "name": "Vernieuwen forceren",
+          "description": "Omzeil de kortlevende servercache en scan de registers opnieuw."
+        },
+        "include_suggestions": {
+          "name": "Proactieve suggesties opnemen",
+          "description": "Stel in op false voor lichte Studio-/Kamerkart-laadacties die Habit Mining, Sentinel en HA News overslaan."
+        }
+      }
+    },
+    "get_suggestions": {
+      "name": "Proactieve suggesties ophalen",
+      "description": "Haal intelligente proactieve suggesties op die door Otis AI zijn gegenereerd op basis van huidige gebieden, entiteiten en configuraties."
+    },
+    "apply_suggestion": {
+      "name": "Proactieve suggestie toepassen",
+      "description": "Pas automatisch een proactieve suggestie toe (bijv. een automatisering of script genereren, of zwevende entiteiten opschonen).",
+      "fields": {
+        "suggestion_id": {
+          "name": "Suggestie-ID",
+          "description": "De unieke identificatie van de toe te passen suggestie."
+        }
+      }
+    },
+    "chat": {
+      "name": "Chatten met Otis",
+      "description": "Conversationele smart home co-pilot-vraag met actieve ruimtelijke capaciteitscontext en transparante LLM-fallback.",
+      "fields": {
+        "text": {
+          "name": "Bericht",
+          "description": "De tekstzin of vraag om naar Otis AI te sturen."
+        },
+        "conversation_id": {
+          "name": "Gespreks-ID",
+          "description": "Optionele gespreksidentificatie om context over meerdere beurten te behouden."
+        },
+        "attachments": {
+          "name": "Bijlagen",
+          "description": "Optionele lijst met bestanden of afbeeldingen die aan de chatprompt zijn toegevoegd."
+        }
+      }
+    },
+    "get_spatial_map": {
+      "name": "Ruimtelijke nabijheidskaart ophalen",
+      "description": "Haal de ruimtelijke verbindingstopologie en het gebiedsnabijheidsgrafiek op dat fysieke verbindingen tussen kamers in huis weergeeft."
+    },
+    "update_spatial_map": {
+      "name": "Ruimtelijke nabijheidsverbinding bijwerken",
+      "description": "Verbind of verbreek twee fysieke gebieden in de ruimtelijke nabijheidstopologie.",
+      "fields": {
+        "area_1": {
+          "name": "Gebied 1",
+          "description": "De ID of naam van het eerste gebied (bijv. 'foyer', 'kitchen')."
+        },
+        "area_2": {
+          "name": "Gebied 2",
+          "description": "De ID of naam van het tweede gebied (bijv. 'hallway', 'great_room')."
+        },
+        "connected": {
+          "name": "Verbonden",
+          "description": "Of de twee gebieden fysiek met elkaar verbonden/aangrenzend zijn."
+        },
+        "connection_type": {
+          "name": "Verbindingstype",
+          "description": "Het fysieke overgangstype tussen de gebieden ('door', 'open', 'hallway', 'stairs')."
+        }
+      }
+    },
+    "generate_floorplan": {
+      "name": "SVG-plattegrond genereren",
+      "description": "Synthetiseer een interactieve vector-SVG-plattegrond met meerdere verdiepingen en buitenweergaven op basis van ruimtelijke nabijheid en walkthrough-invoer. Gegenereerde vectorbestanden worden strikt opgeslagen in .storage/otis_ai/media/otis_floorplan.svg.",
+      "fields": {
+        "theme": {
+          "name": "Thema",
+          "description": "Visuele kleurstijl voor de plattegrond ('cyberpunk', 'blueprint', 'emerald')."
+        },
+        "video_path": {
+          "name": "Pad naar walkthrough-video",
+          "description": "Optioneel pad naar een geüpload walkthrough-videobestand om kamervermeldingen te parseren."
+        },
+        "reset_layout": {
+          "name": "Bestaande indeling resetten",
+          "description": "Verwijder aangepaste kamergrenzen, pinnen en opgeslagen functies voordat de plattegrond vanaf nul wordt gegenereerd."
+        },
+        "reanalyze_walkthrough": {
+          "name": "Opgeslagen walkthrough-video's opnieuw analyseren",
+          "description": "Voer dichte keyframe- en audioanalyse opnieuw uit op opgeslagen walkthrough-video's in .storage/otis_ai/media."
+        }
+      }
+    },
+    "recalculate_floorplan": {
+      "name": "Plattegrond herberekenen",
+      "description": "Forceer herberekening van alle kamerentiteiten op de plattegrond, pinplaatsingen van binnen naar buiten en vector-SVG-indeling.",
+      "fields": {
+        "preserve_custom_pins": {
+          "name": "Aangepaste pinnen behouden",
+          "description": "Behoud expliciet door de gebruiker aangepaste pinnen tijdens het herberekenen van alle automatisch geplaatste kamerentiteiten en de indeling."
+        }
+      }
+    },
+    "update_floorplan_layout": {
+      "name": "Plattegrondindeling bijwerken",
+      "description": "Verplaats apparaatmarkeringsbadges en pas polygooncoördinaten van kamergrenzen rechtstreeks aan op de vector-SVG-plattegrond in beheerde opslag.",
+      "fields": {
+        "badges": {
+          "name": "Apparaatmarkeringsbadges",
+          "description": "Lijst van apparaatmarkeringen met entity_id, x- en y-coördinaten."
+        },
+        "rooms": {
+          "name": "Kamergrenzen",
+          "description": "Lijst van kamers met id, x, y, width, height of polygoonpunten."
+        },
+        "deleted_rooms": {
+          "name": "Verwijderde kamer-ID's",
+          "description": "Lijst van gebieds-/kamer-ID's om te verwijderen van de vectorplattegrond."
+        },
+        "custom_features": {
+          "name": "Aangepaste architecturale elementen",
+          "description": "Onafhankelijke versleepbare trappen of gelabelde vakken die op de plattegrond zijn geplaatst."
+        },
+        "canvas_size": {
+          "name": "Canvasgrootte",
+          "description": "Optionele aangepaste SVG-plattegrondcanvasafmetingen (width en height)."
+        }
+      }
+    },
+    "pin_floorplan_entity": {
+      "name": "Entiteit op plattegrond vastpinnen",
+      "description": "Pin of verplaats een entiteitsbadge op de 2D-plattegrond op basis van kamergebied of expliciete coördinaten in beheerde opslag.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity ID",
+          "description": "Home Assistant entity ID om vast te pinnen (bijv. light.patio_lights)."
+        },
+        "area_id": {
+          "name": "Kamergebied-ID",
+          "description": "Doelkamergebied om de pin in te plaatsen (bijv. dining_room of backyard)."
+        },
+        "x": {
+          "name": "X-coördinaat",
+          "description": "Expliciete horizontale coördinaat op het vectorcanvas (0-1300)."
+        },
+        "y": {
+          "name": "Y-coördinaat",
+          "description": "Expliciete verticale coördinaat op het vectorcanvas."
+        }
+      }
+    },
+    "unpin_floorplan_entity": {
+      "name": "Entiteit van plattegrond losmaken",
+      "description": "Verwijder een entiteitsbadgepin van de interactieve plattegrond in beheerde opslag.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity ID",
+          "description": "Home Assistant entity ID om los te maken."
+        }
+      }
+    },
+    "generate_theme": {
+      "name": "Aangepast thema genereren",
+      "description": "Genereer aangepaste Home Assistant-themadefinities rechtstreeks naar /config/themes/otis_(theme_name).yaml vanuit prompts in natuurlijke taal of voorinstellingen en herlaad thema's automatisch.",
+      "fields": {
+        "prompt": {
+          "name": "Themaprompt",
+          "description": "Stijlinstructie in natuurlijke taal (bijv. 'Cyberpunk neon donkere modus met gloeiende cyaanaccenten en afgeronde kaarten van 16px')."
+        },
+        "name": {
+          "name": "Themanaam",
+          "description": "Optionele weergavenaam voor het thema."
+        },
+        "base_palette": {
+          "name": "Basiskleurenpalet-voorinstelling",
+          "description": "Optionele basiskleurenpalet-voorinstelling ('cyberpunk', 'midnight_slate', 'oled_black', 'sunset_amber', 'emerald_luxury', 'nordic_frost', 'high_contrast')."
+        },
+        "dark_mode": {
+          "name": "Donkere modus",
+          "description": "Of het thema donkere modus (true) of lichte modus (false) is."
+        },
+        "border_radius": {
+          "name": "Randradius",
+          "description": "Optionele overschrijving van de randradius (bijv. '14px', '8px', '0px')."
+        },
+        "glow_effect": {
+          "name": "Gloeieffect",
+          "description": "Of kaarten een gloeiende lichtgevende neonschaduwrand hebben."
+        },
+        "apply_immediately": {
+          "name": "Direct toepassen",
+          "description": "Of dit thema direct moet worden ingesteld en geactiveerd in de Home Assistant-frontend."
+        }
+      }
+    },
+    "apply_theme": {
+      "name": "Thema toepassen",
+      "description": "Activeer direct een Home Assistant-thema in de frontend.",
+      "fields": {
+        "name": {
+          "name": "Themanaam / sleutel",
+          "description": "Themanaam of sleutel (bijv. 'otis_cyberpunk', 'otis_midnight_slate')."
+        },
+        "mode": {
+          "name": "Modus",
+          "description": "Optionele weergavemodus ('dark', 'light', 'auto')."
+        }
+      }
+    },
+    "list_themes": {
+      "name": "Otis-thema's weergeven",
+      "description": "Geeft een overzicht van alle door Otis gegenereerde aangepaste thema's in /config/themes/ met hun kleurstalen en stijleigenschappen."
+    },
+    "delete_theme": {
+      "name": "Otis-thema verwijderen",
+      "description": "Verwijder een aangepast Otis-themabestand uit /config/themes/ en herlaad thema's.",
+      "fields": {
+        "name": {
+          "name": "Themasleutel",
+          "description": "Themasleutel of slug om te verwijderen (bijv. 'otis_cyberpunk')."
+        }
+      }
+    },
+    "run_sentinel_watchdog": {
+      "name": "Sentinel Watchdog-audit uitvoeren",
+      "description": "Voer een uitgebreide Otis Sentinel-telemetriescan uit op korte klimaatcycli, batterijverbruik, vastgelopen beveiligingsperimetertoegang, niet-reagerende BLE-proxy's, vastgelopen schakelaars en mesh-routeringsstatus.",
+      "fields": {
+        "auto_remediate": {
+          "name": "Automatisch herstellen",
+          "description": "Voer automatisch zelfherstellende maatregelen uit voor veilig gedetecteerde afwijkingen (bijv. op hol geslagen lampen/ventilatoren uitschakelen, mislukte integraties herladen, BLE-proxy's herstarten, dode mesh-knooppunten pingen)."
+        }
+      }
+    },
+    "remediate_anomaly": {
+      "name": "Sentinel-afwijking herstellen",
+      "description": "Activeer zelfherstel met 1 klik voor een door Otis Sentinel gedetecteerde afwijking.",
+      "fields": {
+        "anomaly_id": {
+          "name": "Afwijkings-ID",
+          "description": "Identificatie van de te herstellen afwijking."
+        },
+        "action": {
+          "name": "Actie overschrijven",
+          "description": "Optionele overschrijving van de herstelactie (bijv. 'secure_perimeter_entity', 'adjust_climate_target', 'reload_config_entry', 'turn_off_stuck_actuator', 'restart_ble_proxy', 'heal_mesh_node', 'notify_battery_replacement', 'dismiss')."
+        }
+      }
+    },
+    "get_sentinel_telemetry": {
+      "name": "Sentinel-telemetrie ophalen",
+      "description": "Haal de live Sentinel-afwijkingsbewakingsstatus, lijst met actieve afwijkingen en herstelgeschiedenis op."
+    },
+    "ignore_sentinel_alert": {
+      "name": "Sentinel-melding negeren",
+      "description": "Demp een specifieke Sentinel-melding of een volledige meldingscategorie in de Proactive Feed.",
+      "fields": {
+        "anomaly_id": {
+          "name": "Afwijkings-ID",
+          "description": "Specifieke afwijkings-ID om te dempen (optioneel als all_in_category true is)."
+        },
+        "category": {
+          "name": "Meldingscategorie",
+          "description": "Categorie om te dempen (bijv. 'battery', 'offline_node')."
+        },
+        "all_in_category": {
+          "name": "Alles in categorie negeren",
+          "description": "Stel in op true om alle huidige en toekomstige meldingen in deze categorie te dempen."
+        }
+      }
+    },
+    "sync_dashboards": {
+      "name": "Dashboards synchroniseren",
+      "description": "Synchroniseer Studio's (Plattegrond, Media, Beveiliging, Klimaat, Energie) en Kamerweergaven van het Otis AI Companion-dashboard naar het Command Center-dashboard van de gebruiker.",
+      "fields": {
+        "regenerate": {
+          "name": "Schone regeneratie forceren",
+          "description": "Bouw alle weergaven vanaf nul opnieuw op met de huidige stijlvoorkeuren van de gebruiker (indeling, navigatiestijl, agendaweergave) zonder verouderde indelingen te behouden."
+        }
+      }
+    },
+    "regenerate_dashboards": {
+      "name": "Command Center en Studio's opnieuw genereren",
+      "description": "Bouw het Command Center, alle Studio's (Media, Beveiliging, Klimaat en Zwembad, Energie, Plattegrond) en Kamersubweergaven schoon opnieuw op met de nieuwste indelings- en stijlvoorkeuren."
+    },
+    "create_command_center": {
+      "name": "Gebruikers-Command Center maken / synchroniseren",
+      "description": "Genereer of vernieuw het niet-beheerder User Command Center-dashboard (/command-center) dat Studio's en Kamersubweergaven verbindt voor gezinsleden."
+    },
+    "execute_macro": {
+      "name": "Macroreeks uitvoeren",
+      "description": "Voer een ingebouwde smart home-macrosjabloon uit (of door de beheerder opgegeven toegestane stappen) met voorafgaande veiligheidscontroles en statusmomentopname voor terugdraaien met 1 klik.",
+      "fields": {
+        "macro_name": {
+          "name": "Macronaam / sjabloon",
+          "description": "Naam van ingebouwde macrosjabloon ('movie_night', 'goodnight', 'party_mode', 'away_mode', 'welcome_home')."
+        },
+        "confirmed": {
+          "name": "Bevestigd",
+          "description": "Expliciete bevestigingsvlag om voorafgaande veiligheidsprompts voor kritieke stappen (bijv. sloten/uitschakelen alarm) over te slaan."
+        },
+        "macro_id": {
+          "name": "Macro-ID",
+          "description": "Unieke identificatie voor tracering en openstaande bevestigingen."
+        }
+      }
+    },
+    "rollback_macro": {
+      "name": "Macro terugdraaien",
+      "description": "Draai de laatst uitgevoerde macro (of opgegeven macro-ID) terug en herstel alle doelentiteiten naar hun exacte status vóór uitvoering.",
+      "fields": {
+        "macro_id": {
+          "name": "Macro-ID",
+          "description": "Specifieke macro-uitvoerings-ID om terug te draaien (standaard de laatst uitgevoerde macro)."
+        },
+        "confirmed": {
+          "name": "Bevestigd",
+          "description": "Expliciete bevestiging vereist wanneer terugdraaien een deur zou ontgrendelen of een alarmpaneel zou uitschakelen."
+        }
+      }
+    },
+    "cancel_preconditioning": {
+      "name": "Ruimtelijke voorconditionering annuleren",
+      "description": "Annuleer actieve voorconditionering voor ruimtelijke migratie en draai apparaatsetpoints direct terug naar hun status vóór de migratie."
+    },
+    "list_macros": {
+      "name": "Macro's en uitvoeringsgeschiedenis weergeven",
+      "description": "Geeft beschikbare ingebouwde slimme macrosjablonen en recente uitvoeringsgeschiedenis met terugdraaistatussen weer."
+    },
+    "audio_handoff": {
+      "name": "Audio-overdracht",
+      "description": "Verplaats of spiegel spelende audio tussen kamers via multi-zone matrixversterkers en mediaspelers, gevalideerd via Ruimtelijke Nabijheid.",
+      "fields": {
+        "source_area": {
+          "name": "Brongebied / kamer",
+          "description": "De kamer/het gebied waar momenteel audio speelt of dat wordt verlaten."
+        },
+        "target_area": {
+          "name": "Doelgebied / kamer",
+          "description": "De kamer/het gebied dat wordt betreden waar de audio naartoe moet volgen of overgedragen moet worden."
+        },
+        "mode": {
+          "name": "Overdrachtsmodus",
+          "description": "Overdrachtsmodus ('handoff' verplaatst audio en schakelt bronkamer uit; 'follow' of 'mirror' houdt beide kamers gesynchroniseerd)."
+        },
+        "idle_power_guard": {
+          "name": "Inactieve stroombeveiliging",
+          "description": "Controleer automatisch op inactieve bovenliggende streamers en versterkerbronnen en geef ze vrij."
+        }
+      }
+    },
+    "media_follow_me": {
+      "name": "Media Follow-Me-routering",
+      "description": "Evalueer dynamisch de aanwezigheid en laat gebruikersaudio meebewegen naar nieuw betreden kamers.",
+      "fields": {
+        "source_area": {
+          "name": "Brongebied"
+        },
+        "target_area": {
+          "name": "Doelgebied"
+        },
+        "mode": {
+          "name": "Modus"
+        }
+      }
+    },
+    "release_idle_sources": {
+      "name": "Inactieve matrixbronnen vrijgeven",
+      "description": "Inspecteer zones van multi-zone matrixversterkers en pauzeer onbeheerde bovenliggende streamers om sluipverbruik te voorkomen."
+    },
+    "notify_voice": {
+      "name": "Spraakfeedbackrouter",
+      "description": "Lever spraak-/audiofeedback dynamisch gerouteerd naar een specifiek gebied of op basis van persoonsaanwezigheid via de centrale notify_router.",
+      "fields": {
+        "message": {
+          "name": "Bericht",
+          "description": "Tekst of gesproken aankondiging om af te leveren."
+        },
+        "area_id": {
+          "name": "Doelgebied",
+          "description": "Gebied waar de aankondiging moet worden afgespeeld."
+        },
+        "person_entity_id": {
+          "name": "Persoon Entity ID",
+          "description": "Persoon wiens huidige locatie de uitvoerluidspreker bepaalt."
+        },
+        "announce": {
+          "name": "Aankondigen (audio)",
+          "description": "Of hoorbare TTS-spraak moet worden afgespeeld."
+        },
+        "duck_media": {
+          "name": "Actieve media dempen",
+          "description": "Of actieve mediaweergave in het doelgebied tijdelijk gedempt moet worden tijdens spraak."
+        },
+        "duck_duration": {
+          "name": "Dempingsduur",
+          "description": "Optionele overschrijvingsduur in seconden om weergave gedempt te houden vóór automatisch herstel."
+        },
+        "whisper_mode": {
+          "name": "Fluister- / stille modus",
+          "description": "Pas volumeplafond voor stille uren en fluisterspraakmodus toe."
+        }
+      }
+    },
+    "get_energy_summary": {
+      "name": "Energie- en belastingoverzicht ophalen",
+      "description": "Haal realtime elektrische vermogensmetingen, grootste verbruikers, zonne-opwekstatus, batterijopslag en tariefvenster op."
+    },
+    "load_shed": {
+      "name": "Belastingafschakeling uitvoeren",
+      "description": "Schakel niet-essentiële of uitstelbare zware verbruikers (EV-laden, zwembadpompen, klimaatverlaging) af tijdens piektariefuren op het elektriciteitsnet.",
+      "fields": {
+        "tier": {
+          "name": "Afschakelniveau",
+          "description": "Maximale prioriteitslaag om af te schakelen (1=Uitstelbare apparaten/EV/pompen, 2=Secundaire AV/HVAC-verlagingen)."
+        },
+        "target_watts": {
+          "name": "Doelreductie (Watt)",
+          "description": "Optioneel doel voor vermogensreductie. Stopt met afschakelen zodra deze drempel is bereikt."
+        },
+        "dry_run": {
+          "name": "Proefrun",
+          "description": "Bekijk welke belastingen zouden worden afgeschakeld en de geschatte besparing in watt zonder status te wijzigen."
+        }
+      }
+    },
+    "restore_shed_loads": {
+      "name": "Afgeschakelde belastingen herstellen",
+      "description": "Herstel eerder afgeschakelde apparaten terug naar hun operationele status vóór afschakeling.",
+      "fields": {
+        "record_id": {
+          "name": "Record-ID",
+          "description": "Specifiek uitvoeringsrecord van belastingafschakeling om te herstellen (standaard het laatste actieve record)."
+        }
+      }
+    },
+    "get_presence_states": {
+      "name": "Kameraanwezigheidsstatussen ophalen",
+      "description": "Haal live ruimtelijke kamerbezettingswaarschijnlijkheden op die zijn gefuseerd uit mmWave-radar, PIR-beweging, mediaweergave en BLE-tracking."
+    },
+    "fuse_presence": {
+      "name": "Multimodale aanwezigheidsfusie",
+      "description": "Voer geavanceerde multimodale kamerbezettingsfusie uit over BLE-trilateratie, mmWave-microbeweging, warmtebeeld, akoestische vingerafdruk en PIR-beweging met huisdier-/stofzuigerfiltering.",
+      "fields": {
+        "force_refresh": {
+          "name": "Vernieuwen forceren",
+          "description": "Omzeil het korte cachevenster om direct alle detectiemodaliteiten opnieuw te controleren."
+        }
+      }
+    },
+    "trilaterate_ble": {
+      "name": "BLE-doel trilatereren",
+      "description": "Bereken 2D-coördinaten (x, y) van een BLE-beacon met behulp van log-distance padverlies en RSSI-waarnemingen van meerdere ankerontvangers.",
+      "fields": {
+        "beacon_id": {
+          "name": "Beacon-ID",
+          "description": "Identificatie of MAC-adres van het BLE-beacon of de apparaattracker."
+        },
+        "observations": {
+          "name": "Ankerwaarnemingen",
+          "description": "Lijst met ontvangerwaarnemingen met anchor_id- en rssi-waarden (bijv. anchor_id: proxy_1, rssi: -65.0)."
+        },
+        "ref_rssi": {
+          "name": "Referentie-RSSI (1m)",
+          "description": "Gekalibreerde RSSI-waarde op 1 meter afstand in dBm (standaard -59.0)."
+        },
+        "path_loss_exponent": {
+          "name": "Padverliesexponent",
+          "description": "Verzwakkingsexponent voor binnen-RF-omgeving (standaard 2.2)."
+        }
+      }
+    },
+    "analyze_camera": {
+      "name": "Cameramomentopname analyseren",
+      "description": "Leg een cameramomentopname vast en evalueer deze met Local LLM / Ollama multimodale vision of edgesensoren op bezoekersactiviteit, pakketbezorgingen of veiligheidsafwijkingen.",
+      "fields": {
+        "camera_entity_id": {
+          "name": "Camera-entiteit",
+          "description": "Camera-entiteit om vast te leggen en te controleren."
+        },
+        "prompt": {
+          "name": "Vision-analyseprompt",
+          "description": "Specifieke instructies of vraag voor de Vision-analyse."
+        },
+        "model": {
+          "name": "Vision-model",
+          "description": "Optionele naam van multimodaal vision-model (bijv. llama3.2-vision, llava, qwen2.5-vl)."
+        }
+      }
+    },
+    "audit_perimeter": {
+      "name": "Perimetercamera's controleren",
+      "description": "Voer gelijktijdige afwijkingsscans van momentopnamen uit op alle perimetercamera's (oprit, veranda, poorten, tuin) met lokale multimodale vision.",
+      "fields": {
+        "camera_entities": {
+          "name": "Camera-entiteiten",
+          "description": "Optionele subset van camera's om te scannen. Indien weggelaten worden alle perimetercamera's automatisch ontdekt."
+        }
+      }
+    },
+    "get_intruder_tracks": {
+      "name": "Indringertracks ophalen",
+      "description": "Vraag actieve en historische ruimtelijke indringertracks op met door meerdere camera's getrianguleerde waypoints, kinematica en voorspelde doelzones."
+    },
+    "announce_visual_alert": {
+      "name": "Visuele melding aankondigen",
+      "description": "Synthetiseer en kondig een natuurlijke spraakmelding aan voor een visuele detectie met ruimtelijke audiodemping en personatoon.",
+      "fields": {
+        "camera_entity_id": {
+          "name": "Camera Entity ID",
+          "description": "Camera-entiteit gekoppeld aan de detectie."
+        },
+        "message": {
+          "name": "Bericht overschrijven",
+          "description": "Optionele expliciete tekst om aan te kondigen in plaats van dynamische personasynthese."
+        },
+        "detected_objects": {
+          "name": "Gedetecteerde objecten",
+          "description": "Lijst van gedetecteerde objecten (bijv. person, vehicle, package)."
+        },
+        "perimeter_zone": {
+          "name": "Perimeterzone",
+          "description": "Gebiedszone van de detectie (bijv. driveway, front_porch, backyard)."
+        },
+        "severity": {
+          "name": "Ernstniveau",
+          "description": "Ernst van de melding (low, medium, high, critical)."
+        },
+        "target_area": {
+          "name": "Doelluidsprekergebied",
+          "description": "Specifiek kamergebied om in aan te kondigen. Standaard bezette kamers of voorkeursluidspreker."
+        },
+        "force": {
+          "name": "Aankondiging forceren",
+          "description": "Omzeil de afkoeltimer van aankondigingen."
+        }
+      }
+    },
+    "evaluate_contextual_alerts": {
+      "name": "Contextuele aanwezigheidsmeldingen evalueren",
+      "description": "Controleer de perimeterstatussen van het huis (opengelaten garagedeuren, ontgrendelde deuren 's nachts, onbeheerde apparaten in lege kamers) en geef actiegerichte meldingen terug."
+    },
+    "mine_habits": {
+      "name": "Historische gewoonten analyseren",
+      "description": "Analyseer Home Assistant SQLite-recordertrends op terugkerende trigger-actie-leefstijlroutines.",
+      "fields": {
+        "days": {
+          "name": "Dagen",
+          "description": "Aantal dagen historische recordertrends om te analyseren (standaard 14)."
+        }
+      }
+    },
+    "get_circadian_curves": {
+      "name": "Circadiaanse en seizoenscurves ophalen",
+      "description": "Bereken adaptieve kleurtemperatuur, helderheid en seizoensgebonden HVAC-comfortcurves.",
+      "fields": {
+        "solar_elevation": {
+          "name": "Zonnehoogte",
+          "description": "Expliciete zonnehoogte in graden (automatisch berekend indien weggelaten)."
+        }
+      }
+    },
+    "audit_habit_deviations": {
+      "name": "Gewoonteafwijkingen controleren",
+      "description": "Controleer de live thuisstatus ten opzichte van aangeleerde gedragsbasislijnen voor gemiste routines (bijv. bedtijd, ochtenddaglicht)."
+    },
+    "audit_unassigned_entities": {
+      "name": "Niet-toegewezen entiteiten controleren",
+      "description": "Scan Home Assistant-entiteits- en apparaatregisters op niet-toegewezen kamers en bereken heuristische en ruimtelijke gelijkenissuggesties.",
+      "fields": {
+        "min_confidence": {
+          "name": "Minimale betrouwbaarheidsdrempel",
+          "description": "Betrouwbaarheidsdrempel voor geschiktheid voor automatische toewijzing (0.0 tot 1.0, standaard 0.85)."
+        }
+      }
+    },
+    "auto_commission_entities": {
+      "name": "Autonome entiteitstoewijzing",
+      "description": "Wijs automatisch alle geschikte niet-toegewezen entiteiten en apparaten toe aan overeenkomende kamers met zero-config-heuristiek.",
+      "fields": {
+        "min_confidence": {
+          "name": "Minimale betrouwbaarheidsdrempel",
+          "description": "Minimale betrouwbaarheidsscore vereist voor automatische toewijzing (0.0 tot 1.0, standaard 0.85)."
+        }
+      }
+    },
+    "register_federated_node": {
+      "name": "Gefedereerd edge-knooppunt registreren",
+      "description": "Registreer of werk een externe Home Assistant-instantie bij voor multi-node federatie en edge-synchronisatie.",
+      "fields": {
+        "node_id": {
+          "name": "Knooppuntidentificatie",
+          "description": "Unieke identificatieslug voor het externe knooppunt (bijv. guest_house, workshop, camper)."
+        },
+        "name": {
+          "name": "Vriendelijke naam",
+          "description": "Beschrijvende naam voor het externe edge-knooppunt."
+        },
+        "host": {
+          "name": "Hostnaam of IP",
+          "description": "IP-adres of hostnaam van de externe Home Assistant-instantie."
+        },
+        "port": {
+          "name": "Poort",
+          "description": "HTTP/HTTPS-poort van de externe instantie (standaard 8123)."
+        },
+        "token": {
+          "name": "Langlevend toegangstoken",
+          "description": "Bearer-toegangstoken gegenereerd op het externe Home Assistant-knooppunt."
+        },
+        "ssl": {
+          "name": "HTTPS / SSL gebruiken",
+          "description": "Of het externe knooppunt HTTPS vereist."
+        },
+        "enabled": {
+          "name": "Ingeschakeld",
+          "description": "Of edge-synchronisatie is ingeschakeld voor dit knooppunt."
+        },
+        "role": {
+          "name": "Knooppuntrol",
+          "description": "Architecturale rol van deze instantie (primary, satellite, outbuilding, mobile_marine)."
+        },
+        "allowed_domains": {
+          "name": "Toegestane domeinen",
+          "description": "Lijst van entiteitsdomeinen om te synchroniseren (laat leeg om alle domeinen te synchroniseren)."
+        },
+        "excluded_domains": {
+          "name": "Uitgesloten domeinen",
+          "description": "Lijst van entiteitsdomeinen om uit te sluiten van synchronisatie (bijv. camera, media_player)."
+        }
+      }
+    },
+    "remove_federated_node": {
+      "name": "Gefedereerd edge-knooppunt verwijderen",
+      "description": "Schrijf een extern Home Assistant-knooppunt uit bij multi-node federatie.",
+      "fields": {
+        "node_id": {
+          "name": "Knooppuntidentificatie",
+          "description": "Identificatie van het te verwijderen knooppunt."
+        }
+      }
+    },
+    "sync_federated_nodes": {
+      "name": "Gefedereerde knooppunten synchroniseren",
+      "description": "Synchroniseer live statusmachinecaches en latentiemetingen tussen gefedereerde edge-knooppunten.",
+      "fields": {
+        "node_id": {
+          "name": "Knooppuntidentificatie",
+          "description": "Specifiek knooppunt om te synchroniseren (laat weg om alle actieve knooppunten te synchroniseren)."
+        }
+      }
+    },
+    "call_remote_service": {
+      "name": "Service op extern knooppunt aanroepen",
+      "description": "Verzend een serviceaanroep om uit te voeren op een externe gefedereerde Home Assistant-instantie.",
+      "fields": {
+        "node_id": {
+          "name": "Knooppuntidentificatie",
+          "description": "Identificatie van het gefedereerde edge-doelknooppunt."
+        },
+        "domain": {
+          "name": "Servicedomein",
+          "description": "Domein van de externe service (bijv. light, switch, climate)."
+        },
+        "service": {
+          "name": "Servicenaam",
+          "description": "Naam van de externe service (bijv. turn_on, turn_off, toggle)."
+        },
+        "service_data": {
+          "name": "Servicegegevens",
+          "description": "Sleutel-waardeparameters doorgegeven aan de externe service."
+        }
+      }
+    },
+    "get_federation_status": {
+      "name": "Federatiestatus ophalen",
+      "description": "Haal live status, latentie, online status en synchronisatiestatistieken op voor alle gefedereerde edge-knooppunten."
+    },
+    "broadcast_cluster_message": {
+      "name": "Clusterbericht uitzenden",
+      "description": "Zend een waarschuwing of blijvende melding uit naar alle actieve online gefedereerde edge-knooppunten.",
+      "fields": {
+        "message": {
+          "name": "Bericht",
+          "description": "Inhoud van de uit te zenden waarschuwing of melding."
+        },
+        "title": {
+          "name": "Meldingstitel",
+          "description": "Titel van de melding."
+        },
+        "target_nodes": {
+          "name": "Doelknooppunt-ID's",
+          "description": "Specifieke knooppunten om de uitzending te ontvangen (laat weg voor alle ingeschakelde edge-knooppunten)."
+        }
+      }
+    },
+    "forward_remote_command": {
+      "name": "Extern commando doorsturen",
+      "description": "Routeer een service-uitvoering transparant naar een externe gefedereerde entiteit of entity_id met naamruimte.",
+      "fields": {
+        "entity_id": {
+          "name": "Entiteitsidentificatie",
+          "description": "Doel entity ID (bijv. federated.guest_house.light.bed of light.bed)."
+        },
+        "service": {
+          "name": "Servicenaam",
+          "description": "Naam van de aan te roepen service (bijv. turn_on, turn_off, toggle)."
+        },
+        "node_id": {
+          "name": "Knooppuntidentificatie",
+          "description": "Doelknooppunt-ID (optioneel als entity_id de naamruimte federated.(node_id) bevat)."
+        },
+        "service_data": {
+          "name": "Servicegegevens",
+          "description": "Sleutel-waardeparameters doorgegeven aan de externe service."
+        }
+      }
+    },
+    "get_user_rules": {
+      "name": "Gebruikersregels ophalen",
+      "description": "Haal de gedragsregels van de gebruiker, personarichtlijnen en introductievoorkeuren op."
+    },
+    "set_user_rules": {
+      "name": "Gebruikersregels instellen",
+      "description": "Sla de gedragsregels van de gebruiker, personarichtlijnen en introductievoorkeuren op of werk ze bij.",
+      "fields": {
+        "rules": {
+          "name": "Regels",
+          "description": "De dictionary met gedragsvoorkeuren, persona-instellingen en huisregels om op te slaan."
+        }
+      }
+    },
+    "duck_media": {
+      "name": "Mediaweergave dempen",
+      "description": "Demp (duck) of pauzeer tijdelijk actieve mediaweergave in doel- en aangrenzende kamers voor duidelijke spraak.",
+      "fields": {
+        "areas": {
+          "name": "Doelgebieden",
+          "description": "Kamer of lijst van kamers om te dempen (laat weg om alle actieve mediaweergave te dempen)."
+        },
+        "duck_ratio": {
+          "name": "Dempingsvolumeverhouding",
+          "description": "Deel van het huidige volume dat tijdens spraak behouden blijft (bijv. 0.25 = 25% van het huidige volume)."
+        },
+        "duck_level": {
+          "name": "Maximaal gedempt volumeplafond",
+          "description": "Hard maximaal volumeplafond (0.0 tot 1.0) tijdens demping."
+        },
+        "session_id": {
+          "name": "Sessie-identificatie",
+          "description": "Optionele tracerings-ID voor de dempingssessie."
+        }
+      }
+    },
+    "restore_media": {
+      "name": "Gedempte media herstellen",
+      "description": "Herstel eerder gedempte of gepauzeerde mediaspelers terug naar hun oorspronkelijke volumes en statussen.",
+      "fields": {
+        "session_id": {
+          "name": "Sessie-identificatie",
+          "description": "Specifieke dempingssessie-ID om te herstellen, of laat weg/geef 'all' op om alle actieve sessies te herstellen."
+        }
+      }
+    },
+    "get_voice_assist_status": {
+      "name": "Voice Assist-status ophalen",
+      "description": "Inspecteer Home Assistant Assist-pipelines, spraaksatellieten, wake-word-engines en status van stille uren."
+    },
+    "dismiss_recommendation": {
+      "name": "Aanbeveling negeren",
+      "description": "Demp / negeer een proactieve smart home-aanbeveling zodat deze verborgen blijft in de Proactive Feed.",
+      "fields": {
+        "recommendation_id": {
+          "name": "Aanbevelings-ID",
+          "description": "De unieke identificatie van de aanbeveling of suggestie om te negeren."
+        }
+      }
+    },
+    "hide_recommendation": {
+      "name": "Aanbeveling verbergen",
+      "description": "Verberg een genegeerde of voltooide aanbeveling permanent uit de Proactive Feed zonder deze aan de lijst Genegeerd toe te voegen.",
+      "fields": {
+        "recommendation_id": {
+          "name": "Aanbevelings-ID",
+          "description": "De unieke identificatie van de te verbergen aanbeveling of suggestie."
+        }
+      }
+    },
+    "restore_recommendation": {
+      "name": "Aanbeveling herstellen",
+      "description": "Maak een eerder genegeerde aanbeveling weer zichtbaar / herstel deze naar de actieve Proactive Feed.",
+      "fields": {
+        "recommendation_id": {
+          "name": "Aanbevelings-ID",
+          "description": "De unieke identificatie van de te herstellen aanbeveling."
+        }
+      }
+    },
+    "reset_dismissed_recommendations": {
+      "name": "Genegeerde aanbevelingen resetten",
+      "description": "Wis genegeerde/gedempte (en optioneel verborgen) aanbevelingen en herstel ze naar de Proactive Feed.",
+      "fields": {
+        "include_hidden": {
+          "name": "Verborgen kaarten opnemen",
+          "description": "Herstel ook kaarten die permanent zijn verborgen (via X of voltooiing)."
+        },
+        "hidden_only": {
+          "name": "Alleen verborgen kaarten",
+          "description": "Herstel alleen verborgen kaarten zonder genegeerde aanbevelingen te wissen."
+        }
+      }
+    },
+    "test_local_llm": {
+      "name": "Lokaal LLM-endpoint testen",
+      "description": "Bevraag een lokale LLM-server (Ollama, vLLM of LocalAI) voor endpointstatus, ontdekte modellen en roundtrip-latentie.",
+      "fields": {
+        "url": {
+          "name": "Endpoint-URL",
+          "description": "Optionele overschrijvings-URL (standaard de geconfigureerde lokale LLM-URL)."
+        }
+      }
+    },
+    "benchmark_local_llm": {
+      "name": "Lokale LLM benchmarken",
+      "description": "Voer een gestandaardiseerde smart home-redeneerprompt uit op de lokale LLM en registreer doorvoer (tokens/sec), generatielatentie en inferentienauwkeurigheid.",
+      "fields": {
+        "prompt": {
+          "name": "Prompt",
+          "description": "Optionele aangepaste prompt om te benchmarken (standaard standaard smart home-telemetrieredeneertest)."
+        },
+        "model": {
+          "name": "Model",
+          "description": "Optionele modelnaam om te benchmarken (standaard actief lokaal LLM-model)."
+        }
+      }
+    },
+    "pull_local_llm_model": {
+      "name": "Lokaal LLM-model ophalen",
+      "description": "Haal een lokaal LLM-model op en download het (zoals qwen2.5:3b of qwen2.5:7b) op de lokale Ollama-instantie, test het en stel het in als actief model.",
+      "fields": {
+        "model": {
+          "name": "Modelnaam",
+          "description": "De naam en tag van het op te halen model (bijv. qwen2.5:3b, qwen2.5:7b)."
+        },
+        "url": {
+          "name": "Endpoint-URL",
+          "description": "Optionele overschrijvings-URL (standaard de geconfigureerde lokale LLM-URL)."
+        },
+        "test_after_pull": {
+          "name": "Model testen na ophalen",
+          "description": "Benchmark/test het opgehaalde model automatisch om de status te verifiëren vóór activering (standaard true)."
+        },
+        "set_as_active": {
+          "name": "Instellen als actief in opties",
+          "description": "Werk integratieopties automatisch bij om het nieuwe model te activeren na succesvol ophalen en testen (standaard true)."
+        }
+      }
+    },
+    "execute_tool_plan": {
+      "name": "Gestructureerd toolplan voor lokale LLM uitvoeren",
+      "description": "Autonome meerstaps functieaanroepuitvoering met lokale Ollama- of vLLM-modellen met toolschemavalidatie en handhaving van toegestane tools.",
+      "fields": {
+        "prompt": {
+          "name": "Prompt",
+          "description": "Prompt of verzoek in natuurlijke taal voor de lokale LLM om zelfstandig te redeneren en acties uit te voeren."
+        },
+        "auto_execute": {
+          "name": "Automatisch uitvoeren",
+          "description": "Voer ontdekte of geplande toolaanroepen automatisch uit op Home Assistant-services."
+        },
+        "model": {
+          "name": "Model overschrijven",
+          "description": "Optionele overschrijving van de lokale LLM-modelnaam."
+        }
+      }
+    },
+    "index_document": {
+      "name": "Smart home-document indexeren",
+      "description": "Voer een gebruikershandleiding, installatiegids of probleemoplossingsdocument in de lokale RAG-kennisbank in met automatische segmentatie en vectorembeddings.",
+      "fields": {
+        "title": {
+          "name": "Titel",
+          "description": "Beschrijvende titel van de handleiding of het document."
+        },
+        "content": {
+          "name": "Inhoud",
+          "description": "Tekst of markdown-inhoud van het te indexeren document."
+        },
+        "category": {
+          "name": "Categorie",
+          "description": "Classificatiecategorie voor gerichte zoekfiltering (bijv. manual, troubleshooting, device_spec, note)."
+        },
+        "document_id": {
+          "name": "Document-ID",
+          "description": "Optionele unieke documentidentificatie voor bijwerken of verwijderen (bijv. manual:tp_link_ks205)."
+        },
+        "metadata": {
+          "name": "Metadata",
+          "description": "Optionele dictionary met metadata-attributen (bijv. entity_id, area, manufacturer)."
+        }
+      }
+    },
+    "query_knowledge_base": {
+      "name": "Kennisbank bevragen (RAG)",
+      "description": "Voer hybride semantische vector- en lexicale trefwoordopvraging uit over geïndexeerde smart home-handleidingen, gidsen en historische gebeurtenislogboeken.",
+      "fields": {
+        "query": {
+          "name": "Zoekopdracht",
+          "description": "Vraag of zoekzin (bijv. \"Wat betekent het knipperende oranje lampje op de schakelaar?\")."
+        },
+        "limit": {
+          "name": "Max. resultaten",
+          "description": "Maximaal aantal relevante kennisfragmenten om terug te geven."
+        },
+        "category": {
+          "name": "Categoriefilter",
+          "description": "Optioneel filter om zoeken te beperken tot een specifieke categorie."
+        },
+        "min_score": {
+          "name": "Minimale relevantiescore",
+          "description": "Drempelwaarde voor gelijkenisscore (0.0 tot 1.0) waaronder resultaten worden uitgesloten."
+        }
+      }
+    },
+    "index_entity_history": {
+      "name": "Gebeurtenisgeschiedenis van entiteit indexeren",
+      "description": "Voer statuswijzigingsgeschiedenis of Sentinel-afwijkingslogboeken van een entiteit in de RAG-kennisbank in voor contextuele probleemoplossing.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity ID",
+          "description": "Home Assistant-entiteitsidentificatie (bijv. switch.patio_heater)."
+        },
+        "events": {
+          "name": "Gebeurtenissenlijst",
+          "description": "Optionele expliciete lijst met gebeurtenisobjecten (time, state, description) om te indexeren."
+        },
+        "max_events": {
+          "name": "Max. gebeurtenissen",
+          "description": "Maximaal aantal te verwerken gebeurtenissen."
+        }
+      }
+    },
+    "clear_knowledge_base": {
+      "name": "Kennisbank wissen",
+      "description": "Verwijder geïndexeerde kennisfragmenten en documenten uit de persistente vectoropslag.",
+      "fields": {
+        "category": {
+          "name": "Categorie",
+          "description": "Optionele categorie om te wissen (andere categorieën blijven intact)."
+        },
+        "document_id": {
+          "name": "Document-ID",
+          "description": "Optionele specifieke documentidentificatie om te verwijderen."
+        }
+      }
+    },
+    "sync_entity_telemetry": {
+      "name": "Entiteitstelemetrie synchroniseren (RAG)",
+      "description": "Scan live Home Assistant-statussen, apparaatattributen en gebiedstoewijzingen om verse entiteitstelemetrie te indexeren in de lokale vectoropslag voor realtime semantische opvraging.",
+      "fields": {
+        "entity_ids": {
+          "name": "Doelentiteiten",
+          "description": "Optionele lijst of kommagescheiden entity ID's om te indexeren."
+        },
+        "domains": {
+          "name": "Domeinfilter",
+          "description": "Optionele lijst of kommagescheiden domeinen (bijv. climate, sensor, light, lock)."
+        },
+        "include_attributes": {
+          "name": "Telemetrie-attributen opnemen",
+          "description": "Of gedetailleerde operationele attributen (temperatuur, vermogen, batterij, enz.) moeten worden geëxtraheerd en ingebed."
+        }
+      }
+    },
+    "index_device_manual": {
+      "name": "Technische apparaathandleiding indexeren",
+      "description": "Voer een hardware-gebruikershandleiding of installatiegids met fabrikant-, model- en domeintaxonomietags in de RAG-vectoropslag in.",
+      "fields": {
+        "title": {
+          "name": "Titel handleiding",
+          "description": "Beschrijvende titel van de apparaathandleiding."
+        },
+        "content": {
+          "name": "Inhoud handleiding",
+          "description": "Volledige tekst of markdown-inhoud van de handleiding."
+        },
+        "manufacturer": {
+          "name": "Fabrikant",
+          "description": "Hardwarefabrikant (bijv. Lutron, Shelly, Control4, Ubiquiti, Yale)."
+        },
+        "model": {
+          "name": "Modelnummer",
+          "description": "Specifiek hardwaremodel (bijv. PD-6WCL, Plus 1PM, C4-AMP108)."
+        },
+        "domain": {
+          "name": "Primair domein",
+          "description": "Gekoppeld Home Assistant-platformdomein (light, switch, media_player, lock)."
+        },
+        "document_id": {
+          "name": "Document-ID",
+          "description": "Unieke identificatie voor latere documentupdates of verwijdering."
+        },
+        "metadata": {
+          "name": "Aangepaste metadata",
+          "description": "Optioneel sleutel-waarde metadataobject."
+        }
+      }
+    },
+    "toggle_audio_follow": {
+      "name": "Ruimtelijke Audio Follow-Me omschakelen",
+      "description": "Schakel autonome ruimtelijke audiomigratie in, uit of om terwijl gebruikers zich tussen kamers verplaatsen.",
+      "fields": {
+        "enabled": {
+          "name": "Ingeschakelde status",
+          "description": "Stel expliciet in op true of false. Laat weg om de huidige status om te schakelen."
+        }
+      }
+    },
+    "optimize_battery_schedule": {
+      "name": "Batterijschema optimaliseren",
+      "description": "Bereken en optimaliseer een 24-uurs laad-/ontlaadschema per uur op basis van zonnevoorspellingen, TOU-elektriciteitsprijzen en thuisbelasting.",
+      "fields": {
+        "mode": {
+          "name": "Bedrijfsmodus",
+          "description": "Operationele strategie voor batterijarbitrage (auto, peak_arbitrage, self_consumption, backup_reserve)."
+        },
+        "battery_entity": {
+          "name": "Batterij-entiteit",
+          "description": "Specifieke entity ID van de batterijlaadstatussensor (bijv. sensor.powerwall_battery)."
+        },
+        "battery_capacity_kwh": {
+          "name": "Bruikbare batterijcapaciteit",
+          "description": "Totale bruikbare batterijcapaciteit in kilowattuur (kWh)."
+        },
+        "min_reserve_soc_pct": {
+          "name": "Minimale reserveondergrens",
+          "description": "Minimaal batterijlaadpercentage (State of Charge) gereserveerd voor noodback-up."
+        },
+        "daily_solar_kwh": {
+          "name": "Dagelijkse zonne-opwekvoorspelling",
+          "description": "Totale verwachte zonne-opwekking voor de dag in kilowattuur (kWh)."
+        },
+        "baseline_load_kw": {
+          "name": "Basisbelasting huishouden",
+          "description": "Gemiddeld basisstroomverbruik van de woning in kilowatt (kW)."
+        }
+      }
+    },
+    "get_energy_arbitrage_plan": {
+      "name": "Energiearbitrageplan ophalen",
+      "description": "Haal het actieve 24-uurs batterijschema, de huidige aanbevolen vermogensstroom, het tariefvenster en de verwachte kostenbesparing op.",
+      "fields": {
+        "battery_entity": {
+          "name": "Batterij-entiteit",
+          "description": "Optionele batterij-SoC-entiteit om te inspecteren."
+        },
+        "mode": {
+          "name": "Bedrijfsmodus overschrijven",
+          "description": "Strategie-overschrijving (auto, peak_arbitrage, self_consumption, backup_reserve)."
+        }
+      }
+    },
+    "schedule_ev_charging": {
+      "name": "Slim EV-laden plannen",
+      "description": "Bereken en genereer een geoptimaliseerd 24-uurs EV-laadschema dat benutting van zonne-overschot en voordelige daltarieven balanceert vóór het geplande vertrek.",
+      "fields": {
+        "target_soc_pct": {
+          "name": "Doellaadstatus (%)",
+          "description": "Gewenst laadpercentage van de EV-batterij vóór vertrek."
+        },
+        "target_departure_time": {
+          "name": "Geplande vertrektijd",
+          "description": "Tijdstip waarop het voertuig het doellaadniveau moet bereiken (HH:MM-formaat)."
+        },
+        "battery_capacity_kwh": {
+          "name": "EV-batterijcapaciteit (kWh)",
+          "description": "Totale bruikbare batterijcapaciteit van het elektrische voertuig."
+        },
+        "max_charge_rate_kw": {
+          "name": "Maximale laadsnelheid (kW)",
+          "description": "Maximale AC/DC-laadsnelheid van de EVSE-lader."
+        },
+        "prefer_solar_surplus": {
+          "name": "Voorrang aan zonne-overschot",
+          "description": "Of laden uit overtollige zonneproductie voorrang krijgt boven netstroom."
+        },
+        "ev_entity": {
+          "name": "EV-batterijsensor",
+          "description": "Entity ID die het EV-batterijniveau weergeeft."
+        }
+      }
+    },
+    "execute_energy_arbitrage": {
+      "name": "Energiearbitrage-aansturing uitvoeren",
+      "description": "Pas actieve 24-uurs schema-aanbevelingen toe op ontdekte EV-laders en batterijopslagapparatuur.",
+      "fields": {
+        "apply_ev_schedule": {
+          "name": "EV-laadregelingen toepassen",
+          "description": "Schakel EV-laders automatisch in/uit of regel het vermogen volgens schema."
+        },
+        "apply_battery_mode": {
+          "name": "Batterijbedrijfsmodus toepassen",
+          "description": "Werk de bedrijfsmodus van de stationaire thuisbatterij bij om aan te sluiten op de actieve arbitragestrategie."
+        },
+        "dry_run": {
+          "name": "Proefrun",
+          "description": "Bekijk welke regelacties zouden worden verzonden zonder serviceaanroepen uit te voeren."
+        }
+      }
+    },
+    "toggle_voice_announcements": {
+      "name": "Spraakaankondigingen omschakelen",
+      "description": "Schakel proactieve gesproken aankondigingen voor beveiligings- en cameradetecties in of uit.",
+      "fields": {
+        "enabled": {
+          "name": "Ingeschakeld",
+          "description": "Booleaanse vlag om aankondigingen in of uit te schakelen. Indien weggelaten wordt de status omgeschakeld."
+        }
+      }
+    },
+    "confirm_person_identity": {
+      "name": "Persoonsidentiteit bevestigen",
+      "description": "Train of verifieer de identiteit van een persoon om Home Assistant-gebruikers te koppelen aan cameratracks en audio follow-me te personaliseren.",
+      "fields": {
+        "person_id": {
+          "name": "Persoon Entity ID",
+          "description": "De Home Assistant persoon entity ID (bijv. person.resident)."
+        },
+        "track_id": {
+          "name": "Track-ID",
+          "description": "Optionele cameratrack-ID om aan de persoon te koppelen."
+        },
+        "label": {
+          "name": "Label / Naam",
+          "description": "Weergavenaam van de persoon."
+        },
+        "confirmed": {
+          "name": "Bevestigd",
+          "description": "Of de identiteitsbevestiging positief (true) of negatief (false) is."
+        }
+      }
+    },
+    "update_person_profile": {
+      "name": "Persoonsprofiel bijwerken",
+      "description": "Werk de classificatie en trainingsschakelaar van een beheerd persoons- of huisdierprofiel bij of maak deze aan.",
+      "fields": {
+        "person_id": {
+          "name": "Persoon Entity ID",
+          "description": "De Home Assistant persoon entity ID (bijv. person.resident)."
+        },
+        "label": {
+          "name": "Label / Naam",
+          "description": "Weergavenaam van de persoon of het huisdier."
+        },
+        "entity_type": {
+          "name": "Entiteitstype",
+          "description": "Classificatie van de entiteit (resident, pet, guest, ignored)."
+        },
+        "training_enabled": {
+          "name": "Training ingeschakeld",
+          "description": "Of herkenningstraining is ingeschakeld voor dit profiel."
+        }
+      }
+    },
+    "remove_person_profile": {
+      "name": "Persoonsprofiel verwijderen",
+      "description": "Verwijder een persoons- of huisdierprofiel uit herkenningstraining.",
+      "fields": {
+        "person_id": {
+          "name": "Persoon Entity ID",
+          "description": "De te verwijderen Home Assistant persoon entity ID."
+        }
+      }
+    },
+    "audit_mesh_health": {
+      "name": "Mesh-status controleren",
+      "description": "Niet-blokkerende uitgebreide statuscontrole over Zigbee (ZHA / Zigbee2MQTT), Z-Wave JS en Thread mesh-netwerken."
+    },
+    "heal_mesh_node": {
+      "name": "Mesh-knooppunt herstellen",
+      "description": "Herstel dode of verslechterde mesh-knooppunten autonoom via protocolspecifiek pingen, routeherstel en zelfherstel.",
+      "fields": {
+        "node_id": {
+          "name": "Knooppunt- / Apparaat-ID",
+          "description": "Identificatie van het te herstellen mesh-apparaat of -knooppunt."
+        },
+        "protocol": {
+          "name": "Protocol",
+          "description": "Optionele mesh-protocoloverschrijving (zwave_js, zha, zigbee2mqtt, thread)."
+        },
+        "force_rebuild": {
+          "name": "Routes opnieuw opbouwen forceren",
+          "description": "Of netwerkbrede routeheropbouw moet worden geforceerd."
+        }
+      }
+    },
+    "orchestrate_multi_agent": {
+      "name": "Multi-agentgesprek orkestreren",
+      "description": "Routeer of synthetiseer gezamenlijk smart home-prompts in natuurlijke taal over gespecialiseerde agentpersona's (Executive, Sentinel, Energy, Media/Spatial, Automator).",
+      "fields": {
+        "prompt": {
+          "name": "Prompt",
+          "description": "Het gebruikersverzoek of de instructie om over agenten te orkestreren."
+        },
+        "conversation_id": {
+          "name": "Gespreks-ID",
+          "description": "Optionele gespreksthead-ID voor sessiecontinuïteit."
+        },
+        "agent_ids": {
+          "name": "Gespecialiseerde agenten",
+          "description": "Optionele lijst of kommagescheiden agent-ID's (executive, sentinel, energy, media_spatial, automator) om specifiek aan te spreken."
+        },
+        "collaboration_mode": {
+          "name": "Samenwerkingsmodus",
+          "description": "Orkestratiestrategie (auto, single, collaborative_synthesis, debate)."
+        },
+        "timeout": {
+          "name": "Time-out (seconden)",
+          "description": "Maximale redeneertime-out over specialisten."
+        }
+      }
+    },
+    "configure_voice_satellite": {
+      "name": "Spraaksatelliet configureren",
+      "description": "Configureer gelokaliseerd wake word, kamergebied, specialistische persona en afspeelluidspreker voor een Assist-spraaksatelliet.",
+      "fields": {
+        "satellite_id": {
+          "name": "Satelliet Entity ID",
+          "description": "Entity ID van de assist-satelliet (bijv. assist_satellite.kitchen_satellite)."
+        },
+        "area_id": {
+          "name": "Kamer / Gebied",
+          "description": "Ruimtelijk gebied of kamer waar de satelliet zich bevindt."
+        },
+        "assigned_agent": {
+          "name": "Toegewezen persona",
+          "description": "Gespecialiseerde agentpersona toegewezen aan vragen vanaf deze satelliet."
+        },
+        "wake_word": {
+          "name": "Wake Word",
+          "description": "Gelokaliseerde wake-word-modelnaam (bijv. Hey Otis, Computer, Jarvis)."
+        },
+        "wake_word_engine": {
+          "name": "Wake-Word-engine",
+          "description": "Lokale detectie-engine voor wake words."
+        },
+        "preferred_speaker": {
+          "name": "Voorkeursluidspreker",
+          "description": "Mediaspeler entity ID waar akoestische spraakantwoorden naartoe worden gerouteerd."
+        }
+      }
+    },
+    "arbitrate_satellite_audio": {
+      "name": "Satellietaudio arbitreren",
+      "description": "Arbitreer akoestisch meerdere gelijktijdige wake-events van spraaksatellieten met RSSI, SNR en aanwezigheidsfusie om dubbele spraaktriggers te elimineren.",
+      "fields": {
+        "candidate_satellites": {
+          "name": "Kandidaatsatellieten",
+          "description": "Lijst van akoestische satellietwaarnemingen (bijv. satellite_id: assist_satellite.kitchen, rssi: -55.0, snr: 18.0)."
+        },
+        "utterance": {
+          "name": "Spraakuiting",
+          "description": "Gesproken zin of transcriptie gehoord door de satellieten."
+        }
+      }
+    },
+    "manage_local_llm_addon": {
+      "name": "Lokaal Ollama-endpoint en -modellen beheren",
+      "description": "Inspecteer geschiktheid van hosthardware, vraag endpointstatus op, of haal/wissel/verwijder modellen op het geconfigureerde Ollama HTTP-endpoint (geeft Add-on Store-instructies voor levenscyclusacties van add-ons).",
+      "fields": {
+        "action": {
+          "name": "Actie",
+          "description": "Endpointstatus, geschiktheidscontrole of HTTP Ollama-modelbewerking."
+        },
+        "model": {
+          "name": "Modeltag",
+          "description": "Optionele Ollama-modeltag (bijv. qwen2.5:3b, qwen2.5:1.5b, llama3.2-vision:latest)."
+        }
+      }
+    },
+    "copilot_tune_rule": {
+      "name": "Co-Pilot-promptregel afstemmen",
+      "description": "Maak een runtime-aanpasbare Assist Co-Pilot-promptregel aan of werk deze bij in .storage/otis_ai.copilot_config.",
+      "fields": {
+        "rule_key": {
+          "name": "Regelsleutel",
+          "description": "Identificatie voor de promptregel (bijv. sun_elevation_grounding)."
+        },
+        "rule_text": {
+          "name": "Regeltekst",
+          "description": "Volledige instructietekst geïnjecteerd in Co-Pilot-systeemprompts."
+        },
+        "enabled": {
+          "name": "Ingeschakeld",
+          "description": "Of deze promptregel actief is."
+        }
+      }
+    },
+    "copilot_set_alias": {
+      "name": "Co-Pilot-entiteitsalias instellen",
+      "description": "Koppel een zin of alias in natuurlijke taal aan een canonieke Home Assistant entity_id in .storage/otis_ai.copilot_config.",
+      "fields": {
+        "alias": {
+          "name": "Alias",
+          "description": "Zin in natuurlijke taal (bijv. \"zonnehoogte\")."
+        },
+        "entity_id": {
+          "name": "Entity ID",
+          "description": "Canonieke Home Assistant entity ID."
+        }
+      }
+    },
+    "copilot_set_condition_template": {
+      "name": "Co-Pilot-conditiesjabloon instellen",
+      "description": "Sla een herbruikbaar Home Assistant-conditiesjabloon op of werk het bij in .storage/otis_ai.copilot_config.",
+      "fields": {
+        "template_key": {
+          "name": "Sjabloonsleutel",
+          "description": "Identificatie voor het conditiesjabloon (bijv. sun_elevation_below)."
+        },
+        "template": {
+          "name": "Sjabloondictionary",
+          "description": "Home Assistant-conditiedictionary."
+        }
+      }
+    },
+    "copilot_manage_fact": {
+      "name": "Co-Pilot geleerde feiten beheren",
+      "description": "Toon, voeg toe of verwijder geverifieerde geleerde feiten in .storage/otis_ai.copilot_memory.",
+      "fields": {
+        "action": {
+          "name": "Actie",
+          "description": "Uit te voeren bewerking (list, add of remove)."
+        },
+        "fact": {
+          "name": "Feit",
+          "description": "Tekst van geleerd feit (vereist wanneer action add is)."
+        },
+        "category": {
+          "name": "Categorie",
+          "description": "Feitcategorie (user_correction, entity_status, entity_preference, yaml_preference)."
+        },
+        "fact_id": {
+          "name": "Feit-ID",
+          "description": "ID van geleerd feit (vereist wanneer action remove is)."
+        }
+      }
+    },
+    "notify": {
+      "name": "Slimme meldingsbroker",
+      "description": "Render een thematisch hoge-DPI PNG-banner naar privé .storage, onderteken het via hass.http.async_sign_path en routeer via Companion App (met gebieds-deep-link), HA Persistent Notification Drawer en optionele TTS met stille uren en tag-ontdubbeling.",
+      "fields": {
+        "title": {
+          "name": "Titel",
+          "description": "Koptekst van de melding (pictogram, categorie, metriek, gebied en deep-link worden automatisch afgeleid)."
+        },
+        "message": {
+          "name": "Bericht",
+          "description": "Tekst van de melding. Begin met 'REMINDER:' om een agenda- of taakbericht als actiegericht te markeren."
+        },
+        "audience": {
+          "name": "Doelgroep",
+          "description": "'auto' (standaard) routeert systeem-/netwerkmeldingen naar beheerders, genoemde gebruikers naar hun eigen apparaten en huishoudelijke meldingen naar iedereen."
+        },
+        "actionable": {
+          "name": "Actiegerichte taak (Done / Snooze)",
+          "description": "'auto' (standaard) voegt knoppen Done en Snooze toe aan REMINDER:-items, klusjes, medicatie, rekeningen, huisdierzorg en voltooide apparaten, en zendt voltooiing uit naar alle gemelde apparaten."
+        },
+        "tts": {
+          "name": "Gesproken aankondiging",
+          "description": "'auto' (standaard) spreekt herinneringen, kritieke/beveiligingsmeldingen, deurbellen en voltooide apparaten uit via Otis Announcements en onderdrukt stille uren en leeg-huis-audio."
+        },
+        "severity": {
+          "name": "Ernst",
+          "description": "'auto' (standaard) leidt ernst, accentkleur, push-onderbrekingsniveau en HA-lade-spiegeling af uit titel en bericht."
+        },
+        "area": {
+          "name": "Gebied overschrijven",
+          "description": "Optionele overschrijving van Home Assistant-gebied voor de kamerbadge en deep-link."
+        },
+        "camera_entity_id": {
+          "name": "Cameramomentopname overschrijven",
+          "description": "Optionele camera-entiteit waarvan de live momentopname op het banner wordt samengesteld (automatisch ontdekt voor perimeter-/deurbel-/bezorgmeldingen)."
+        },
+        "persistent": {
+          "name": "HA-meldingslademodus",
+          "description": "'auto' (standaard) spiegelt alleen warning/critical/emergency-meldingen naar persistent_notification.create."
+        },
+        "tag": {
+          "name": "Tag / vervangingssleutel",
+          "description": "Optionele sleutel om overeenkomende meldingen direct te vervangen en reeksen te ontdubbelen."
+        },
+        "url": {
+          "name": "Deep-link-URL overschrijven",
+          "description": "Optionele overschrijving van relatief Home Assistant-dashboardpad (bijv. '/calendar')."
+        },
+        "snooze_minutes": {
+          "name": "Sluimerduur (minuten)",
+          "description": "Aantal minuten wachten voordat een gesluimerde actiegerichte melding opnieuw wordt verzonden (standaard 30)."
+        },
+        "actions": {
+          "name": "Aangepaste actieknoppen",
+          "description": "Optionele lijst van maximaal 3 aangepaste actieknop-dicts (action, title, uri)."
+        },
+        "media_url": {
+          "name": "Deurbeltoon / audio-media-URL",
+          "description": "Optionele URL van een audiobestand (bijv. deurbeltoon) om af te spelen in plaats van gesproken TTS."
+        }
+      }
+    },
+    "restyle_dashboard": {
+      "name": "Bestaand dashboard restylen",
+      "description": "Zet een bestaand Home Assistant-dashboard om in Otis AI Companion-stijl (compacte SVG-apparaatkaarten, semantische secties, behouden aangepaste kaarten) terwijl eenduidig hernoemde entiteiten automatisch worden hersteld en niet-beschikbare/kapotte entiteiten worden gemeld.",
+      "fields": {
+        "source_url_path": {
+          "name": "Brondashboard URL-pad",
+          "description": "Bestaand dashboard url_path (bijv. 'lovelace' voor standaard Overzicht, of 'home-dash')."
+        },
+        "apply_in_place": {
+          "name": "Ter plaatse toepassen (met back-up)",
+          "description": "Indien false (aanbevolen) wordt een niet-destructieve kopie gemaakt op '(slug)-otis'. Indien true wordt eerst een back-up opgeslagen in .storage/otis_ai/dashboard_backups/ voordat ter plaatse wordt bijgewerkt."
+        },
+        "layout_style": {
+          "name": "Indelingsstijl",
+          "description": "Doel-Lovelace-indelingsstijl."
+        },
+        "theme": {
+          "name": "Thema overschrijven",
+          "description": "Optionele themasleutel om toe te passen op geconverteerde weergaven."
+        },
+        "notify_broken": {
+          "name": "Melden bij kapotte entiteiten",
+          "description": "Stuur een otis_ai.notify-melding met alle niet-beschikbare/ontbrekende entiteiten die niet automatisch konden worden hersteld."
+        }
+      }
+    },
+    "restore_dashboard_backup": {
+      "name": "Dashboardback-up herstellen",
+      "description": "Herstel een dashboard naar de eerder opgeslagen JSON-back-up vanuit .storage/otis_ai/dashboard_backups/.",
+      "fields": {
+        "url_path": {
+          "name": "Dashboard URL-pad",
+          "description": "Dashboard url_path om te herstellen (bijv. 'lovelace' of 'home-dash')."
+        },
+        "backup_filename": {
+          "name": "Bestandsnaam back-up (optioneel)",
+          "description": "Specifieke JSON-back-upbestandsnaam; laat weg om de meest recente back-up te herstellen."
+        }
+      }
+    },
+    "audit_home_blueprint": {
+      "name": "Best-Practice-thuisblauwdruk controleren",
+      "description": "Controleer deterministisch live entiteiten en genereer herhaalbare Home Assistant 2026-basisautomatiseringspakketten (Huismodi, Verlichting, Veiligheid/Beveiliging, Klimaat, Apparaten, Media, Energie) met kopieerklare YAML.",
+      "fields": {
+        "packs": {
+          "name": "Blauwdrukpakketten (optioneel)",
+          "description": "Optionele subset van pakketten om te controleren (house_modes, lighting, safety_security, climate, appliances, media, energy). Laat weg om alle 7 pakketten te controleren."
+        }
+      }
+    },
+    "categorize_automations": {
+      "name": "Automatiseringen, scripts en scènes automatisch categoriseren",
+      "description": "Wijs gestandaardiseerde standaard Home Assistant-categorieën (Verlichting, Veiligheid & Beveiliging, Klimaat & Comfort, Aanwezigheid & Huismodi, Media & Audio, Apparaten, Energie & Vermogen, Meldingen & Waarschuwingen, Systeem & Onderhoud) toe aan bestaande automatiseringen, scripts en scènes via category_registry.",
+      "fields": {
+        "scopes": {
+          "name": "Bereiken",
+          "description": "Welke Home Assistant-bereiken gecategoriseerd moeten worden (standaard automatiseringen, scripts en scènes)."
+        },
+        "dry_run": {
+          "name": "Proefrun",
+          "description": "Bekijk voorgestelde categorietoewijzingen zonder Home Assistant-registers te wijzigen."
+        },
+        "overwrite_existing": {
+          "name": "Bestaande categorieën overschrijven",
+          "description": "Herclassificeer items die al een toegewezen categorie hebben."
+        }
+      }
+    },
+    "upgrade_automation_best_practices": {
+      "name": "Best practices van automatisering gericht upgraden",
+      "description": "Pas gerichte best-practice-upgrades toe (PIR naar otis_presence_*, ontbrekende mode:, gast-/huismodusbeveiligingen, optionele otis_ai.notify) op automatiserings-YAML zonder niet-gerelateerde logica te herschrijven, en geef kopieerklare YAML terug.",
+      "fields": {
+        "automation_yaml": {
+          "name": "Automatiserings-YAML",
+          "description": "Bestaand automatiserings-YAML-blok om te inspecteren en gericht te upgraden."
+        },
+        "upgrade_pir": {
+          "name": "PIR upgraden naar Otis Presence",
+          "description": "Vervang ruwe PIR-bewegingssensoren door gefuseerde binary_sensor.otis_presence_(area) indien beschikbaar."
+        },
+        "add_mode": {
+          "name": "Ontbrekende uitvoeringsmodus toevoegen",
+          "description": "Voeg een geschikte modus (restart/single) toe wanneer deze ontbreekt."
+        },
+        "add_guards": {
+          "name": "Ontbrekende gast-/huismodusbeveiligingen toevoegen",
+          "description": "Voeg guest_mode- of house_mode-beveiligingsvoorwaarden toe zonder bestaande voorwaarden te verwijderen."
+        },
+        "upgrade_notify": {
+          "name": "Verouderde notify-aanroepen upgraden",
+          "description": "Vervang verouderde notify.*-aanroepen gericht door otis_ai.notify."
         }
       }
     }

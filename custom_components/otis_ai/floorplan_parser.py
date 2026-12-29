@@ -854,8 +854,7 @@ class FloorplanParser:
                 parsed = res
             self._cached_svg_room_bounds = parsed if isinstance(parsed, dict) else {}
         else:
-            parsed = self._parse_svg_room_bounds_sync(full_path)
-            self._cached_svg_room_bounds = parsed if isinstance(parsed, dict) else {}
+            self._cached_svg_room_bounds = {}
 
     async def async_load(self) -> dict[str, Any]:
         """Load stored floorplan metadata."""

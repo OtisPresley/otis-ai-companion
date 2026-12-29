@@ -19,7 +19,7 @@
         "title": "Otis AI Companion 引导设置",
         "description": "在您的 Home Assistant 配置中未找到活跃的 AI 对话代理（例如 Gemini、OpenAI、Ollama）。\n\nOtis AI Companion 需要 AI 提供商来支持语音/文本交互、空间测绘和自动化建议。我们建议先配置 **Google Generative AI** 或 **OpenAI** 集成。\n\n是否要仅使用有限的本地功能继续？",
         "data": {
-          "understand_limitations": "我了解并希望以有限功能继续"
+          "acknowledge_no_agent": "我了解并希望以有限功能继续"
         }
       }
     },
@@ -41,6 +41,1514 @@
           "camera_stream_strategy": "摄像头视频流策略",
           "audio_follow_enabled": "启用自动音频随行（Follow-Me）",
           "local_vision_model": "Local Vision VLM Model (100% Local Camera & Walkthrough Analysis)"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "请输入有效的 HTTP/HTTPS URL（不得包含内嵌凭据或链路本地/元数据地址）。"
+    }
+  },
+  "services": {
+    "get_capability_map": {
+      "name": "获取能力地图",
+      "description": "汇总 Home Assistant 实例的完整能力地图，包括活跃集成、区域、设备、活跃实体、孤立实体以及主动建议。",
+      "fields": {
+        "force_refresh": {
+          "name": "强制刷新",
+          "description": "绕过短期服务器缓存并重新扫描注册表。"
+        },
+        "include_suggestions": {
+          "name": "包含主动建议",
+          "description": "设为 false 可用于轻量级 Studio/房间卡片加载，跳过习惯挖掘、Sentinel 和 HA 新闻。"
+        }
+      }
+    },
+    "get_suggestions": {
+      "name": "获取主动建议",
+      "description": "检索 Otis AI 基于当前区域、实体和配置生成的智能主动建议。"
+    },
+    "apply_suggestion": {
+      "name": "应用主动建议",
+      "description": "自动应用一条主动建议（例如生成自动化、脚本或清理孤立实体）。",
+      "fields": {
+        "suggestion_id": {
+          "name": "建议 ID",
+          "description": "要应用的建议的唯一标识符。"
+        }
+      }
+    },
+    "chat": {
+      "name": "与 Otis 对话",
+      "description": "带有实时空间能力上下文和透明 LLM 故障转移的对话式智能家居副驾驶查询。",
+      "fields": {
+        "text": {
+          "name": "消息",
+          "description": "要发送给 Otis AI 的文本句子或查询。"
+        },
+        "conversation_id": {
+          "name": "对话 ID",
+          "description": "用于维持多轮上下文的可选对话标识符。"
+        },
+        "attachments": {
+          "name": "附件",
+          "description": "附加到对话提示词的可选文件或图片列表。"
+        }
+      }
+    },
+    "get_spatial_map": {
+      "name": "获取空间邻接地图",
+      "description": "检索表示家中房间之间物理连接的空间连接拓扑和区域邻接图。"
+    },
+    "update_spatial_map": {
+      "name": "更新空间邻接连接",
+      "description": "在空间邻接拓扑中连接或断开两个物理区域。",
+      "fields": {
+        "area_1": {
+          "name": "区域 1",
+          "description": "第一个区域的 ID 或名称（例如 'foyer'、'kitchen'）。"
+        },
+        "area_2": {
+          "name": "区域 2",
+          "description": "第二个区域的 ID 或名称（例如 'hallway'、'great_room'）。"
+        },
+        "connected": {
+          "name": "已连接",
+          "description": "两个区域在物理上是否相连/相邻。"
+        },
+        "connection_type": {
+          "name": "连接类型",
+          "description": "区域之间的物理过渡类型（'door'、'open'、'hallway'、'stairs'）。"
+        }
+      }
+    },
+    "generate_floorplan": {
+      "name": "生成平面图 SVG",
+      "description": "根据空间邻接和导览视频输入合成支持多楼层和室外视图的交互式矢量 SVG 平面图。生成的矢量文件严格存储在 .storage/otis_ai/media/otis_floorplan.svg。",
+      "fields": {
+        "theme": {
+          "name": "主题",
+          "description": "平面图的视觉色彩风格（'cyberpunk'、'blueprint'、'emerald'）。"
+        },
+        "video_path": {
+          "name": "导览视频路径",
+          "description": "用于解析房间标注的已上传导览视频文件的可选路径。"
+        },
+        "reset_layout": {
+          "name": "重置现有布局",
+          "description": "在从头生成平面图之前丢弃自定义房间边界、图钉和缓存特征。"
+        },
+        "reanalyze_walkthrough": {
+          "name": "重新分析已存储的导览视频",
+          "description": "对存储在 .storage/otis_ai/media 中的导览视频重新运行密集关键帧和音频分析。"
+        }
+      }
+    },
+    "recalculate_floorplan": {
+      "name": "重新计算平面图",
+      "description": "强制重新计算所有平面图房间实体、由中心向外的图钉布局以及矢量 SVG 布局。",
+      "fields": {
+        "preserve_custom_pins": {
+          "name": "保留自定义图钉",
+          "description": "在重新计算所有自动放置的房间实体和布局时保留用户明确自定义的图钉。"
+        }
+      }
+    },
+    "update_floorplan_layout": {
+      "name": "更新平面图布局",
+      "description": "直接在托管存储中的矢量 SVG 平面图上重新定位设备标记徽章并调整房间边界多边形坐标。",
+      "fields": {
+        "badges": {
+          "name": "设备标记徽章",
+          "description": "包含 entity_id、x 和 y 坐标的设备标记列表。"
+        },
+        "rooms": {
+          "name": "房间边界",
+          "description": "包含 id、x、y、width、height 或多边形顶点（polygon points）的房间列表。"
+        },
+        "deleted_rooms": {
+          "name": "已删除房间 ID",
+          "description": "要从矢量平面图中删除并移除的区域/房间 ID 列表。"
+        },
+        "custom_features": {
+          "name": "自定义建筑特征",
+          "description": "放置在平面图上的独立可拖拽楼梯或带标签方框。"
+        },
+        "canvas_size": {
+          "name": "画布尺寸",
+          "description": "可选的自定义 SVG 平面图画布尺寸（width 和 height）。"
+        }
+      }
+    },
+    "pin_floorplan_entity": {
+      "name": "固定平面图实体",
+      "description": "按房间区域或显式坐标在托管存储的 2D 平面图上固定或重新定位实体徽章。",
+      "fields": {
+        "entity_id": {
+          "name": "实体 ID",
+          "description": "要固定的 Home Assistant 实体 ID（例如 light.patio_lights）。"
+        },
+        "area_id": {
+          "name": "房间区域 ID",
+          "description": "放置图钉的目标房间区域（例如 dining_room 或 backyard）。"
+        },
+        "x": {
+          "name": "X 坐标",
+          "description": "矢量画布上的显式水平坐标（0-1300）。"
+        },
+        "y": {
+          "name": "Y 坐标",
+          "description": "矢量画布上的显式垂直坐标。"
+        }
+      }
+    },
+    "unpin_floorplan_entity": {
+      "name": "取消固定平面图实体",
+      "description": "从托管存储中的交互式平面图移除实体徽章图钉。",
+      "fields": {
+        "entity_id": {
+          "name": "实体 ID",
+          "description": "要取消固定的 Home Assistant 实体 ID。"
+        }
+      }
+    },
+    "generate_theme": {
+      "name": "生成自定义主题",
+      "description": "根据自然语言提示词或预设直接在 /config/themes/otis_(theme_name).yaml 中生成自定义 Home Assistant 主题定义，并自动重新加载主题。",
+      "fields": {
+        "prompt": {
+          "name": "主题提示词",
+          "description": "自然语言样式指令（例如“赛博朋克霓虹暗黑模式，带有发光青色强调色和 16px 圆角卡片”）。"
+        },
+        "name": {
+          "name": "主题名称",
+          "description": "主题的可选显示名称。"
+        },
+        "base_palette": {
+          "name": "基础调色板预设",
+          "description": "可选基础调色板预设（'cyberpunk'、'midnight_slate'、'oled_black'、'sunset_amber'、'emerald_luxury'、'nordic_frost'、'high_contrast'）。"
+        },
+        "dark_mode": {
+          "name": "深色模式",
+          "description": "主题为深色模式（true）还是浅色模式（false）。"
+        },
+        "border_radius": {
+          "name": "边框圆角",
+          "description": "可选边框圆角覆盖值（例如 '14px'、'8px'、'0px'）。"
+        },
+        "glow_effect": {
+          "name": "发光效果",
+          "description": "卡片是否带有发光霓虹阴影边框。"
+        },
+        "apply_immediately": {
+          "name": "立即应用",
+          "description": "是否在 Home Assistant 前端立即设置并激活此主题。"
+        }
+      }
+    },
+    "apply_theme": {
+      "name": "应用主题",
+      "description": "在前端立即激活某个 Home Assistant 主题。",
+      "fields": {
+        "name": {
+          "name": "主题名称 / 键",
+          "description": "主题名称或键（例如 'otis_cyberpunk'、'otis_midnight_slate'）。"
+        },
+        "mode": {
+          "name": "模式",
+          "description": "可选显示模式（'dark'、'light'、'auto'）。"
+        }
+      }
+    },
+    "list_themes": {
+      "name": "列出 Otis 主题",
+      "description": "列出 /config/themes/ 中所有由 Otis 生成的自定义主题及其色板和样式属性。"
+    },
+    "delete_theme": {
+      "name": "删除 Otis 主题",
+      "description": "从 /config/themes/ 中移除自定义 Otis 主题文件并重新加载主题。",
+      "fields": {
+        "name": {
+          "name": "主题键",
+          "description": "要删除的主题键或标识符（例如 'otis_cyberpunk'）。"
+        }
+      }
+    },
+    "run_sentinel_watchdog": {
+      "name": "运行 Sentinel 看门狗审计",
+      "description": "对暖通短周期启停、电池异常耗电、卡住的安全周界门禁、无响应的 BLE 代理、卡住的开关及 Mesh 路由健康状况执行全面的 Otis Sentinel 遥测扫描。",
+      "fields": {
+        "auto_remediate": {
+          "name": "自动修复",
+          "description": "自动对检测到的安全异常执行自愈修复（例如关闭失控灯光/风扇、重载失败的集成、重启 BLE 代理、Ping 失联的 Mesh 节点）。"
+        }
+      }
+    },
+    "remediate_anomaly": {
+      "name": "修复 Sentinel 异常",
+      "description": "为 Otis Sentinel 检测到的异常触发一键自愈修复。",
+      "fields": {
+        "anomaly_id": {
+          "name": "异常 ID",
+          "description": "要修复的异常的标识符。"
+        },
+        "action": {
+          "name": "操作覆盖",
+          "description": "可选的修复操作覆盖（例如 'secure_perimeter_entity'、'adjust_climate_target'、'reload_config_entry'、'turn_off_stuck_actuator'、'restart_ble_proxy'、'heal_mesh_node'、'notify_battery_replacement'、'dismiss'）。"
+        }
+      }
+    },
+    "get_sentinel_telemetry": {
+      "name": "获取 Sentinel 遥测",
+      "description": "检索实时 Sentinel 异常监控状态、活跃异常列表以及修复历史记录。"
+    },
+    "ignore_sentinel_alert": {
+      "name": "忽略 Sentinel 告警",
+      "description": "在主动建议流中静音特定 Sentinel 告警或整个告警类别。",
+      "fields": {
+        "anomaly_id": {
+          "name": "异常 ID",
+          "description": "要静音的特定异常 ID（若 all_in_category 为 true 则可选）。"
+        },
+        "category": {
+          "name": "告警类别",
+          "description": "要静音的类别（例如 'battery'、'offline_node'）。"
+        },
+        "all_in_category": {
+          "name": "忽略该类别全部告警",
+          "description": "设为 true 可静音此类别当前和未来的所有告警。"
+        }
+      }
+    },
+    "sync_dashboards": {
+      "name": "同步仪表盘",
+      "description": "将 Otis AI Companion 仪表盘中的 Studios（平面图、媒体、安防、气候、能源）和房间视图同步到用户 Command Center 仪表盘。",
+      "fields": {
+        "regenerate": {
+          "name": "强制全新重建",
+          "description": "使用当前用户样式偏好（布局、导航样式、日历视图）从头重建所有视图，不保留旧布局。"
+        }
+      }
+    },
+    "regenerate_dashboards": {
+      "name": "重建 Command Center 与 Studios",
+      "description": "使用最新的布局和样式偏好彻底重建 Command Center、所有 Studios（媒体、安防、气候与泳池、能源、平面图）以及房间子视图。"
+    },
+    "create_command_center": {
+      "name": "创建 / 同步用户 Command Center",
+      "description": "为家庭成员生成或刷新连接 Studios 和房间子视图的非管理员用户 Command Center 仪表盘（/command-center）。"
+    },
+    "execute_macro": {
+      "name": "执行宏序列",
+      "description": "执行内置智能家居宏模板（或管理员提供的白名单步骤），包含执行前安全检查和用于一键回滚的先前状态快照。",
+      "fields": {
+        "macro_name": {
+          "name": "宏名称 / 模板",
+          "description": "内置宏模板名称（'movie_night'、'goodnight'、'party_mode'、'away_mode'、'welcome_home'）。"
+        },
+        "confirmed": {
+          "name": "已确认",
+          "description": "用于跳过关键步骤（例如门锁/撤防）执行前安全提示的显式确认标志。"
+        },
+        "macro_id": {
+          "name": "宏 ID",
+          "description": "用于跟踪和待确认操作的唯一标识符。"
+        }
+      }
+    },
+    "rollback_macro": {
+      "name": "回滚宏",
+      "description": "回滚最近一次执行的宏（或指定的宏 ID），将所有目标实体恢复到执行前的精确状态。",
+      "fields": {
+        "macro_id": {
+          "name": "宏 ID",
+          "description": "要回滚的特定宏执行 ID（默认为最近一次执行的宏）。"
+        },
+        "confirmed": {
+          "name": "已确认",
+          "description": "当回滚操作会解锁门锁或撤防报警面板时需要显式确认。"
+        }
+      }
+    },
+    "cancel_preconditioning": {
+      "name": "取消空间预调节",
+      "description": "取消正在进行的跨空间移动预调节，并立即将设备设定点回滚至迁移前状态。"
+    },
+    "list_macros": {
+      "name": "列出宏与执行历史",
+      "description": "列出可用的内置智能宏模板以及带有回滚状态的近期执行历史。"
+    },
+    "audio_handoff": {
+      "name": "音频接力",
+      "description": "经由空间邻接验证后，在多区域矩阵功放与媒体播放器之间转移或镜像正在播放的音频。",
+      "fields": {
+        "source_area": {
+          "name": "源区域 / 房间",
+          "description": "当前正在播放音频或即将离开的房间/区域。"
+        },
+        "target_area": {
+          "name": "目标区域 / 房间",
+          "description": "即将进入并应跟随或转移音频的房间/区域。"
+        },
+        "mode": {
+          "name": "接力模式",
+          "description": "转移模式（'handoff' 会移动音频并关闭源房间；'follow' 或 'mirror' 会保持两个房间同步）。"
+        },
+        "idle_power_guard": {
+          "name": "空闲功耗保护",
+          "description": "自动检查并释放空闲的上游流媒体设备和功放音源。"
+        }
+      }
+    },
+    "media_follow_me": {
+      "name": "媒体随行（Follow-Me）路由",
+      "description": "动态评估人员在场状态并将用户音频跟随路由至新进入的房间。",
+      "fields": {
+        "source_area": {
+          "name": "源区域"
+        },
+        "target_area": {
+          "name": "目标区域"
+        },
+        "mode": {
+          "name": "模式"
+        }
+      }
+    },
+    "release_idle_sources": {
+      "name": "释放空闲矩阵音源",
+      "description": "检查多区域矩阵功放分区并暂停无人使用的上游流媒体播放器，以防空闲待机耗电浪费。"
+    },
+    "notify_voice": {
+      "name": "语音反馈路由器",
+      "description": "通过中央 notify_router 将语音/音频反馈动态路由至指定区域或跟随人员所在位置播放。",
+      "fields": {
+        "message": {
+          "name": "消息",
+          "description": "要播报的文本或语音通知内容。"
+        },
+        "area_id": {
+          "name": "目标区域",
+          "description": "应播放语音通知的区域。"
+        },
+        "person_entity_id": {
+          "name": "人员实体 ID",
+          "description": "根据其当前位置决定输出扬声器的人员。"
+        },
+        "announce": {
+          "name": "播报（音频）",
+          "description": "是否播放有声 TTS 语音。"
+        },
+        "duck_media": {
+          "name": "压低活跃媒体音量",
+          "description": "是否在语音播报期间暂时压低/衰减目标区域正在播放的媒体音量。"
+        },
+        "duck_duration": {
+          "name": "音量压低持续时间",
+          "description": "可选覆盖持续时间（秒），在自动恢复前保持播放音量压低。"
+        },
+        "whisper_mode": {
+          "name": "耳语 / 静音时段模式",
+          "description": "强制执行安静时段音量上限和轻声语音模式。"
+        }
+      }
+    },
+    "get_energy_summary": {
+      "name": "获取能源与负载摘要",
+      "description": "检索实时电力遥测、主要耗电设备、光伏发电状态、电池储能以及分时电价时段。"
+    },
+    "load_shed": {
+      "name": "执行负载卸载",
+      "description": "在电网高峰电价时段卸载非必要或高功耗可延迟负载（EV 充电、泳池水泵、温控回退）。",
+      "fields": {
+        "tier": {
+          "name": "负载卸载层级",
+          "description": "要卸载的最高负载优先级层级（1=可延迟家电/EV/水泵，2=次要影音/HVAC 回退）。"
+        },
+        "target_watts": {
+          "name": "目标削减功率（瓦特）",
+          "description": "可选功率削减目标。达到此阈值后即停止卸载负载。"
+        },
+        "dry_run": {
+          "name": "模拟演练",
+          "description": "在不改变设备状态的情况下预览将被卸载的负载及预计节省功率。"
+        }
+      }
+    },
+    "restore_shed_loads": {
+      "name": "恢复已卸载负载",
+      "description": "将之前卸载的设备恢复到卸载前的运行状态。",
+      "fields": {
+        "record_id": {
+          "name": "记录 ID",
+          "description": "要恢复的特定负载卸载执行记录（默认为最新活跃记录）。"
+        }
+      }
+    },
+    "get_presence_states": {
+      "name": "获取房间在场状态",
+      "description": "检索融合了 mmWave 雷达、PIR 红外移动、媒体播放和 BLE 追踪的实时空间房间占用概率状态。"
+    },
+    "fuse_presence": {
+      "name": "多模态在场融合",
+      "description": "跨 BLE 三边定位、mmWave 微动感知、热成像、声学特征和 PIR 移动执行高级多模态房间占用融合，并过滤宠物/扫地机器人干扰。",
+      "fields": {
+        "force_refresh": {
+          "name": "强制刷新",
+          "description": "绕过短期缓存窗口，立即对所有传感模态重新审计。"
+        }
+      }
+    },
+    "trilaterate_ble": {
+      "name": "BLE 目标三边定位",
+      "description": "使用对数距离路径损耗模型和多锚点接收器 RSSI 观测值计算 BLE 信标的 2D 坐标（x, y）。",
+      "fields": {
+        "beacon_id": {
+          "name": "信标 ID",
+          "description": "BLE 信标或设备追踪器的标识符或 MAC 地址。"
+        },
+        "observations": {
+          "name": "锚点观测值",
+          "description": "包含 anchor_id 和 rssi 值的接收器观测列表（例如 anchor_id: proxy_1, rssi: -65.0）。"
+        },
+        "ref_rssi": {
+          "name": "参考 RSSI（1米处）",
+          "description": "在 1 米距离处校准的 RSSI 值，单位 dBm（默认 -59.0）。"
+        },
+        "path_loss_exponent": {
+          "name": "路径损耗指数",
+          "description": "室内射频环境衰减指数（默认 2.2）。"
+        }
+      }
+    },
+    "analyze_camera": {
+      "name": "分析摄像头快照",
+      "description": "抓取并使用本地 LLM / Ollama 多模态视觉或边缘传感器评估摄像头快照，检测访客活动、包裹投递或安全异常。",
+      "fields": {
+        "camera_entity_id": {
+          "name": "摄像头实体",
+          "description": "要抓取并审计的摄像头实体。"
+        },
+        "prompt": {
+          "name": "视觉分析提示词",
+          "description": "用于视觉分析的具体指令或查询。"
+        },
+        "model": {
+          "name": "视觉模型",
+          "description": "可选多模态视觉模型名称（例如 llama3.2-vision、llava、qwen2.5-vl）。"
+        }
+      }
+    },
+    "audit_perimeter": {
+      "name": "审计周界摄像头",
+      "description": "使用本地多模态视觉对所有周界摄像头（车道、门廊、大门、庭院）并发执行快照异常扫描。",
+      "fields": {
+        "camera_entities": {
+          "name": "摄像头实体列表",
+          "description": "可选的待扫描摄像头子集。若省略，将自动发现所有周界摄像头。"
+        }
+      }
+    },
+    "get_intruder_tracks": {
+      "name": "获取入侵者轨迹",
+      "description": "查询活跃及历史空间入侵者轨迹，包含多摄像头三角定位航点、运动学数据及预测目标区域。"
+    },
+    "announce_visual_alert": {
+      "name": "播报视觉告警",
+      "description": "结合空间音频压低和人格化语气，为视觉告警合成并播报自然的对话式语音通知。",
+      "fields": {
+        "camera_entity_id": {
+          "name": "摄像头实体 ID",
+          "description": "与此次检测关联的摄像头实体。"
+        },
+        "message": {
+          "name": "消息覆盖",
+          "description": "可选的显式播报文本，用于替代动态人格合成文本。"
+        },
+        "detected_objects": {
+          "name": "检测到的对象",
+          "description": "检测到的对象列表（例如 person、vehicle、package）。"
+        },
+        "perimeter_zone": {
+          "name": "周界区域",
+          "description": "检测发生的区域分区（例如 driveway、front_porch、backyard）。"
+        },
+        "severity": {
+          "name": "严重程度",
+          "description": "告警严重程度（low、medium、high、critical）。"
+        },
+        "target_area": {
+          "name": "目标扬声器区域",
+          "description": "要进行语音播报的特定房间区域。默认播报给有人房间或首选扬声器。"
+        },
+        "force": {
+          "name": "强制播报",
+          "description": "绕过播报冷却计时器。"
+        }
+      }
+    },
+    "evaluate_contextual_alerts": {
+      "name": "评估情景在场告警",
+      "description": "审计家居周界状态（车库门未关、夜间未上锁的门、无人房间内未关闭的电器）并返回可执行告警。"
+    },
+    "mine_habits": {
+      "name": "挖掘历史生活习惯",
+      "description": "从 Home Assistant SQLite 记录器历史趋势中挖掘周期性的“触发-动作”生活习惯。",
+      "fields": {
+        "days": {
+          "name": "天数",
+          "description": "要分析的历史记录器趋势天数（默认 14）。"
+        }
+      }
+    },
+    "get_circadian_curves": {
+      "name": "获取昼夜节律与季节曲线",
+      "description": "计算自适应色温、亮度以及季节性 HVAC 舒适度曲线。",
+      "fields": {
+        "solar_elevation": {
+          "name": "太阳高度角",
+          "description": "显式太阳高度角（度）（若省略则自动计算）。"
+        }
+      }
+    },
+    "audit_habit_deviations": {
+      "name": "审计习惯偏差",
+      "description": "对照已学习的行为基线审计实时家居状态，识别错过的日常习惯（例如就寝、晨间采光）。"
+    },
+    "audit_unassigned_entities": {
+      "name": "审计未分配实体",
+      "description": "扫描 Home Assistant 实体和设备注册表以查找未分配房间的项目，并计算启发式与空间相似度建议。",
+      "fields": {
+        "min_confidence": {
+          "name": "最低置信度阈值",
+          "description": "符合自动分配条件的置信度阈值（0.0 至 1.0，默认 0.85）。"
+        }
+      }
+    },
+    "auto_commission_entities": {
+      "name": "自主实体纳管配置",
+      "description": "使用零配置启发式算法自动将所有符合条件的未分配实体和设备纳管分配到匹配的房间。",
+      "fields": {
+        "min_confidence": {
+          "name": "最低置信度阈值",
+          "description": "自动分配所需的最低置信度分数（0.0 至 1.0，默认 0.85）。"
+        }
+      }
+    },
+    "register_federated_node": {
+      "name": "注册联邦边缘节点",
+      "description": "注册或更新用于多节点联邦与边缘同步的远程 Home Assistant 实例。",
+      "fields": {
+        "node_id": {
+          "name": "节点标识符",
+          "description": "远程节点的唯一标识 slug（例如 guest_house、workshop、camper）。"
+        },
+        "name": {
+          "name": "友好名称",
+          "description": "远程边缘节点的描述性名称。"
+        },
+        "host": {
+          "name": "主机名或 IP",
+          "description": "远程 Home Assistant 实例的 IP 地址或主机名。"
+        },
+        "port": {
+          "name": "端口",
+          "description": "远程实例的 HTTP/HTTPS 端口（默认 8123）。"
+        },
+        "token": {
+          "name": "长期访问令牌",
+          "description": "在远程 Home Assistant 节点上生成的 Bearer 访问令牌。"
+        },
+        "ssl": {
+          "name": "使用 HTTPS / SSL",
+          "description": "远程节点是否需要 HTTPS。"
+        },
+        "enabled": {
+          "name": "已启用",
+          "description": "是否为此节点启用边缘同步。"
+        },
+        "role": {
+          "name": "节点角色",
+          "description": "此实例的架构角色（primary、satellite、outbuilding、mobile_marine）。"
+        },
+        "allowed_domains": {
+          "name": "允许的域",
+          "description": "要同步的实体域列表（留空表示同步所有域）。"
+        },
+        "excluded_domains": {
+          "name": "排除的域",
+          "description": "要从同步中排除的实体域列表（例如 camera、media_player）。"
+        }
+      }
+    },
+    "remove_federated_node": {
+      "name": "移除联邦边缘节点",
+      "description": "从多节点联邦中注销远程 Home Assistant 节点。",
+      "fields": {
+        "node_id": {
+          "name": "节点标识符",
+          "description": "要移除的节点标识符。"
+        }
+      }
+    },
+    "sync_federated_nodes": {
+      "name": "同步联邦节点",
+      "description": "跨联邦边缘节点同步实时状态机缓存与延迟指标。",
+      "fields": {
+        "node_id": {
+          "name": "节点标识符",
+          "description": "要同步的特定节点（省略以同步所有活跃节点）。"
+        }
+      }
+    },
+    "call_remote_service": {
+      "name": "调用远程节点服务",
+      "description": "向远程联邦 Home Assistant 实例分派并执行服务调用。",
+      "fields": {
+        "node_id": {
+          "name": "节点标识符",
+          "description": "目标联邦边缘节点标识符。"
+        },
+        "domain": {
+          "name": "服务域",
+          "description": "远程服务的域（例如 light、switch、climate）。"
+        },
+        "service": {
+          "name": "服务名称",
+          "description": "远程服务的名称（例如 turn_on、turn_off、toggle）。"
+        },
+        "service_data": {
+          "name": "服务数据",
+          "description": "传递给远程服务的键值对参数。"
+        }
+      }
+    },
+    "get_federation_status": {
+      "name": "获取联邦状态",
+      "description": "检索所有联邦边缘节点的实时健康状况、延迟、在线状态和同步指标。"
+    },
+    "broadcast_cluster_message": {
+      "name": "广播集群消息",
+      "description": "在所有在线活跃的联邦边缘节点上广播告警或持久通知。",
+      "fields": {
+        "message": {
+          "name": "消息",
+          "description": "要广播的告警或通知内容。"
+        },
+        "title": {
+          "name": "通知标题",
+          "description": "通知的标题。"
+        },
+        "target_nodes": {
+          "name": "目标节点 ID",
+          "description": "接收广播的特定节点（省略则发送给所有已启用的边缘节点）。"
+        }
+      }
+    },
+    "forward_remote_command": {
+      "name": "转发远程命令",
+      "description": "透明地将服务执行路由到远程联邦实体或带命名空间的实体 ID。",
+      "fields": {
+        "entity_id": {
+          "name": "实体标识符",
+          "description": "目标实体 ID（例如 federated.guest_house.light.bed 或 light.bed）。"
+        },
+        "service": {
+          "name": "服务名称",
+          "description": "要调用的服务名称（例如 turn_on、turn_off、toggle）。"
+        },
+        "node_id": {
+          "name": "节点标识符",
+          "description": "目标节点 ID（若 entity_id 包含 federated.(node_id) 命名空间则可选）。"
+        },
+        "service_data": {
+          "name": "服务数据",
+          "description": "传递给远程服务的键值对参数。"
+        }
+      }
+    },
+    "get_user_rules": {
+      "name": "获取用户规则",
+      "description": "检索用户行为规则、人格准则和引导偏好设置。"
+    },
+    "set_user_rules": {
+      "name": "设置用户规则",
+      "description": "保存或更新用户行为规则、人格准则和引导偏好设置。",
+      "fields": {
+        "rules": {
+          "name": "规则",
+          "description": "要持久化的行为偏好、人格设置和家居规则字典。"
+        }
+      }
+    },
+    "duck_media": {
+      "name": "压低媒体播放音量",
+      "description": "暂时压低（duck）或暂停目标房间及相邻房间中正在播放的媒体，以确保语音清晰。",
+      "fields": {
+        "areas": {
+          "name": "目标区域",
+          "description": "要压低音量的房间或房间列表（省略则压低所有活跃媒体播放）。"
+        },
+        "duck_ratio": {
+          "name": "音量压低比例",
+          "description": "语音播报期间保留当前音量的比例（例如 0.25 = 当前音量的 25%）。"
+        },
+        "duck_level": {
+          "name": "最大压低音量上限",
+          "description": "压低状态下的硬性最大音量上限（0.0 至 1.0）。"
+        },
+        "session_id": {
+          "name": "会话标识符",
+          "description": "音量压低会话的可选跟踪 ID。"
+        }
+      }
+    },
+    "restore_media": {
+      "name": "恢复已压低的媒体",
+      "description": "将先前被压低音量或暂停的媒体播放器恢复到原始音量和状态。",
+      "fields": {
+        "session_id": {
+          "name": "会话标识符",
+          "description": "要恢复的特定音量压低会话 ID，或省略/传入 'all' 以恢复所有活跃会话。"
+        }
+      }
+    },
+    "get_voice_assist_status": {
+      "name": "获取语音 Assist 状态",
+      "description": "检查 Home Assistant Assist 流水线、语音卫星设备、唤醒词引擎及安静时段状态。"
+    },
+    "dismiss_recommendation": {
+      "name": "忽略推荐",
+      "description": "静音/忽略一条主动智能家居推荐，使其不再显示在主动建议流中。",
+      "fields": {
+        "recommendation_id": {
+          "name": "推荐 ID",
+          "description": "要忽略的推荐或建议的唯一标识符。"
+        }
+      }
+    },
+    "hide_recommendation": {
+      "name": "隐藏推荐",
+      "description": "在不加入忽略列表的情况下，从主动建议流中永久隐藏已忽略或已完成的推荐。",
+      "fields": {
+        "recommendation_id": {
+          "name": "推荐 ID",
+          "description": "要隐藏的推荐或建议的唯一标识符。"
+        }
+      }
+    },
+    "restore_recommendation": {
+      "name": "恢复推荐",
+      "description": "取消隐藏/恢复先前被忽略的推荐，使其重新回到活跃的主动建议流。",
+      "fields": {
+        "recommendation_id": {
+          "name": "推荐 ID",
+          "description": "要恢复的推荐的唯一标识符。"
+        }
+      }
+    },
+    "reset_dismissed_recommendations": {
+      "name": "重置已忽略推荐",
+      "description": "清除已忽略（以及可选已隐藏）的推荐，将其恢复到主动建议流。",
+      "fields": {
+        "include_hidden": {
+          "name": "包含已隐藏卡片",
+          "description": "同时恢复被永久隐藏的卡片（通过关闭按钮或完成后隐藏）。"
+        },
+        "hidden_only": {
+          "name": "仅限已隐藏卡片",
+          "description": "仅恢复已隐藏卡片，不清除已忽略的推荐。"
+        }
+      }
+    },
+    "test_local_llm": {
+      "name": "测试本地 LLM 端点",
+      "description": "查询本地 LLM 服务器（Ollama、vLLM 或 LocalAI）的端点健康状态、已发现模型和往返延迟。",
+      "fields": {
+        "url": {
+          "name": "端点 URL",
+          "description": "可选覆盖 URL（默认为已配置的本地 LLM URL）。"
+        }
+      }
+    },
+    "benchmark_local_llm": {
+      "name": "基准测试本地 LLM",
+      "description": "对本地 LLM 执行标准化智能家居推理提示词，并记录吞吐量（tokens/sec）、生成延迟和推理保真度。",
+      "fields": {
+        "prompt": {
+          "name": "提示词",
+          "description": "用于基准测试的可选自定义提示词（默认为标准智能家居遥测推理测试）。"
+        },
+        "model": {
+          "name": "模型",
+          "description": "用于基准测试的可选模型名称（默认为当前活跃的本地 LLM 模型）。"
+        }
+      }
+    },
+    "pull_local_llm_model": {
+      "name": "拉取本地 LLM 模型",
+      "description": "在本地 Ollama 实例上拉取并下载本地 LLM 模型（例如 qwen2.5:3b 或 qwen2.5:7b），测试它并将其设为活跃模型。",
+      "fields": {
+        "model": {
+          "name": "模型名称",
+          "description": "要拉取的模型名称和标签（例如 qwen2.5:3b、qwen2.5:7b）。"
+        },
+        "url": {
+          "name": "端点 URL",
+          "description": "可选覆盖 URL（默认为已配置的本地 LLM URL）。"
+        },
+        "test_after_pull": {
+          "name": "拉取后测试模型",
+          "description": "在激活前自动对拉取的模型执行基准测试/健康验证（默认为 true）。"
+        },
+        "set_as_active": {
+          "name": "在选项中设为活跃",
+          "description": "在拉取和测试成功后自动更新集成选项以激活新模型（默认为 true）。"
+        }
+      }
+    },
+    "execute_tool_plan": {
+      "name": "执行本地 LLM 结构化工具计划",
+      "description": "使用本地 Ollama 或 vLLM 模型进行自主多步函数调用执行，具备工具架构校验和授权工具白名单强制执行。",
+      "fields": {
+        "prompt": {
+          "name": "提示词",
+          "description": "供本地 LLM 自主推理并执行操作的自然语言提示词或请求。"
+        },
+        "auto_execute": {
+          "name": "自动执行",
+          "description": "自动针对 Home Assistant 服务执行已发现或规划的工具调用。"
+        },
+        "model": {
+          "name": "模型覆盖",
+          "description": "可选的本地 LLM 模型名称覆盖。"
+        }
+      }
+    },
+    "index_document": {
+      "name": "索引智能家居文档",
+      "description": "将用户手册、设置指南或故障排除文档导入本地 RAG 知识库，自动进行分块和向量嵌入。",
+      "fields": {
+        "title": {
+          "name": "标题",
+          "description": "手册或文档的描述性标题。"
+        },
+        "content": {
+          "name": "内容",
+          "description": "要索引的文档纯文本或 Markdown 正文。"
+        },
+        "category": {
+          "name": "类别",
+          "description": "用于定向搜索过滤的分类类别（例如 manual、troubleshooting、device_spec、note）。"
+        },
+        "document_id": {
+          "name": "文档 ID",
+          "description": "用于更新或删除的可选唯一文档标识符（例如 manual:tp_link_ks205）。"
+        },
+        "metadata": {
+          "name": "元数据",
+          "description": "可选的元数据属性字典（例如 entity_id、area、manufacturer）。"
+        }
+      }
+    },
+    "query_knowledge_base": {
+      "name": "查询知识库 (RAG)",
+      "description": "在已索引的智能家居手册、指南和历史事件日志中执行混合语义向量与词法关键词检索。",
+      "fields": {
+        "query": {
+          "name": "搜索查询",
+          "description": "问题或搜索短语（例如 \"What does blinking amber light on switch mean?\"）。"
+        },
+        "limit": {
+          "name": "最大结果数",
+          "description": "返回的相关知识块最大数量。"
+        },
+        "category": {
+          "name": "类别过滤",
+          "description": "将搜索限制在特定类别的可选过滤器。"
+        },
+        "min_score": {
+          "name": "最低相关性分数",
+          "description": "相似度阈值（0.0 至 1.0），低于该值的结果将被排除。"
+        }
+      }
+    },
+    "index_entity_history": {
+      "name": "索引实体事件历史",
+      "description": "将实体的状态变更历史或 Sentinel 异常日志导入 RAG 知识库，用于情景故障排除。",
+      "fields": {
+        "entity_id": {
+          "name": "实体 ID",
+          "description": "Home Assistant 实体标识符（例如 switch.patio_heater）。"
+        },
+        "events": {
+          "name": "事件列表",
+          "description": "要索引的可选显式事件对象列表（time、state、description）。"
+        },
+        "max_events": {
+          "name": "最大事件数",
+          "description": "要处理的最大事件数量。"
+        }
+      }
+    },
+    "clear_knowledge_base": {
+      "name": "清空知识库",
+      "description": "从持久化向量存储中移除已索引的知识块和文档。",
+      "fields": {
+        "category": {
+          "name": "类别",
+          "description": "要清除的可选类别（保留其他类别不变）。"
+        },
+        "document_id": {
+          "name": "文档 ID",
+          "description": "要移除的可选特定文档标识符。"
+        }
+      }
+    },
+    "sync_entity_telemetry": {
+      "name": "同步实体遥测 (RAG)",
+      "description": "扫描实时 Home Assistant 状态、设备属性和区域分配，将最新实体遥测索引到本地向量存储以供实时语义检索。",
+      "fields": {
+        "entity_ids": {
+          "name": "目标实体",
+          "description": "要索引的可选实体 ID 列表或逗号分隔字符串。"
+        },
+        "domains": {
+          "name": "域过滤",
+          "description": "可选的域列表或逗号分隔字符串（例如 climate、sensor、light、lock）。"
+        },
+        "include_attributes": {
+          "name": "包含遥测属性",
+          "description": "是否提取并嵌入详细运行属性（温度、功率、电量等）。"
+        }
+      }
+    },
+    "index_device_manual": {
+      "name": "索引设备技术手册",
+      "description": "将带有制造商、型号和域分类标签的硬件用户指南或设置手册导入 RAG 向量存储。",
+      "fields": {
+        "title": {
+          "name": "手册标题",
+          "description": "设备手册的描述性标题。"
+        },
+        "content": {
+          "name": "手册内容",
+          "description": "手册的全文或 Markdown 内容。"
+        },
+        "manufacturer": {
+          "name": "制造商",
+          "description": "硬件制造商（例如 Lutron、Shelly、Control4、Ubiquiti、Yale）。"
+        },
+        "model": {
+          "name": "型号",
+          "description": "具体硬件型号（例如 PD-6WCL、Plus 1PM、C4-AMP108）。"
+        },
+        "domain": {
+          "name": "主要域",
+          "description": "关联的 Home Assistant 平台域（light、switch、media_player、lock）。"
+        },
+        "document_id": {
+          "name": "文档 ID",
+          "description": "用于后续更新或删除文档的唯一标识符。"
+        },
+        "metadata": {
+          "name": "自定义元数据",
+          "description": "可选的键值对元数据对象。"
+        }
+      }
+    },
+    "toggle_audio_follow": {
+      "name": "切换空间音频随行",
+      "description": "在用户于房间之间移动时启用、禁用或切换自主空间音频迁移。",
+      "fields": {
+        "enabled": {
+          "name": "启用状态",
+          "description": "显式设为 true 或 false。省略则切换当前状态。"
+        }
+      }
+    },
+    "optimize_battery_schedule": {
+      "name": "优化电池调度计划",
+      "description": "根据光伏预测、TOU 分时电价和家居负载，计算并优化 24 小时逐时电池充放电计划。",
+      "fields": {
+        "mode": {
+          "name": "运行模式",
+          "description": "电池套利运行策略（auto、peak_arbitrage、self_consumption、backup_reserve）。"
+        },
+        "battery_entity": {
+          "name": "电池实体",
+          "description": "特定的电池荷电状态传感器实体 ID（例如 sensor.powerwall_battery）。"
+        },
+        "battery_capacity_kwh": {
+          "name": "电池可用容量",
+          "description": "电池总可用容量，单位千瓦时（kWh）。"
+        },
+        "min_reserve_soc_pct": {
+          "name": "最低保留底线",
+          "description": "为应急备电保留的最低电池荷电状态百分比。"
+        },
+        "daily_solar_kwh": {
+          "name": "日光伏发电量预测",
+          "description": "当日预计光伏总发电量，单位千瓦时（kWh）。"
+        },
+        "baseline_load_kw": {
+          "name": "基准家居负载",
+          "description": "平均住宅基准功耗，单位千瓦（kW）。"
+        }
+      }
+    },
+    "get_energy_arbitrage_plan": {
+      "name": "获取能源套利计划",
+      "description": "检索当前活跃的 24 小时电池调度计划、推荐功率流向、电价时段及预计电费节省。",
+      "fields": {
+        "battery_entity": {
+          "name": "电池实体",
+          "description": "要检查的可选电池 SoC 实体。"
+        },
+        "mode": {
+          "name": "运行模式覆盖",
+          "description": "策略覆盖（auto、peak_arbitrage、self_consumption、backup_reserve）。"
+        }
+      }
+    },
+    "schedule_ev_charging": {
+      "name": "调度智能 EV 充电",
+      "description": "计算并生成优化的 24 小时 EV 充电计划，在目标出发时间前平衡光伏余电利用和低谷电价。",
+      "fields": {
+        "target_soc_pct": {
+          "name": "目标荷电状态 (%)",
+          "description": "出发前期望达到的 EV 电池电量百分比。"
+        },
+        "target_departure_time": {
+          "name": "目标出发时间",
+          "description": "车辆必须达到目标电量的时间（HH:MM 格式）。"
+        },
+        "battery_capacity_kwh": {
+          "name": "EV 电池容量 (kWh)",
+          "description": "电动汽车的电池总可用容量。"
+        },
+        "max_charge_rate_kw": {
+          "name": "最大充电功率 (kW)",
+          "description": "EVSE 充电桩的最大 AC/DC 充电速率。"
+        },
+        "prefer_solar_surplus": {
+          "name": "优先使用光伏余电",
+          "description": "是否优先使用多余的光伏发电量而非电网电力进行充电。"
+        },
+        "ev_entity": {
+          "name": "EV 电池传感器",
+          "description": "代表 EV 电池电量的实体 ID。"
+        }
+      }
+    },
+    "execute_energy_arbitrage": {
+      "name": "执行能源套利调度",
+      "description": "将活跃的 24 小时调度建议应用到已发现的 EV 充电桩和电池储能设备。",
+      "fields": {
+        "apply_ev_schedule": {
+          "name": "应用 EV 充电控制",
+          "description": "根据调度计划自动开启/关闭或调节 EV 充电桩功率。"
+        },
+        "apply_battery_mode": {
+          "name": "应用电池运行模式",
+          "description": "更新固定式家用储能电池的运行模式以匹配当前套利策略。"
+        },
+        "dry_run": {
+          "name": "模拟演练",
+          "description": "预览将分派的控制操作而不实际执行服务调用。"
+        }
+      }
+    },
+    "toggle_voice_announcements": {
+      "name": "切换语音播报",
+      "description": "启用或禁用针对安防和摄像头检测的主动语音播报。",
+      "fields": {
+        "enabled": {
+          "name": "已启用",
+          "description": "用于启用或禁用播报的布尔标志。若省略，则切换状态。"
+        }
+      }
+    },
+    "confirm_person_identity": {
+      "name": "确认人员身份",
+      "description": "训练或验证人员身份，将 Home Assistant 用户与摄像头轨迹关联，并实现个性化音频随行。",
+      "fields": {
+        "person_id": {
+          "name": "人员实体 ID",
+          "description": "Home Assistant 人员实体 ID（例如 person.resident）。"
+        },
+        "track_id": {
+          "name": "轨迹 ID",
+          "description": "要与该人员关联的可选摄像头轨迹 ID。"
+        },
+        "label": {
+          "name": "标签 / 名称",
+          "description": "人员的显示名称。"
+        },
+        "confirmed": {
+          "name": "已确认",
+          "description": "身份确认结果为肯定（true）还是否定（false）。"
+        }
+      }
+    },
+    "update_person_profile": {
+      "name": "更新人员档案",
+      "description": "更新或创建托管的人员或宠物档案分类及训练开关。",
+      "fields": {
+        "person_id": {
+          "name": "人员实体 ID",
+          "description": "Home Assistant 人员实体 ID（例如 person.resident）。"
+        },
+        "label": {
+          "name": "标签 / 名称",
+          "description": "人员或宠物的显示名称。"
+        },
+        "entity_type": {
+          "name": "实体类型",
+          "description": "实体的分类（resident、pet、guest、ignored）。"
+        },
+        "training_enabled": {
+          "name": "启用训练",
+          "description": "是否为此档案启用识别训练。"
+        }
+      }
+    },
+    "remove_person_profile": {
+      "name": "移除人员档案",
+      "description": "从识别训练中移除人员或宠物档案。",
+      "fields": {
+        "person_id": {
+          "name": "人员实体 ID",
+          "description": "要移除的 Home Assistant 人员实体 ID。"
+        }
+      }
+    },
+    "audit_mesh_health": {
+      "name": "审计 Mesh 网络健康",
+      "description": "对 Zigbee（ZHA / Zigbee2MQTT）、Z-Wave JS 和 Thread Mesh 网络执行非阻塞全面健康审计。"
+    },
+    "heal_mesh_node": {
+      "name": "修复 Mesh 节点",
+      "description": "通过针对不同协议定制的 Ping 探测、路由修复和自愈机制，自主修复失联或性能下降的 Mesh 节点。",
+      "fields": {
+        "node_id": {
+          "name": "节点 / 设备 ID",
+          "description": "要修复的 Mesh 设备或节点标识符。"
+        },
+        "protocol": {
+          "name": "协议",
+          "description": "可选 Mesh 协议覆盖（zwave_js、zha、zigbee2mqtt、thread）。"
+        },
+        "force_rebuild": {
+          "name": "强制重建路由",
+          "description": "是否强制全网重建路由。"
+        }
+      }
+    },
+    "orchestrate_multi_agent": {
+      "name": "编排多代理协同对话",
+      "description": "在专业代理角色（Executive、Sentinel、Energy、Media/Spatial、Automator）之间路由或协作综合自然语言智能家居提示词。",
+      "fields": {
+        "prompt": {
+          "name": "提示词",
+          "description": "要在多个代理间编排的用户请求或指令。"
+        },
+        "conversation_id": {
+          "name": "对话 ID",
+          "description": "用于保持会话连续性的可选对话线程 ID。"
+        },
+        "agent_ids": {
+          "name": "专家代理",
+          "description": "要专门指定的代理 ID 可选列表或逗号分隔字符串（executive、sentinel、energy、media_spatial、automator）。"
+        },
+        "collaboration_mode": {
+          "name": "协作模式",
+          "description": "编排策略（auto、single、collaborative_synthesis、debate）。"
+        },
+        "timeout": {
+          "name": "超时时间（秒）",
+          "description": "跨专家代理的最大推理超时时间。"
+        }
+      }
+    },
+    "configure_voice_satellite": {
+      "name": "配置语音卫星",
+      "description": "为 Assist 语音卫星配置本地唤醒词、所属房间区域、指定专家角色和播放扬声器。",
+      "fields": {
+        "satellite_id": {
+          "name": "卫星实体 ID",
+          "description": "Assist 卫星的实体 ID（例如 assist_satellite.kitchen_satellite）。"
+        },
+        "area_id": {
+          "name": "房间 / 区域",
+          "description": "卫星所在的空间区域或房间。"
+        },
+        "assigned_agent": {
+          "name": "指派角色",
+          "description": "指派用于处理来自此卫星查询的专家代理角色。"
+        },
+        "wake_word": {
+          "name": "唤醒词",
+          "description": "本地唤醒词模型名称（例如 Hey Otis、Computer、Jarvis）。"
+        },
+        "wake_word_engine": {
+          "name": "唤醒词引擎",
+          "description": "本地唤醒词检测引擎。"
+        },
+        "preferred_speaker": {
+          "name": "首选扬声器",
+          "description": "用于路由语音回复音频的媒体播放器实体 ID。"
+        }
+      }
+    },
+    "arbitrate_satellite_audio": {
+      "name": "仲裁卫星音频",
+      "description": "利用 RSSI、SNR 和在场融合技术对多个并发的语音卫星唤醒事件进行声学仲裁，消除重复语音触发。",
+      "fields": {
+        "candidate_satellites": {
+          "name": "候选卫星",
+          "description": "卫星声学观测值列表（例如 satellite_id: assist_satellite.kitchen, rssi: -55.0, snr: 18.0）。"
+        },
+        "utterance": {
+          "name": "话语文本",
+          "description": "卫星听到的口语语句或转录文本。"
+        }
+      }
+    },
+    "manage_local_llm_addon": {
+      "name": "管理本地 Ollama 端点与模型",
+      "description": "检查主机硬件适配性、查询端点状态，或在已配置的 Ollama HTTP 端点上拉取/切换/删除模型（针对加载项生命周期操作会返回 Add-on Store 指南）。",
+      "fields": {
+        "action": {
+          "name": "操作",
+          "description": "端点状态、硬件适配性检查或 HTTP Ollama 模型操作。"
+        },
+        "model": {
+          "name": "模型标签",
+          "description": "可选 Ollama 模型标签（例如 qwen2.5:3b、qwen2.5:1.5b、llama3.2-vision:latest）。"
+        }
+      }
+    },
+    "copilot_tune_rule": {
+      "name": "Co-Pilot 调优提示词规则",
+      "description": "在 .storage/otis_ai.copilot_config 中创建或更新运行时可调优的 Assist Co-Pilot 提示词规则。",
+      "fields": {
+        "rule_key": {
+          "name": "规则键",
+          "description": "提示词规则的标识符（例如 sun_elevation_grounding）。"
+        },
+        "rule_text": {
+          "name": "规则文本",
+          "description": "注入到 Co-Pilot 系统提示词中的完整指令文本。"
+        },
+        "enabled": {
+          "name": "已启用",
+          "description": "此提示词规则是否处于激活状态。"
+        }
+      }
+    },
+    "copilot_set_alias": {
+      "name": "Co-Pilot 设置实体别名",
+      "description": "在 .storage/otis_ai.copilot_config 中将自然语言短语或别名绑定到规范的 Home Assistant entity_id。",
+      "fields": {
+        "alias": {
+          "name": "别名",
+          "description": "自然语言短语（例如 \"solar elevation\"）。"
+        },
+        "entity_id": {
+          "name": "实体 ID",
+          "description": "规范的 Home Assistant 实体 ID。"
+        }
+      }
+    },
+    "copilot_set_condition_template": {
+      "name": "Co-Pilot 设置条件模板",
+      "description": "在 .storage/otis_ai.copilot_config 中存储或更新可复用的 Home Assistant 条件模板。",
+      "fields": {
+        "template_key": {
+          "name": "模板键",
+          "description": "条件模板的标识符（例如 sun_elevation_below）。"
+        },
+        "template": {
+          "name": "模板字典",
+          "description": "Home Assistant 条件字典。"
+        }
+      }
+    },
+    "copilot_manage_fact": {
+      "name": "Co-Pilot 管理已学事实",
+      "description": "列出、添加或移除 .storage/otis_ai.copilot_memory 中已验证的已学事实。",
+      "fields": {
+        "action": {
+          "name": "操作",
+          "description": "要执行的操作（list、add 或 remove）。"
+        },
+        "fact": {
+          "name": "事实",
+          "description": "已学事实文本（当 action 为 add 时必填）。"
+        },
+        "category": {
+          "name": "类别",
+          "description": "事实类别（user_correction、entity_status、entity_preference、yaml_preference）。"
+        },
+        "fact_id": {
+          "name": "事实 ID",
+          "description": "已学事实 ID（当 action 为 remove 时必填）。"
+        }
+      }
+    },
+    "notify": {
+      "name": "智能通知代理",
+      "description": "将主题样式的高 DPI PNG 横幅渲染到私有 .storage，通过 hass.http.async_sign_path 签名，并路由到 Companion App（支持区域深度链接）、HA 持久通知抽屉以及可选 TTS（支持安静时段与标签去重）。",
+      "fields": {
+        "title": {
+          "name": "标题",
+          "description": "通知标题（图标、类别、指标、区域和深度链接会自动推断）。"
+        },
+        "message": {
+          "name": "消息",
+          "description": "通知正文文本。加上前缀 'REMINDER:' 可将日历或任务消息标记为可操作。"
+        },
+        "audience": {
+          "name": "目标受众",
+          "description": "'auto'（默认）会将系统/网络告警路由给管理员，点名用户的消息路由给其个人设备，家庭通知发送给所有人。"
+        },
+        "actionable": {
+          "name": "可操作任务（完成 / 稍后提醒）",
+          "description": "'auto'（默认）会为 REMINDER: 条目、家务、服药、账单、宠物照料和已完成家电附加“完成”与“稍后提醒”按钮，并将完成状态广播给所有已通知设备。"
+        },
+        "tts": {
+          "name": "语音播报",
+          "description": "'auto'（默认）会通过 Otis Announcements 播报提醒、严重/安全告警、门铃和已完成家电，同时抑制安静时段和空屋时的音频播报。"
+        },
+        "severity": {
+          "name": "严重程度",
+          "description": "'auto'（默认）会根据标题和消息自动推断严重程度、强调色、推送打扰级别及 HA 抽屉镜像。"
+        },
+        "area": {
+          "name": "区域覆盖",
+          "description": "用于房间徽章和深度链接的可选 Home Assistant 区域覆盖。"
+        },
+        "camera_entity_id": {
+          "name": "摄像头快照覆盖",
+          "description": "可选的摄像头实体，其实时快照会合成到横幅上（周界/门铃/快递告警会自动发现）。"
+        },
+        "persistent": {
+          "name": "HA 通知抽屉模式",
+          "description": "'auto'（默认）仅将 warning/critical/emergency 告警镜像到 persistent_notification.create。"
+        },
+        "tag": {
+          "name": "标签 / 替换键",
+          "description": "用于原地替换匹配通知并对突发重复通知去重的可选键。"
+        },
+        "url": {
+          "name": "深度链接 URL 覆盖",
+          "description": "可选的相对 Home Assistant 仪表盘路径覆盖（例如 '/calendar'）。"
+        },
+        "snooze_minutes": {
+          "name": "稍后提醒时长（分钟）",
+          "description": "重新发送已推迟的可操作通知前等待的分钟数（默认 30）。"
+        },
+        "actions": {
+          "name": "自定义操作按钮",
+          "description": "最多包含 3 个自定义操作按钮字典的可选列表（action、title、uri）。"
+        },
+        "media_url": {
+          "name": "门铃 / 音频媒体 URL",
+          "description": "用于替代语音 TTS 播放的可选音频文件 URL（例如门铃提示音）。"
+        }
+      }
+    },
+    "restyle_dashboard": {
+      "name": "重塑现有仪表盘样式",
+      "description": "将现有 Home Assistant 仪表盘转换为 Otis AI Companion 风格（紧凑型 SVG 设备卡片、语义分区、保留自定义卡片），同时自动修复无歧义的重命名实体，并针对任何不可用/损坏的实体发送通知。",
+      "fields": {
+        "source_url_path": {
+          "name": "源仪表盘 URL 路径",
+          "description": "现有仪表盘的 url_path（例如默认概览为 'lovelace'，或 'home-dash'）。"
+        },
+        "apply_in_place": {
+          "name": "原地应用（带备份）",
+          "description": "若为 false（推荐），则在 '(slug)-otis' 创建非破坏性副本。若为 true，则在原地更新前先在 .storage/otis_ai/dashboard_backups/ 保存备份。"
+        },
+        "layout_style": {
+          "name": "布局样式",
+          "description": "目标 Lovelace 布局样式。"
+        },
+        "theme": {
+          "name": "主题覆盖",
+          "description": "要应用到已转换视图的可选主题键。"
+        },
+        "notify_broken": {
+          "name": "损坏实体通知",
+          "description": "发送 otis_ai.notify 告警，列出无法自动修复的任何不可用/缺失实体。"
+        }
+      }
+    },
+    "restore_dashboard_backup": {
+      "name": "恢复仪表盘备份",
+      "description": "从 .storage/otis_ai/dashboard_backups/ 将仪表盘恢复到之前保存的 JSON 备份。",
+      "fields": {
+        "url_path": {
+          "name": "仪表盘 URL 路径",
+          "description": "要恢复的仪表盘 url_path（例如 'lovelace' 或 'home-dash'）。"
+        },
+        "backup_filename": {
+          "name": "备份文件名（可选）",
+          "description": "特定的备份 JSON 文件名；省略则恢复最近的备份。"
+        }
+      }
+    },
+    "audit_home_blueprint": {
+      "name": "审计最佳实践家居蓝图",
+      "description": "确定性地审计实时实体并生成可复现的 Home Assistant 2026 基线自动化包（家居模式、照明、安全/安防、气候、家电、媒体、能源），附带可直接复制粘贴的 YAML。",
+      "fields": {
+        "packs": {
+          "name": "蓝图包（可选）",
+          "description": "要审计的可选包子集（house_modes、lighting、safety_security、climate、appliances、media、energy）。省略则审计全部 7 个包。"
+        }
+      }
+    },
+    "categorize_automations": {
+      "name": "自动分类自动化、脚本与场景",
+      "description": "通过 category_registry 为现有自动化、脚本和场景分配标准化的 Home Assistant 原生类别（照明、安全与安防、气候与舒适、在场与家居模式、媒体与音频、家电、能源与电力、通知与告警、系统与维护）。",
+      "fields": {
+        "scopes": {
+          "name": "范围",
+          "description": "要分类的 Home Assistant 范围（默认为自动化、脚本和场景）。"
+        },
+        "dry_run": {
+          "name": "模拟演练",
+          "description": "在不修改 Home Assistant 注册表的情况下预览建议的类别分配。"
+        },
+        "overwrite_existing": {
+          "name": "覆盖现有类别",
+          "description": "对已有分配类别的项目重新分类。"
+        }
+      }
+    },
+    "upgrade_automation_best_practices": {
+      "name": "精准升级自动化最佳实践",
+      "description": "在不重写无关逻辑的情况下，向自动化 YAML 应用有针对性的最佳实践升级（将 PIR 升级为 otis_presence_*、补充缺失的 mode:、访客/家居模式保护条件、可选 otis_ai.notify），并返回可直接复制粘贴的 YAML。",
+      "fields": {
+        "automation_yaml": {
+          "name": "自动化 YAML",
+          "description": "要检查并精准升级的现有自动化 YAML 代码块。"
+        },
+        "upgrade_pir": {
+          "name": "将 PIR 升级为 Otis 在场传感器",
+          "description": "在可用时将原始 PIR 移动传感器替换为融合后的 binary_sensor.otis_presence_(area)。"
+        },
+        "add_mode": {
+          "name": "补充缺失的执行模式",
+          "description": "在缺失时插入适当的模式（restart/single）。"
+        },
+        "add_guards": {
+          "name": "补充缺失的访客/家居模式保护条件",
+          "description": "在不移除现有条件的情况下追加 guest_mode 或 house_mode 保护条件。"
+        },
+        "upgrade_notify": {
+          "name": "升级传统 Notify 调用",
+          "description": "精准地将传统 notify.* 调用替换为 otis_ai.notify。"
         }
       }
     }

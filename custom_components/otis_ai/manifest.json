@@ -4,6 +4,10 @@
   "after_dependencies": [
     "lovelace"
   ],
+  "categories": [
+    "ai_voice.voice_assistants",
+    "ai_voice.ai_models"
+  ],
   "codeowners": [
     "@OtisPresley"
   ],

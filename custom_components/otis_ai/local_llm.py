@@ -1117,11 +1117,14 @@ class LocalLLMManager:
         if not force_refresh and self._last_suitability is not None and (now - self._last_suitability_ts) < 30.0:
             return dict(self._last_suitability)
 
+        hw: dict[str, Any] = {}
         if self.hass and hasattr(self.hass, "async_add_executor_job"):
             hw_res = self.hass.async_add_executor_job(self._probe_host_hardware_sync)
-            hw = await hw_res if asyncio.iscoroutine(hw_res) or hasattr(hw_res, "__await__") else self._probe_host_hardware_sync()
-        else:
-            hw = self._probe_host_hardware_sync()
+            if asyncio.iscoroutine(hw_res) or hasattr(hw_res, "__await__"):
+                res = await hw_res
+                hw = res if isinstance(res, dict) else {}
+            elif isinstance(hw_res, dict):
+                hw = hw_res
 
         supervisor_available = bool(
             hasattr(self.hass, "config")
@@ -2360,11 +2363,14 @@ class LocalLLMManager:
         cached_hw = getattr(self, "_cached_hw_profile", None)
         now = time.monotonic()
         if not isinstance(cached_hw, dict) or (now - getattr(self, "_cached_hw_profile_ts", 0.0)) > 120.0:
+            cached_hw = {}
             if self.hass and hasattr(self.hass, "async_add_executor_job"):
                 res = self.hass.async_add_executor_job(self._probe_host_hardware_sync)
-                cached_hw = await res if asyncio.iscoroutine(res) or hasattr(res, "__await__") else self._probe_host_hardware_sync()
-            else:
-                cached_hw = self._probe_host_hardware_sync()
+                if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+                    hw_val = await res
+                    cached_hw = hw_val if isinstance(hw_val, dict) else {}
+                elif isinstance(res, dict):
+                    cached_hw = res
             self._cached_hw_profile = cached_hw
             self._cached_hw_profile_ts = now
 
@@ -2562,11 +2568,16 @@ class LocalLLMManager:
             with open(audio_path, "rb") as f:
                 return f.read(), ctype
 
+        audio_bytes: bytes | None = None
+        content_type = "audio/wav"
         if self.hass and hasattr(self.hass, "async_add_executor_job"):
             res = self.hass.async_add_executor_job(_read_audio_sync)
-            audio_bytes, content_type = await res if asyncio.iscoroutine(res) or hasattr(res, "__await__") else _read_audio_sync()
-        else:
-            audio_bytes, content_type = _read_audio_sync()
+            if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+                val = await res
+                if isinstance(val, tuple) and len(val) == 2:
+                    audio_bytes, content_type = val
+            elif isinstance(res, tuple) and len(res) == 2:
+                audio_bytes, content_type = res
 
         if not audio_bytes:
             return {"success": False, "error": f"Local audio file missing or empty: {audio_path}", "text": "", "segments": []}

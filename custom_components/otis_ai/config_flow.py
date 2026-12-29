@@ -7,7 +7,7 @@ import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowResult
+from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.selector import selector
 from homeassistant.components import conversation
@@ -102,7 +102,7 @@ class OtisAIConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
-    async def async_step_import(self, import_data: dict[str, Any] | None = None) -> FlowResult:
+    async def async_step_import(self, import_data: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle import from configuration.yaml."""
         if self._async_current_entries():
             return self.async_abort(reason="single_instance_allowed")
@@ -121,7 +121,7 @@ class OtisAIConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_user(
         self, user_input: dict[str, any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Handle the initial step."""
         if self._async_current_entries():
             return self.async_abort(reason="single_instance_allowed")
@@ -174,7 +174,7 @@ class OtisAIConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_onboarding(
         self, user_input: dict[str, any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Handle onboarding when no AI agent is present."""
         if user_input is not None:
             return self.async_create_entry(
@@ -211,7 +211,7 @@ class OtisAIOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(
         self, user_input: dict[str, any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Manage the options."""
         options = self._config_entry.options
         data = self._config_entry.data

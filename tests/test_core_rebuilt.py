@@ -3151,11 +3151,9 @@ class TestSentinelManager(unittest.TestCase):
         }
         # Mock svg file existence
         self.hass.config.path = lambda p: "/config/www/otis_floorplan.svg" if "otis_floorplan.svg" in p else p
-        with unittest.mock.patch("os.path.exists", return_value=True), \
-             unittest.mock.patch("os.path.getmtime", return_value=1730225708):
-            cards = dm._build_floorplan_view_cards(
-                mock_cap_map, dashboard_url_path="command-center"
-            )
+        cards = dm._build_floorplan_view_cards(
+            mock_cap_map, dashboard_url_path="command-center", svg_stat=(True, 1730225708)
+        )
 
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0]["type"], "picture-elements")
@@ -3239,9 +3237,9 @@ class TestSentinelManager(unittest.TestCase):
             ],
         }
         self.hass.config.path = lambda p: "/config/www/otis_floorplan.svg" if "otis_floorplan.svg" in p else p
-        with unittest.mock.patch("os.path.exists", return_value=True), \
-             unittest.mock.patch("os.path.getmtime", return_value=1730225708):
-            cards = dm._build_floorplan_view_cards(mock_cap_map, dashboard_url_path="otis-ai")
+        cards = dm._build_floorplan_view_cards(
+            mock_cap_map, dashboard_url_path="otis-ai", svg_stat=(True, 1730225708)
+        )
 
         elements = cards[0]["elements"]
         # Find transparent image navigation hotspots
@@ -5401,6 +5399,7 @@ action:
             "gpu_detected": True,
             "gpu_type": "Intel/DRM iGPU (/dev/dri/renderD128)",
         }
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *args: fn(*args))
         with unittest.mock.patch.object(llm_mgr, "_probe_host_hardware_sync", return_value=fake_hw), \
              unittest.mock.patch.object(llm_mgr, "async_health_check", AsyncMock(return_value={"status": "online"})):
             suit = asyncio.run(llm_mgr.async_assess_host_ollama_suitability())

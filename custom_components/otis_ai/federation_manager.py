@@ -20,8 +20,7 @@ try:
 except ImportError:  # pragma: no cover
     def async_get_clientsession(hass: Any) -> Any:
         """Fallback client session getter for test environments."""
-        import aiohttp
-        return getattr(hass, "client_session", None) or aiohttp.ClientSession()
+        return getattr(hass, "client_session", None)
 
 from homeassistant.helpers.storage import Store
 

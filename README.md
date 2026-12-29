@@ -2,11 +2,9 @@
 
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-41BDF5?logo=home-assistant&logoColor=white&style=flat)](https://www.home-assistant.io/)
 [![HACS Badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://hacs.xyz)
-[![HA installs](https://img.shields.io/badge/dynamic/json?url=https://analytics.home-assistant.io/custom_integrations.json&query=$.otis-ai-companion.total&label=Installs&color=41BDF5)](https://analytics.home-assistant.io/custom_integrations.json)
+[![HA installs](https://img.shields.io/badge/dynamic/json?url=https://analytics.home-assistant.io/custom_integrations.json&query=$.otis_ai.total&label=Installs&color=41BDF5)](https://analytics.home-assistant.io/custom_integrations.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-e0b416.svg)](https://github.com/OtisPresley/otis-ai-companion/blob/main/LICENSE)
-[![hassfest](https://img.shields.io/github/actions/workflow/status/OtisPresley/otis-ai-companion/hassfest.yaml?branch=main&label=hassfest)](https://github.com/OtisPresley/otis-ai-companion/actions/workflows/hassfest.yaml)
-[![HACS](https://img.shields.io/github/actions/workflow/status/OtisPresley/otis-ai-companion/hacs.yaml?branch=main&label=HACS)](https://github.com/OtisPresley/otis-ai-companion/actions/workflows/hacs.yaml)
-[![CI](https://img.shields.io/github/actions/workflow/status/OtisPresley/otis-ai-companion/ci.yaml?branch=main&event=push)](https://github.com/OtisPresley/otis-ai-companion/actions/workflows/ci.yaml)
+[![CI / HACS / hassfest](https://img.shields.io/github/actions/workflow/status/OtisPresley/otis-ai-companion/ci.yaml?branch=main&label=CI%20%2F%20HACS%20%2F%20hassfest)](https://github.com/OtisPresley/otis-ai-companion/actions/workflows/ci.yaml)
 
 **Otis AI Companion** is an autonomous smart home co-pilot, spatial intelligence engine, and self-healing system administrator for **Home Assistant**.
 
@@ -24,12 +22,11 @@ It replaces fragile Jinja2 templates, hardcoded entity mappings, and rigid autom
   - [Manual Installation](#manual-installation)
 - [📘 Documentation & Wiki](#-documentation--wiki)
 - [⚡ Proactive Suggestions & 1-Click Operations](#-proactive-suggestions--1-click-operations)
-- [🔊 Media Architecture & Dynamic Speaker Routing](#-media-architecture--dynamic-speaker-routing)
+- [🔊 Media Architecture & Multi-Zone Matrix Audio](#-media-architecture--multi-zone-matrix-audio)
 - [🏷️ Services Reference](#️-services-reference)
 - [🎛️ Otis Companion Lovelace Card](#️-otis-companion-lovelace-card)
-- [🧪 Testing & Validation](#-testing--validation)
 - [🔧 Troubleshooting & Support](#-troubleshooting--support)
-- [🛣️ Changelog & Project Links](#️-changelog--project-links)
+- [💬 Community & Project Links](#-community--project-links)
 
 ---
 

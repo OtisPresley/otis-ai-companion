@@ -254,7 +254,7 @@ class LogMonitor:
                 return await res
             elif isinstance(res, str):
                 return res
-        return self._resolve_target_repo_sync(domain)
+        return DEFAULT_GITHUB_REPO
 
     def get_system_log_records(self) -> list[dict[str, Any]]:
         """Retrieve deduplicated log records from Home Assistant's system_log handler."""

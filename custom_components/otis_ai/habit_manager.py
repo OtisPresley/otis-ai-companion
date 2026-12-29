@@ -295,7 +295,7 @@ class BehavioralHabitManager:
                 return await self.hass.async_add_executor_job(self._get_db_path_sync)
             except Exception:
                 return None
-        return self._get_db_path_sync()
+        return None
 
     async def async_mine_habits(self, days: int = 14, min_occurrences: int = 3) -> list[dict[str, Any]]:
         """Asynchronously mine SQLite recorder trends for habit routines."""

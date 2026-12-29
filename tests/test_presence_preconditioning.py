@@ -302,7 +302,7 @@ class TestPresencePreconditioning(unittest.IsolatedAsyncioTestCase):
         rules_manager.get_rules.return_value = {"floorplan_view_mode": "3d", "floorplan_3d": True}
 
         dash_mgr = DashboardManager(self.hass, rules_manager=rules_manager)
-        cards = dash_mgr._build_floorplan_view_cards(capability_map=None)
+        cards = dash_mgr._build_floorplan_view_cards(capability_map=None, svg_stat=(True, 1))
 
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0]["type"], "custom:otis-companion-card")

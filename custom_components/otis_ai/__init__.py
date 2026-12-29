@@ -1221,11 +1221,8 @@ async def async_register_frontend_paths(hass: HomeAssistant) -> None:
             await hass.http.async_register_static_paths([
                 StaticPathConfig("/otis_ai_card", frontend_path, cache_headers=False)
             ])
-        except Exception:
-            try:
-                hass.http.register_static_path("/otis_ai_card", frontend_path, cache_headers=False)
-            except Exception as err:
-                _LOGGER.debug("Could not register static path for otis_ai_card: %s", err)
+        except Exception as err:
+            _LOGGER.debug("Could not register static path for otis_ai_card: %s", err)
         try:
             from homeassistant.components.frontend import add_extra_js_url
             from .const import INTEGRATION_VERSION
@@ -10419,7 +10416,7 @@ class DiscoveryEngine:
                         aid = str(auto.get("id") or "")
                         alias = str(auto.get("alias") or aid)
                         result["norm_names"].add(_norm(alias))
-                        auto_dump = yaml.dump(auto)
+                        auto_dump = json.dumps(auto, default=str)
 
                         ref_eids = _extract_auto_entities(auto)
                         result["automated_entities"].update(ref_eids)
@@ -10576,7 +10573,7 @@ class DiscoveryEngine:
                     for auto in parsed_autos:
                         if not isinstance(auto, dict):
                             continue
-                        adump = yaml.dump(auto).lower()
+                        adump = json.dumps(auto, default=str).lower()
                         if "climate" in adump and ("guest_mode" in adump or "guest mode" in adump or "people_at_home" in adump):
                             climate_mentions_guest = True
                         bp = auto.get("use_blueprint")
@@ -10647,7 +10644,7 @@ class DiscoveryEngine:
                         aid = str(auto.get("id") or auto.get("alias") or "")
                         alias = auto.get("alias") or aid
                         alias_low = str(alias).lower()
-                        auto_str = yaml.dump(auto).lower()
+                        auto_str = json.dumps(auto, default=str).lower()
 
                         # Simple single-room motion lighting automation -> recommend Otis Multimodal Presence Fusion
                         # Never propose disabling complex, multi-domain, outdoor, security, cover, or guest/bedtime automations.
@@ -10655,7 +10652,7 @@ class DiscoveryEngine:
                         _act_raw = auto.get("actions") or auto.get("action") or []
                         _trig_cnt = len(_trig_raw) if isinstance(_trig_raw, list) else (1 if _trig_raw else 0)
                         _act_cnt = len(_act_raw) if isinstance(_act_raw, list) else (1 if _act_raw else 0)
-                        _act_str = yaml.dump(_act_raw).lower() if _act_raw else ""
+                        _act_str = json.dumps(_act_raw, default=str).lower() if _act_raw else ""
                         _has_non_light_actions = any(
                             dom in _act_str
                             for dom in (
@@ -11001,10 +10998,12 @@ class DiscoveryEngine:
         )
         if asyncio.iscoroutine(exec_res) or hasattr(exec_res, "__await__"):
             config_audit = await exec_res
+        elif isinstance(exec_res, dict):
+            config_audit = exec_res
         else:
-            config_audit = self._inspect_config_files_sync(active_entity_ids)
+            config_audit = {}
         if not isinstance(config_audit, dict):
-            config_audit = self._inspect_config_files_sync(active_entity_ids)
+            config_audit = {}
         automated_entities: set[str] = config_audit.get("automated_entities", set())
 
         existing_auto_names = {

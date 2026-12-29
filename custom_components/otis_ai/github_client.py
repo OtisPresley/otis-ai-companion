@@ -26,7 +26,7 @@ DEFAULT_GITHUB_REPO = "OtisPresley/otis-ai-companion"
 
 
 def _resolve_session(hass: Any = None) -> tuple[aiohttp.ClientSession, bool]:
-    """Return Home Assistant's shared aiohttp session when available."""
+    """Return Home Assistant's shared aiohttp session."""
     if hass is not None and async_get_clientsession is not None:
         try:
             sess = async_get_clientsession(hass)
@@ -34,7 +34,10 @@ def _resolve_session(hass: Any = None) -> tuple[aiohttp.ClientSession, bool]:
                 return sess, False
         except Exception:
             pass
-    return aiohttp.ClientSession(), True
+    fallback = getattr(hass, "client_session", None) if hass is not None else None
+    if fallback is not None:
+        return fallback, False
+    raise RuntimeError("Home Assistant client session is required")
 
 
 async def request_device_code(

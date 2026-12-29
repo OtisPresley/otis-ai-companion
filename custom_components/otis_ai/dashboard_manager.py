@@ -1195,7 +1195,7 @@ class DashboardManager:
             s_key = st["key"]
             if s_key == "floorplan":
                 if svg_stat is None:
-                    svg_stat = self._get_floorplan_svg_stat_sync()
+                    svg_stat = (False, 0)
                 s_cards = self._build_floorplan_view_cards(
                     capability_map, dashboard_url_path=COMMAND_CENTER_DASHBOARD_URL_PATH, svg_stat=svg_stat
                 )
@@ -1286,7 +1286,7 @@ class DashboardManager:
             s_key = st["key"]
             if s_key == "floorplan":
                 if svg_stat is None:
-                    svg_stat = self._get_floorplan_svg_stat_sync()
+                    svg_stat = (False, 0)
                 s_cards = self._build_floorplan_view_cards(
                     capability_map, dashboard_url_path=OTIS_DASHBOARD_URL_PATH, svg_stat=svg_stat
                 )
@@ -2249,7 +2249,7 @@ class DashboardManager:
                 return await self.hass.async_add_executor_job(self._get_floorplan_svg_stat_sync)
             except Exception:
                 return False, 0
-        return self._get_floorplan_svg_stat_sync()
+        return False, 0
 
     def _build_floorplan_view_cards(
         self,
@@ -2262,7 +2262,7 @@ class DashboardManager:
         if isinstance(svg_stat, (tuple, list)) and len(svg_stat) == 2:
             svg_exists, svg_mtime = svg_stat
         else:
-            svg_exists, svg_mtime = self._get_floorplan_svg_stat_sync()
+            svg_exists, svg_mtime = (False, 0)
 
         elements: list[dict[str, Any]] = []
 
