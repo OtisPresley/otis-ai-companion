@@ -7,6 +7,15 @@ All notable changes to the Otis AI Companion integration are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.3] - 2026-12-29
+
+### ⚡ Improved
+- **🛡️ Strict HACS Conformance & Unified CI (`.github/workflows/ci.yaml`, `README.md`)**: Consolidated CI, `Validate with HACS`, `Validate with hassfest`, and `OtisPresley/hacs-conformance@v1` (`strict` profile) into `OtisPresley/.github/.github/workflows/hacs-common.yaml@main`, fixed the Home Assistant Analytics badge domain (`otis_ai`), and resolved all 143 strict conformance findings down to 0.
+- **🌐 Modern HA Typing, Metadata & Translations (`config_flow.py`, `manifest.json`, `hacs.json`, `translations/*.json`)**: Migrated `FlowResult` annotations to `ConfigFlowResult`, added `categories` (`ai_voice.voice_assistants`, `ai_voice.ai_models`) to `manifest.json`, removed deprecated `render_readme` from `hacs.json`, removed duplicate `strings.json` in favor of translations-only `translations/en.json`, and synced all 97 service translations across `translations/en.json` and 9 additional locale files (696/696 keys each).
+
+### 🐛 Fixed
+- **⚡ Non-Blocking Async I/O & Shared HTTP Sessions (`__init__.py`, `dashboard_manager.py`, `floorplan_parser.py`, `habit_manager.py`, `local_llm.py`, `log_monitor.py`, `federation_manager.py`, `github_client.py`)**: Removed synchronous event-loop fallback paths across config inspection, SVG stat/parsing, recorder DB lookup, hardware probing, audio file reading, and repo resolution; replaced `yaml.dump` in `DiscoveryEngine` with `json.dumps`; removed the deprecated `hass.http.register_static_path` fallback; and eliminated ad-hoc `aiohttp.ClientSession()` fallbacks in `federation_manager.py` and `github_client.py` in favor of Home Assistant's shared `async_get_clientsession(hass)`.
+
 ## [0.6.2] - 2026-12-18
 
 ### 🐛 Fixed
