@@ -19,11 +19,11 @@ It replaces fragile Jinja2 templates, hardcoded entity mappings, and rigid autom
 - [🗺️ Spatial Graph & Interactive Floor Plan](#️-spatial-graph--interactive-floor-plan)
 - [📦 Installation](#-installation)
   - [HACS (Recommended)](#hacs-recommended)
-  - [Manual Installation](#manual-installation)
-- [📘 Documentation & Wiki](#-documentation--wiki)
+  - [Manual Install](#manual-install)
+- [📘 Documentation](#-documentation)
 - [⚡ Proactive Suggestions & 1-Click Operations](#-proactive-suggestions--1-click-operations)
 - [🔊 Media Architecture & Multi-Zone Matrix Audio](#-media-architecture--multi-zone-matrix-audio)
-- [🏷️ Services Reference](#️-services-reference)
+- [🏷️ Services](#️-services)
 - [🎛️ Otis Companion Lovelace Card](#️-otis-companion-lovelace-card)
 - [🔧 Troubleshooting & Support](#-troubleshooting--support)
 - [💬 Community & Project Links](#-community--project-links)
@@ -90,7 +90,7 @@ Otis AI models your home as an undirected adjacency graph where rooms connect vi
 ### Multimodal Video Walkthrough
 1. **Record**: Walk through your home with your smartphone, speaking room names as you cross thresholds.
 2. **Upload**: Drag and drop `.mp4`, `.mov`, or `.webm` files directly into the Floor Plan upload modal.
-3. **Synthesis**: Otis AI extracts container audio with FFmpeg, transcribes spoken room sequences with Gemini, calculates architectural footprints, and renders an interactive SVG floor plan with clickable light and switch badges.
+3. **Synthesis**: Otis AI extracts container audio with FFmpeg, transcribes spoken room sequences locally with embedded `faster-whisper`, analyzes keyframes with local Vision AI, calculates architectural footprints, and renders an interactive SVG floor plan with clickable light and switch badges.
 
 ---
 
@@ -106,7 +106,7 @@ Otis AI models your home as an undirected adjacency graph where rooms connect vi
 
 ---
 
-### Manual Installation
+### Manual Install
 
 1. Copy the contents of `custom_components/otis_ai` into your Home Assistant installation folder under `/config/custom_components/otis_ai`.
 2. **Restart Home Assistant**:
@@ -117,7 +117,7 @@ Otis AI models your home as an undirected adjacency graph where rooms connect vi
 
 ---
 
-## 📘 Documentation & Wiki
+## 📘 Documentation
 
 Exhaustive, step-by-step guides and architectural references are available in the **[GitHub Wiki](https://github.com/OtisPresley/otis-ai-companion/wiki)**:
 
@@ -166,7 +166,7 @@ data:
 
 ---
 
-## 🏷️ Services Reference
+## 🏷️ Services
 
 Otis AI Companion provides **85 registered services** structured by architectural subsystem:
 
