@@ -38,7 +38,7 @@
 - 🔒 **HACS-Compliant Privacy & Security**: Canonical `sensor`, `binary_sensor`, and `switch` platform entities, zero raw user YAML writes, private `.storage/otis_ai/media` storage via authenticated views, and read-only YAML previews with HA Config API apply fallback.
 
 <p align="center">
-  <img width="900" alt="Otis AI Companion Command Center" src="https://github.com/user-attachments/assets/b8d372f5-430d-4884-9315-97d78a895a82" />
+  <img width="900" alt="Otis AI Companion Command Center" src="https://raw.githubusercontent.com/wiki/OtisPresley/otis-ai-companion/images/ui-command-center.png" />
 </p>
 
 ---
@@ -103,7 +103,7 @@ show_chat: true
 ```
 
 <p align="center">
-  <img width="900" alt="Otis Companion Lovelace Card" src="https://github.com/user-attachments/assets/8437969f-4dcf-4f5e-9b44-86287a19d4c7" />
+  <img width="900" alt="Otis Companion Lovelace Card" src="https://raw.githubusercontent.com/wiki/OtisPresley/otis-ai-companion/images/ui-companion-card.png" />
 </p>
 
 See the **[Lovelace Card Wiki Guide](https://github.com/OtisPresley/otis-ai-companion/wiki/Lovelace-Card)** for all options, editors, and themes.
