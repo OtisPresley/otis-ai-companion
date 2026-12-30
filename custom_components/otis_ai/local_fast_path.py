@@ -15,6 +15,23 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
 _INDICATOR_LIGHT_TOKENS = ("_led", "_screen", "_indicator", "_nightlight", "_backlight", "_status_light")
+_NON_CONTACT_EID_TOKENS = (
+    "cloud_connection", "connectivity", "_outlet", "_plug", "_update",
+    "_battery", "_led", "_motion", "_person", "_vehicle", "_pet",
+    "_tamper", "_switch", "_button", "_power", "_rssi", "_signal",
+    "doorbell", "_visitor", "_ring", "_chime", "_problem", "_keypad",
+    "_occupancy", "_presence", "_package", "_car", "_cat", "_dog",
+    "_bird", "_usps", "_ups", "_fedex", "_amazon", "_sleep",
+)
+_APPLIANCE_DOOR_TOKENS = (
+    "fridge", "refrigerator", "freezer", "flex_zone", "oven",
+    "microwave", "dishwasher", "washer", "dryer", "ice_maker", "wine_cooler",
+)
+
+
+def _is_appliance_door_entity(eid_low: str, name_low: str) -> bool:
+    """Return True if a door binary sensor belongs to an appliance rather than a perimeter door."""
+    return any(tok in eid_low or tok in name_low for tok in _APPLIANCE_DOOR_TOKENS)
 
 _MUTATING_OR_COMPLEX_PATTERNS = (
     # Automation / script / blueprint / scene / theme / dashboard authoring
@@ -68,9 +85,30 @@ _CATEGORY_DEFS: list[tuple[str, str, str, tuple[str, ...]]] = [
 ]
 
 
+_REASONING_OR_TROUBLESHOOTING_PATTERNS = (
+    "why ", "why?", "explain ", "troubleshoot", "diagnose", "how do i ", "how do we ",
+    "how does ", "how can i ", "how can we ", "how should ", "should i ", "should we ",
+    "would you ", "could you ", "what happens when", "what happens if", "what should ",
+    "which is better", "compare ", "step-by-step", "step by step", "recommend ", "suggest ",
+    "not working", "broken", "bug", "failing", "double ", "duplicate", "wrong",
+    "best practice", "evaluate", "replace", "convert", "what do you think", "help me",
+    "test my ", "test conversation", "test ai ",
+)
+
+
+def is_reasoning_or_troubleshooting_query(user_lower: str) -> bool:
+    """Return True when the prompt asks for reasoning, troubleshooting, advice, or comparison."""
+    q = str(user_lower or "").strip().lower()
+    if not q:
+        return False
+    return any(pat in q for pat in _REASONING_OR_TROUBLESHOOTING_PATTERNS)
+
+
 def _is_read_only_local_query(user_lower: str, is_create_auto_intent: bool) -> bool:
     """Return True only when the prompt is a read-only question safe for local fast-path resolution."""
     if is_create_auto_intent:
+        return False
+    if is_reasoning_or_troubleshooting_query(user_lower):
         return False
     # Allow "how many automations" / "list my automations" / "which automations" even though "automation" is in text
     is_automation_inventory = bool(
@@ -160,6 +198,26 @@ def _match_category(user_lower: str) -> tuple[str, str, str] | None:
     return None
 
 
+def _match_distinct_categories(user_lower: str) -> list[str]:
+    """Return distinct semantic categories mentioned in a query, collapsing parent/child overlaps."""
+    raw_keys: list[str] = []
+    for key, _sing, _plur, keywords in _CATEGORY_DEFS:
+        if any(re.search(rf"\b{re.escape(kw)}\b", user_lower) for kw in keywords):
+            raw_keys.append(key)
+    key_set = set(raw_keys)
+    # Collapse parent/child overlaps so single-concept phrases aren't misclassified as compound
+    if "door_window" in key_set:
+        key_set.difference_update({"door", "window", "garage_door"})
+    elif "garage_door" in key_set:
+        key_set.discard("door")
+    if key_set & {"motion", "temp_sensor", "humidity_sensor", "leak_sensor", "battery_sensor"}:
+        key_set.discard("sensor")
+    specific = key_set - {"entity", "device"}
+    if specific:
+        key_set = specific
+    return [k for k in raw_keys if k in key_set]
+
+
 def _filter_entities_by_category(
     cat_key: str,
     entities: list[dict[str, Any]],
@@ -207,17 +265,42 @@ def _filter_entities_by_category(
             ):
                 out.append(e)
         elif cat_key == "door_window":
-            if (dom == "binary_sensor" and dclass in ("door", "window", "garage_door", "opening")) or (
-                dom == "binary_sensor" and any(k in eid_low for k in ("door", "window"))
+            if (
+                dom == "binary_sensor"
+                and not _is_appliance_door_entity(eid_low, name_low)
+                and (
+                    dclass in ("door", "window", "garage_door", "opening")
+                    or (
+                        not dclass
+                        and any(k in eid_low for k in ("door", "window"))
+                        and not any(bad in eid_low for bad in _NON_CONTACT_EID_TOKENS)
+                    )
+                )
             ):
                 out.append(e)
         elif cat_key == "door":
-            if (dom == "binary_sensor" and (dclass in ("door", "garage_door") or "door" in eid_low)) or (
-                dom == "cover" and dclass in ("door", "garage")
-            ):
+            if (
+                dom == "binary_sensor"
+                and not _is_appliance_door_entity(eid_low, name_low)
+                and (
+                    dclass in ("door", "garage_door")
+                    or (
+                        not dclass
+                        and "door" in eid_low
+                        and not any(bad in eid_low for bad in _NON_CONTACT_EID_TOKENS)
+                    )
+                )
+            ) or (dom == "cover" and dclass in ("door", "garage")):
                 out.append(e)
         elif cat_key == "window":
-            if dom == "binary_sensor" and (dclass == "window" or "window" in eid_low):
+            if dom == "binary_sensor" and (
+                dclass == "window"
+                or (
+                    not dclass
+                    and "window" in eid_low
+                    and not any(bad in eid_low for bad in _NON_CONTACT_EID_TOKENS)
+                )
+            ):
                 out.append(e)
         elif cat_key == "motion":
             if dom == "binary_sensor" and (
@@ -435,6 +518,13 @@ def resolve_local_fast_path(
     # ------------------------------------------------------------------
     # 7. Count Queries ("How many ... do I have [in Room]?" / "How many ... are on/open?")
     # ------------------------------------------------------------------
+    # Yield compound multi-category questions (e.g. "open doors and is the alarm armed?") to grounded LLM
+    if (
+        re.search(r"\b(and|also|plus)\b", user_lower)
+        and len(_match_distinct_categories(user_lower)) >= 2
+    ):
+        return None
+
     is_count_query = bool(re.search(r"\b(how many|count of|number of|total number of)\b", user_lower))
     cat_match = _match_category(user_lower)
 
@@ -506,12 +596,17 @@ def resolve_local_fast_path(
             )
 
         if want_on:
-            filtered = [e for e in matched_ents if e["state"].lower() == "on"]
+            pool = (
+                [e for e in matched_ents if not any(tok in e["entity_id"].lower() for tok in _INDICATOR_LIGHT_TOKENS)] or matched_ents
+                if cat_key == "light"
+                else matched_ents
+            )
+            filtered = [e for e in pool if e["state"].lower() == "on"]
             bullets = "\n".join(_format_entity_bullet(e, areas_dict if not matched_rooms else None) for e in filtered[:25])
             extra = f"\n\n{bullets}" if bullets else ""
             return (
-                f"💡 **{len(filtered)}** of **{len(matched_ents)}** {plur} {'is' if len(filtered) == 1 else 'are'} currently **on** {scope_label}.{extra}",
-                f"Counted {len(filtered)}/{len(matched_ents)} active {plur} locally",
+                f"💡 **{len(filtered)}** of **{len(pool)}** {plur} {'is' if len(filtered) == 1 else 'are'} currently **on** {scope_label}.{extra}",
+                f"Counted {len(filtered)}/{len(pool)} active {plur} locally",
             )
 
         if want_open:
@@ -573,10 +668,11 @@ def resolve_local_fast_path(
     #    "Are all doors locked?", "What is playing?", "Are any batteries low?",
     #    "Which devices are unavailable?")
     # ------------------------------------------------------------------
-    # 8a. Battery health check
-    if cat_match and cat_match[0] == "battery_sensor" and any(
-        w in user_lower for w in ("low", "status", "level", "levels", "check", "any ", "which ", "what ")
-    ):
+    # 8a. Battery health check (require explicit battery state/level/low query intent)
+    if cat_match and cat_match[0] == "battery_sensor" and re.search(
+        r"\b(low|status|level|levels|percent|percentage|charge|dead|empty|dying|check|any|which|what)\b",
+        user_lower,
+    ) and not any(w in user_lower for w in ("optimiz", "arbitrage", "schedule", "plan", "saving")):
         batts = _filter_entities_by_category("battery_sensor", all_entities)
         low_batts: list[tuple[float, dict[str, Any]]] = []
         for b in batts:
@@ -627,7 +723,7 @@ def resolve_local_fast_path(
     if (
         (cat_match and cat_match[0] == "lock")
         or re.search(r"\b(locked|unlocked)\b", user_lower)
-    ) and any(w in user_lower for w in ("are ", "is ", "which ", "what ", "status", "check")):
+    ) and re.search(r"^(are |is |which |what |check |status\b)", user_lower) and not re.search(r"\b(if |when |whenever |after |before )\b", user_lower):
         locks = _filter_entities_by_category("lock", all_entities)
         if matched_rooms:
             u_eids = set()
@@ -650,7 +746,9 @@ def resolve_local_fast_path(
     if (
         cat_match
         and cat_match[0] in ("garage_door", "door_window", "door", "window", "cover")
-        and any(w in user_lower for w in ("open", "closed", "are any", "which ", "what ", "is the", "status"))
+        and re.search(r"\b(open|closed)\b", user_lower)
+        and re.search(r"^(are |is |which |what |check |status\b)", user_lower)
+        and "open to" not in user_lower
     ):
         cat_key, sing, plur = cat_match
         scoped = all_entities
@@ -716,8 +814,8 @@ def resolve_local_fast_path(
     is_inventory_list = bool(
         re.search(r"^(what|which|list|show|show me)\b", user_lower)
         and (
-            any(p in user_lower for p in ("do i have", "are in ", "in the ", "list all", "list my", "show my", "show all"))
-            or (matched_rooms and cat_match is not None)
+            any(p in user_lower for p in ("do i have", "list all", "list my", "show my", "show all"))
+            or re.search(r"^(what|which)\s+[a-z\s]{1,30}\b(are in|in the|in my)\b", user_lower)
         )
     )
     if is_inventory_list and cat_match:
@@ -1096,4 +1194,314 @@ async def async_cleanup_idle_media_players(
     return (
         "\n".join(lines),
         f"Turned off {len(turned_off)} idle media player(s), spared {playing_count} playing",
+    )
+
+
+_GUEST_STATUS_RE = re.compile(
+    r"\b(?:is|are|check|show|what(?:'s| is))\b.*\b(?:guest\s*mode|guests?\s+(?:home|staying|here))\b|\bguest\s*mode\s+status\b",
+    re.I,
+)
+_GUEST_ON_RE = re.compile(
+    r"\b(?:turn|switch|set)\s+(?:on\s+)?guest\s*mode(?:\s+on)?\b|\b(?:enable|activate|start)\s+guest\s*mode\b",
+    re.I,
+)
+_GUEST_OFF_RE = re.compile(
+    r"\b(?:turn|switch|set)\s+(?:off\s+)?guest\s*mode(?:\s+off)?\b|\b(?:disable|deactivate|stop|end)\s+guest\s*mode\b",
+    re.I,
+)
+
+
+def is_guest_mode_query(text: str) -> bool:
+    """Return True if text asks about Guest Mode status or requests toggling Guest Mode."""
+    raw = str(text or "").strip()
+    if not raw or "guest" not in raw.lower():
+        return False
+    low = raw.lower()
+    if re.search(r"\b(?:create|write|build|make|generate)\s+(?:an?\s+)?automation\b", low):
+        return False
+    return bool(_GUEST_ON_RE.search(raw) or _GUEST_OFF_RE.search(raw) or _GUEST_STATUS_RE.search(raw))
+
+
+async def async_handle_guest_mode_fast_path(
+    hass: HomeAssistant,
+    text: str,
+    *,
+    guest_mode_manager: Any = None,
+    context: Any = None,
+    ha_user: Any = None,
+) -> tuple[str, str]:
+    """Handle deterministic Guest Mode status queries and admin-gated toggles."""
+    from .guest_mode import is_guest_mode_active
+
+    raw = str(text or "").strip()
+    want_on = bool(_GUEST_ON_RE.search(raw)) and not bool(_GUEST_OFF_RE.search(raw))
+    want_off = bool(_GUEST_OFF_RE.search(raw)) and not bool(_GUEST_ON_RE.search(raw))
+
+    # Toggle path (STRICT admin gate!)
+    if want_on or want_off:
+        uid = getattr(context, "user_id", None) if context is not None else None
+        if _is_auth_active(hass) and (
+            not isinstance(uid, str)
+            or not uid.strip()
+            or ha_user is None
+            or not bool(getattr(ha_user, "is_admin", False))
+        ):
+            return (
+                "🔒 Only Home Assistant administrators can turn Guest Mode on or off.",
+                "Unauthorized Guest Mode toggle blocked",
+            )
+        target_on = want_on
+        sw_st = hass.states.get("switch.otis_guest_mode") if hasattr(hass, "states") else None
+        if sw_st is not None and hasattr(hass, "services"):
+            ctrl_kw: dict[str, Any] = {"blocking": True}
+            if context is not None and type(context).__module__ != "unittest.mock":
+                ctrl_kw["context"] = context
+            await hass.services.async_call(
+                "switch",
+                "turn_on" if target_on else "turn_off",
+                {"entity_id": "switch.otis_guest_mode"},
+                **ctrl_kw,
+            )
+            action_word = "activated" if target_on else "deactivated"
+            return (
+                f"👥 Guest Mode has been **{action_word}** (`switch.otis_guest_mode`).",
+                f"Guest Mode {action_word} via switch.otis_guest_mode",
+            )
+        if guest_mode_manager is not None:
+            if target_on and hasattr(guest_mode_manager, "async_activate_guest_mode"):
+                await guest_mode_manager.async_activate_guest_mode(reason="assist_fast_path")
+            elif not target_on and hasattr(guest_mode_manager, "async_deactivate_guest_mode"):
+                await guest_mode_manager.async_deactivate_guest_mode()
+            action_word = "activated" if target_on else "deactivated"
+            return (
+                f"👥 Guest Mode has been **{action_word}**.",
+                f"Guest Mode {action_word} via GuestModeManager",
+            )
+        return (
+            "⚠️ Guest Mode switch is not available right now.",
+            "Guest Mode toggle unavailable (no switch or manager)",
+        )
+
+    # Read-only status path (zero PINs/secrets!)
+    active = is_guest_mode_active(hass)
+    lines = [f"👥 **Guest Mode** is currently **{'ON' if active else 'OFF'}**."]
+    if guest_mode_manager is not None:
+        if getattr(guest_mode_manager, "overnight_occupancy_detected", False):
+            trig = getattr(guest_mode_manager, "overnight_trigger_sensors", []) or []
+            lines.append(f"🌙 Overnight guest room occupancy **detected** ({', '.join(trig) if trig else 'sensor active'}).")
+        if hasattr(guest_mode_manager, "get_geofence_snapshot"):
+            snap = guest_mode_manager.get_geofence_snapshot()
+            lines.append(
+                f"📍 Residents home: **{len(snap.get('residents_home') or [])}** · "
+                f"Guests home: **{len(snap.get('guests_home') or [])}**"
+            )
+    return (
+        "\n".join(lines),
+        f"Reported Guest Mode status locally ({'ON' if active else 'OFF'})",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 13B-3: Dynamic AI Lighting Effects Fast Path
+# ---------------------------------------------------------------------------
+
+_FX_STOP_RE = re.compile(
+    r"\b(?:stop|end|cancel|halt|clear|disable)\b.*\b(?:light(?:ing)?\s+effect(?:s)?|effect(?:s)?\s+(?:on|in))\b",
+    re.IGNORECASE,
+)
+_FX_LIST_RE = re.compile(
+    r"\b(?:list|show|what|which)\b.*\b(?:light(?:ing)?\s+effect(?:s)?|effect\s+presets?)\b",
+    re.IGNORECASE,
+)
+_FX_CREATE_RE = re.compile(
+    r"\b(?:create|generate|make|build|design|save)\b.*\blight(?:ing)?\s+effect\b",
+    re.IGNORECASE,
+)
+_FX_APPLY_RE = re.compile(
+    r"\b(?:start|play|run|apply|activate|turn\s+on|set)\b.*\b(?:light(?:ing)?\s+effect|(?:seasonal|holiday|monthly)\s+(?:light(?:ing)?\s+)?(?:effect|theme))\b",
+    re.IGNORECASE,
+)
+_FX_SEASONAL_RE = re.compile(
+    r"\b(?:seasonal|holiday|monthly|this\s+month'?s?|today'?s?)\s+(?:light(?:ing)?\s+)?(?:effect|theme)\b",
+    re.IGNORECASE,
+)
+
+
+def is_lighting_effect_query(text: str) -> bool:
+    """Return True if text requests listing, creating, applying, or stopping lighting effects."""
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    low = raw.lower()
+    if "effect" not in low:
+        return False
+    if re.search(r"\b(?:create|write|build|make|generate)\s+(?:an?\s+)?automation\b", low):
+        return False
+    return bool(
+        _FX_STOP_RE.search(raw)
+        or _FX_LIST_RE.search(raw)
+        or _FX_CREATE_RE.search(raw)
+        or _FX_APPLY_RE.search(raw)
+    )
+
+
+def _filter_exposed_light_eids(hass: HomeAssistant, eids: list[str]) -> list[str]:
+    """Enforce Assist conversation exposure strictly on light entity IDs."""
+    try:
+        from homeassistant.components.homeassistant.exposed_entities import async_should_expose
+    except ImportError:
+        return list(eids)
+    exposed: list[str] = []
+    for eid in eids:
+        try:
+            if async_should_expose(hass, "conversation", eid):
+                exposed.append(eid)
+        except Exception:
+            continue
+    return exposed
+
+
+async def async_handle_lighting_effect_fast_path(
+    hass: HomeAssistant,
+    text: str,
+    *,
+    lighting_effects_manager: Any = None,
+    context: Any = None,
+    ha_user: Any = None,
+) -> tuple[str, str]:
+    """Handle deterministic Lighting Effects Studio voice/chat commands."""
+    raw = str(text or "").strip()
+    low = raw.lower()
+    mgr = lighting_effects_manager
+    if mgr is None:
+        return (
+            "⚠️ Dynamic AI Lighting Effects Studio is not initialized right now.",
+            "LightingEffectsManager unavailable",
+        )
+
+    # 1. List available effects & presets (read-only)
+    if _FX_LIST_RE.search(raw):
+        summary = await mgr.async_get_summary()
+        presets = [p["name"] for p in (summary.get("presets") or [])]
+        customs = [c["name"] for c in (summary.get("custom_effects") or [])]
+        active = summary.get("active_runs") or []
+        lines = [
+            f"✨ **Lighting Effects Studio** — **{len(presets)}** presets, **{len(customs)}** custom, **{len(active)}** running.",
+            f"• Presets: {', '.join(presets)}",
+        ]
+        if customs:
+            lines.append(f"• Custom: {', '.join(customs)}")
+        return "\n".join(lines), "Listed lighting effects locally"
+
+    # 2. Stop running effects (with optional restore / turn_off / target light or area)
+    if _FX_STOP_RE.search(raw):
+        if _is_auth_active(hass) and context is None:
+            return (
+                "🔒 Caller context is required to stop lighting effects.",
+                "Blocked lighting effect stop without context",
+            )
+        restore = any(w in low for w in ("restore", "revert", "back", "previous"))
+        turn_off = any(w in low for w in ("turn off", "shut off", "power off", "and off"))
+        caps = mgr.discover_lighting_capabilities()
+        stop_entities = mgr._match_lights_in_prompt(low, caps) if hasattr(mgr, "_match_lights_in_prompt") else []
+        stop_areas = mgr._match_areas_in_prompt(low, caps) if (not stop_entities and hasattr(mgr, "_match_areas_in_prompt")) else []
+        res = await mgr.async_stop_effect(
+            entity_ids=stop_entities or None,
+            area_ids=stop_areas or None,
+            restore=restore,
+            turn_off=turn_off,
+            context=context,
+        )
+        stopped = len(res.get("stopped_runs") or [])
+        restored = len(res.get("restored_lights") or [])
+        turned_off = len(res.get("turned_off_lights") or [])
+        if stopped == 0 and turned_off == 0:
+            return "ℹ️ No lighting effects are currently running.", "No active lighting effects to stop"
+        extra = ""
+        if turn_off:
+            extra = f" and turned off **{turned_off}** light(s)"
+        elif restore:
+            extra = f" and restored **{restored}** light(s)"
+        return (
+            f"⏹ Stopped **{stopped}** lighting effect run(s){extra}.",
+            f"Stopped {stopped} lighting effect(s) (restore={restore}, turn_off={turn_off})",
+        )
+
+    # 3. Create & save custom lighting effect (STRICT admin gate!)
+    if _FX_CREATE_RE.search(raw):
+        uid = getattr(context, "user_id", None) if context is not None else None
+        if _is_auth_active(hass) and (
+            not isinstance(uid, str)
+            or not uid.strip()
+            or ha_user is None
+            or not bool(getattr(ha_user, "is_admin", False))
+        ):
+            return (
+                "🔒 Only Home Assistant administrators can create and save custom lighting effects.",
+                "Unauthorized custom lighting effect creation blocked",
+            )
+        want_apply = any(w in low for w in ("apply", "play", "start", "run"))
+        created = await mgr.async_generate_and_save_effect(
+            raw,
+            apply_immediately=False,
+            context=context,
+        )
+        eff = created.get("effect") or {}
+        if want_apply:
+            caps = mgr.discover_lighting_capabilities()
+            targets = mgr._resolve_targets(eff.get("target_area_ids"), eff.get("target_entity_ids"), caps)
+            exposed_eids = _filter_exposed_light_eids(hass, [t["entity_id"] for t in targets])
+            if exposed_eids:
+                await mgr.async_apply_effect(eff["effect_id"], entity_ids=exposed_eids, context=context)
+        return (
+            f"✨ Saved custom lighting effect **{eff.get('name', 'Custom Effect')}** (`{eff.get('effect_id')}`) — motion: **{eff.get('motion')}**, palette: `{', '.join(eff.get('palette') or [])}`.",
+            f"Created lighting effect {eff.get('effect_id')}",
+        )
+
+    # 4. Apply preset/seasonal/custom/ad-hoc lighting effect (enforces Assist exposure, exact targets & context!)
+    if _is_auth_active(hass) and context is None:
+        return (
+            "🔒 Caller context is required to start lighting effects.",
+            "Blocked lighting effect start without context",
+        )
+    caps = mgr.discover_lighting_capabilities()
+    spec = mgr.synthesize_effect_from_prompt(raw, capabilities=caps)
+    matched_entities = spec.get("target_entity_ids") or []
+    matched_areas = spec.get("target_area_ids") or []
+
+    # Safety guard: NEVER fall back to all house lights if the user named a specific target that didn't match!
+    if not matched_entities and not matched_areas and hasattr(mgr, "_extract_explicit_target_phrase"):
+        unmatched = mgr._extract_explicit_target_phrase(raw)
+        if unmatched:
+            return (
+                f"⚠️ Could not find a light or area matching **\"{unmatched}\"**. No lights were changed.",
+                f"Blocked whole-house fallback for unmatched target '{unmatched}'",
+            )
+
+    raw_targets = mgr._resolve_targets(matched_areas, matched_entities, caps)
+    exposed_eids = _filter_exposed_light_eids(hass, [t["entity_id"] for t in raw_targets])
+    if not exposed_eids:
+        return (
+            "⚠️ No Assist-exposed available lights matched that request.",
+            "Lighting effect blocked: no exposed lights",
+        )
+    is_seasonal = bool(_FX_SEASONAL_RE.search(raw))
+    res = await mgr.async_apply_effect(
+        "seasonal_auto" if is_seasonal else raw,
+        entity_ids=exposed_eids,
+        seasonal_auto=is_seasonal,
+        context=context,
+    )
+    if not res.get("success"):
+        return (
+            f"⚠️ Could not start lighting effect: {res.get('error', 'unknown error')}",
+            "Lighting effect start failed",
+        )
+    applied_count = len(res.get("applied_lights") or [])
+    native_count = len(res.get("native_applied") or {})
+    return (
+        f"✨ Started **{res.get('name')}** ({res.get('motion')}) on **{applied_count}** light(s)"
+        + (f" ({native_count} native)" if native_count else "")
+        + ".",
+        f"Started lighting effect {res.get('name')} on {applied_count} light(s)",
     )

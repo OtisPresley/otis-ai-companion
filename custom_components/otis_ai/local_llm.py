@@ -1239,8 +1239,11 @@ class LocalLLMManager:
             "recommended": recommended,
             "recommended_model": recommended_model,
             "active_model": active_model,
+            "current_model": active_model,
             "model_switch_recommended": model_switch_recommended,
             "model_recommendation_reason": model_recommendation_reason,
+            "reason": model_recommendation_reason,
+            "installed_models": list(getattr(self, "_cached_models", None) or []),
             "last_benchmark": getattr(self, "_last_benchmark", None),
             "metrics": getattr(self, "_metrics", None),
             "addon_slug": addon_slug,
@@ -1532,7 +1535,7 @@ class LocalLLMManager:
             "model": chosen_model,
             "messages": msg_list,
             "stream": False,
-            "keep_alive": "15m",
+            "keep_alive": "30m",
             "options": {
                 **hw_tuning,
                 "temperature": temperature,
@@ -2089,6 +2092,63 @@ class LocalLLMManager:
             "total_tokens": total_tokens,
             "total_duration_s": round(time.perf_counter() - t0, 2),
         }
+
+    async def async_warmup_model(self, timeout: float = 90.0) -> dict[str, Any]:
+        """Pre-load the configured local Ollama model into VRAM/RAM on startup."""
+        health = await self.async_health_check()
+        if health.get("status") != "online" or not health.get("model_ready"):
+            return {
+                "success": False,
+                "warmed": False,
+                "model": self.model,
+                "error": health.get("error") or "Local LLM offline or model not pulled",
+            }
+        if health.get("provider") != "ollama":
+            return {
+                "success": True,
+                "warmed": False,
+                "provider": health.get("provider"),
+                "model": health.get("active_model") or self.model,
+            }
+        chosen_model = health.get("active_model") or self.model
+        session = self._get_session()
+        headers = self._get_headers()
+        t0 = time.perf_counter()
+        try:
+            payload = {
+                "model": chosen_model,
+                "messages": [{"role": "user", "content": "ok"}],
+                "stream": False,
+                "keep_alive": "30m",
+                "options": {"num_predict": 1, "temperature": 0.0},
+            }
+            async with session.post(
+                f"{self.url}/api/chat",
+                json=payload,
+                headers=headers,
+                timeout=ClientTimeout(total=timeout),
+            ) as resp:
+                elapsed_s = round(time.perf_counter() - t0, 2)
+                if resp.status == 200:
+                    data = await resp.json()
+                    load_ms = round(float(data.get("load_duration") or 0) / 1e6, 1)
+                    _LOGGER.info(
+                        "Warmed up Local Edge AI model '%s' in %ss (load_duration=%sms)",
+                        chosen_model, elapsed_s, load_ms,
+                    )
+                    return {
+                        "success": True,
+                        "warmed": True,
+                        "model": chosen_model,
+                        "elapsed_s": elapsed_s,
+                        "load_duration_ms": load_ms,
+                    }
+                err_txt = (await resp.text())[:160]
+                return {"success": False, "warmed": False, "model": chosen_model, "error": f"HTTP {resp.status}: {err_txt}"}
+        except (TimeoutError, asyncio.TimeoutError):
+            return {"success": False, "warmed": False, "model": chosen_model, "error": f"Warmup timed out after {int(timeout)}s"}
+        except Exception as err:
+            return {"success": False, "warmed": False, "model": chosen_model, "error": str(err)}
 
     async def async_benchmark(self, prompt: str | None = None, model: str | None = None) -> dict[str, Any]:
         """Run a standardized smart home reasoning benchmark against the local LLM using optimal hardware tuning."""

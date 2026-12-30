@@ -23,9 +23,13 @@ from .const import (
     COMMAND_CENTER_DASHBOARD_ID,
     COMMAND_CENTER_DASHBOARD_TITLE,
     COMMAND_CENTER_DASHBOARD_URL_PATH,
+    GUEST_DASHBOARD_ICON,
+    GUEST_DASHBOARD_ID,
+    GUEST_DASHBOARD_TITLE,
+    GUEST_DASHBOARD_URL_PATH,
     resolve_otis_entity_id,
 )
-from .room_canvas import build_unified_room_view
+from .room_canvas import build_unified_room_view, is_internal_helper_entity
 from .floorplan_parser import (
     compute_room_center_pin_positions,
     select_intelligent_room_controls,
@@ -38,6 +42,74 @@ OTIS_DASHBOARD_ID = "otis_ai"
 OTIS_DASHBOARD_URL_PATH = "otis-ai"
 OTIS_DASHBOARD_TITLE = "Otis AI"
 OTIS_DASHBOARD_ICON = "mdi:robot-outline"
+
+# Strict privacy & security denylists for Guest Dashboard sync
+_GUEST_FORBIDDEN_DOMAINS: frozenset[str] = frozenset({
+    "alarm_control_panel",
+    "camera",
+    "lock",
+    "person",
+    "device_tracker",
+    "automation",
+    "script",
+    "update",
+    "siren",
+})
+_GUEST_FORBIDDEN_ENTITY_TOKENS: tuple[str, ...] = (
+    "otis_guest_mode",
+    "alarm",
+    "lock_code",
+    "security",
+    "camera",
+    "passcode",
+    "doorbell",
+    "frigate",
+    "reolink",
+)
+_GUEST_PIN_TOKEN_RE = re.compile(r"(?:^|[_\.])pin(?:$|[_\.])", re.I)
+_GUEST_PRIVATE_AREA_TOKENS: tuple[str, ...] = (
+    "master",
+    "primary",
+    "office",
+    "study",
+    "closet",
+    "server",
+    "network",
+    "rack",
+    "utility",
+    "mechanical",
+    "garage",
+    "laundry",
+    "attic",
+    "nursery",
+    "kids",
+    "child",
+    "basement_storage",
+)
+_GUEST_COMMON_AREA_TOKENS: tuple[str, ...] = (
+    "guest",
+    "living",
+    "great",
+    "family",
+    "kitchen",
+    "dining",
+    "foyer",
+    "entry",
+    "hallway",
+    "theater",
+    "media",
+    "patio",
+    "deck",
+    "porch",
+    "pool",
+    "lanai",
+    "sunroom",
+    "game",
+    "bar",
+    "den",
+    "loft",
+)
+_GUEST_ADMIN_STUDIO_PATHS: frozenset[str] = frozenset({"security", "energy", "floorplan"})
 
 # Interactive entity domains whose live state is legitimately "unknown" when idle
 # (e.g. SleepIQ foundation presets at custom bed angles, unpressed buttons, scenes/scripts).
@@ -346,6 +418,604 @@ class DashboardManager:
     # Alias for backward compatibility
     async_ensure_command_center_dashboard = async_ensure_user_command_center_dashboard
 
+    @staticmethod
+    def _is_entity_guest_safe(entity_id: str) -> bool:
+        """Return False if entity_id belongs to a forbidden security/admin domain or token."""
+        eid = str(entity_id or "").strip().lower()
+        if not eid or "." not in eid:
+            return True
+        dom = eid.split(".", 1)[0]
+        if dom in _GUEST_FORBIDDEN_DOMAINS:
+            return False
+        if any(tok in eid for tok in _GUEST_FORBIDDEN_ENTITY_TOKENS):
+            return False
+        if _GUEST_PIN_TOKEN_RE.search(eid):
+            return False
+        return True
+
+    @classmethod
+    def _sanitize_guest_card_tree(
+        cls,
+        obj: Any,
+        *,
+        guest_url_path: str = GUEST_DASHBOARD_URL_PATH,
+        allowed_slugs: set[str] | None = None,
+        is_guest_target: bool = True,
+        source_url_paths: tuple[str, ...] | None = None,
+    ) -> tuple[Any, int]:
+        """Recursively strip forbidden entities/cards and rewrite dashboard nav paths for guests."""
+        stripped = 0
+        src_paths = tuple(
+            dict.fromkeys(
+                [
+                    OTIS_DASHBOARD_URL_PATH,
+                    COMMAND_CENTER_DASHBOARD_URL_PATH,
+                    GUEST_DASHBOARD_URL_PATH,
+                    *(source_url_paths or ()),
+                ]
+            )
+        )
+
+        def _rewrite_dash_str(raw: str) -> str:
+            val = raw
+            for src_path in src_paths:
+                if not src_path or src_path == guest_url_path:
+                    continue
+                val = val.replace(f"/{src_path}/", f"/{guest_url_path}/")
+                if val == f"/{src_path}":
+                    val = f"/{guest_url_path}"
+                elif val == f"/{src_path}/":
+                    val = f"/{guest_url_path}/"
+            return val
+
+        if isinstance(obj, str):
+            return _rewrite_dash_str(obj), 0
+
+        if isinstance(obj, list):
+            new_list: list[Any] = []
+            for item in obj:
+                if isinstance(item, str) and "." in item and not item.startswith(("http", "/")):
+                    if re.match(r"^[a-z_]+\.[a-z0-9_]+$", item.lower()) and not cls._is_entity_guest_safe(item):
+                        stripped += 1
+                        continue
+                sanitized, sub_stripped = cls._sanitize_guest_card_tree(
+                    item,
+                    guest_url_path=guest_url_path,
+                    allowed_slugs=allowed_slugs,
+                    is_guest_target=is_guest_target,
+                    source_url_paths=source_url_paths,
+                )
+                stripped += sub_stripped
+                if sanitized is None:
+                    continue
+                new_list.append(sanitized)
+            return new_list, stripped
+
+        if isinstance(obj, dict):
+            # Drop card outright if primary entity is forbidden
+            ent_val = obj.get("entity")
+            if isinstance(ent_val, str) and not cls._is_entity_guest_safe(ent_val):
+                return None, 1
+            # Drop navigation links targeting admin-only studios or disallowed areas
+            nav_path = obj.get("navigation_path") or obj.get("path")
+            if isinstance(nav_path, str) and obj.get("action") == "navigate":
+                np_low = nav_path.lower().rstrip("/")
+                tail = np_low.rsplit("/", 1)[-1]
+                if tail in _GUEST_ADMIN_STUDIO_PATHS:
+                    return None, 1
+                if allowed_slugs is not None and tail.startswith("area_") and tail[5:] not in allowed_slugs:
+                    return None, 1
+
+            out: dict[str, Any] = {}
+            for k, v in obj.items():
+                if k == "camera_image":
+                    stripped += 1
+                    continue
+                if k in ("locks", "people"):
+                    if isinstance(v, list):
+                        stripped += len(v)
+                        out[k] = []
+                        continue
+                if k == "entity_id" and isinstance(v, str) and not cls._is_entity_guest_safe(v):
+                    return None, 1
+                if k == "dashboard_url_path" and isinstance(v, str):
+                    out[k] = guest_url_path
+                    continue
+                if k == "back_path" and isinstance(v, str):
+                    out[k] = _rewrite_dash_str(v)
+                    continue
+                sanitized, sub_stripped = cls._sanitize_guest_card_tree(
+                    v,
+                    guest_url_path=guest_url_path,
+                    allowed_slugs=allowed_slugs,
+                    is_guest_target=is_guest_target,
+                    source_url_paths=source_url_paths,
+                )
+                stripped += sub_stripped
+                if sanitized is None and k in ("entity", "entity_id", "tap_action"):
+                    continue
+                out[k] = sanitized
+
+            if out.get("type") == "custom:otis-companion-card":
+                if is_guest_target:
+                    out["dashboard_url_path"] = guest_url_path
+                    out["guest_mode_view"] = True
+                    if out.get("mode") in ("room_view", "media_studio", "climate"):
+                        out["back_path"] = f"/{guest_url_path}/home"
+                else:
+                    out.pop("guest_mode_view", None)
+                    out["dashboard_url_path"] = guest_url_path
+                    if "back_path" in out:
+                        out["back_path"] = f"/{guest_url_path}/home"
+
+            # Drop empty entities-card containers if all entities were stripped
+            if "entities" in obj and isinstance(obj.get("entities"), list) and obj["entities"] and not out.get("entities"):
+                return None, stripped
+            if "cards" in obj and isinstance(obj.get("cards"), list) and obj["cards"] and not out.get("cards"):
+                return None, stripped
+            return out, stripped
+
+        return obj, 0
+
+    def _resolve_guest_allowed_areas(
+        self,
+        areas: list[dict[str, Any]],
+        user_rules: dict[str, Any],
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Select guest-safe common/guest areas and return (allowed, excluded_names)."""
+        explicit_raw = [
+            str(x).strip().lower()
+            for x in (user_rules.get("guest_dashboard_allowed_areas") or [])
+            if str(x).strip()
+        ]
+        allowed: list[dict[str, Any]] = []
+        excluded: list[str] = []
+
+        if explicit_raw:
+            explicit_set = set(explicit_raw)
+            for area in areas:
+                a_id = str(area.get("id") or "").lower()
+                a_slug = str(area.get("slug") or "").lower()
+                a_name = str(area.get("name") or a_id)
+                if a_id in explicit_set or a_slug in explicit_set or a_name.lower() in explicit_set:
+                    allowed.append(area)
+                else:
+                    excluded.append(a_name)
+            return allowed, excluded
+
+        common_matched: list[dict[str, Any]] = []
+        non_private: list[dict[str, Any]] = []
+        for area in areas:
+            a_id = str(area.get("id") or "").lower()
+            a_slug = str(area.get("slug") or "").lower()
+            a_name = str(area.get("name") or a_id)
+            hay = f"{a_id} {a_slug} {a_name.lower()}"
+            is_private = any(tok in hay for tok in _GUEST_PRIVATE_AREA_TOKENS) and "guest" not in hay
+            is_common = any(tok in hay for tok in _GUEST_COMMON_AREA_TOKENS)
+            if is_private:
+                excluded.append(a_name)
+                continue
+            non_private.append(area)
+            if is_common:
+                common_matched.append(area)
+
+        if common_matched:
+            chosen_ids = {a.get("id") for a in common_matched}
+            for area in non_private:
+                if area.get("id") not in chosen_ids:
+                    excluded.append(str(area.get("name") or area.get("id") or ""))
+            return common_matched, excluded
+        return non_private, excluded
+
+    def _collect_guest_areas(
+        self,
+        capability_map: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Collect areas with their guest-safe entities from HA registries or capability_map."""
+        valid_eids: set[str] = set()
+        if hasattr(self.hass, "states") and hasattr(self.hass.states, "async_all"):
+            try:
+                for st in self.hass.states.async_all():
+                    if st.state not in ("unavailable", None, ""):
+                        valid_eids.add(str(st.entity_id))
+            except Exception:
+                pass
+
+        areas_dict: dict[str, dict[str, Any]] = {}
+        try:
+            area_reg = ar.async_get(self.hass)
+            for a in area_reg.async_list_areas():
+                areas_dict[a.id] = {
+                    "id": a.id,
+                    "name": a.name,
+                    "slug": self._slugify(a.name),
+                    "entities": [],
+                }
+            ent_reg = er.async_get(self.hass)
+            for entry in ent_reg.entities.values():
+                if not entry.area_id or entry.area_id not in areas_dict:
+                    continue
+                if entry.disabled_by or entry.hidden_by:
+                    continue
+                eid = str(entry.entity_id)
+                if not self._is_entity_guest_safe(eid):
+                    continue
+                dom = eid.split(".", 1)[0]
+                if is_internal_helper_entity({"entity_id": eid, "domain": dom}):
+                    continue
+                st = self.hass.states.get(eid) if hasattr(self.hass, "states") else None
+                state_val = str(st.state) if st else "unknown"
+                if valid_eids and eid not in valid_eids:
+                    continue
+                areas_dict[entry.area_id]["entities"].append({
+                    "entity_id": eid,
+                    "domain": dom,
+                    "name": (st.attributes.get("friendly_name") if st else None) or entry.name or entry.original_name or eid,
+                    "state": state_val,
+                    "attributes": dict(st.attributes) if st else {},
+                    "device_class": (st.attributes.get("device_class") if st else None) or entry.device_class or entry.original_device_class,
+                })
+        except Exception:
+            pass
+
+        if not areas_dict and isinstance(capability_map, dict):
+            raw_areas = capability_map.get("areas") or {}
+            raw_ents = capability_map.get("entities") or []
+            for aid, ainfo in raw_areas.items():
+                aname = ainfo.get("name", aid) if isinstance(ainfo, dict) else str(ainfo)
+                areas_dict[str(aid)] = {
+                    "id": str(aid),
+                    "name": str(aname),
+                    "slug": self._slugify(str(aname)),
+                    "entities": [],
+                }
+            for e in raw_ents:
+                if not isinstance(e, dict):
+                    continue
+                aid = str(e.get("area_id") or "")
+                eid = str(e.get("entity_id") or "")
+                if aid in areas_dict and eid and self._is_entity_guest_safe(eid) and not is_internal_helper_entity(e):
+                    areas_dict[aid]["entities"].append(dict(e))
+
+        return sorted(
+            [a for a in areas_dict.values() if a["entities"]],
+            key=lambda item: item["name"].lower(),
+        )
+
+    async def async_ensure_guest_dashboard(
+        self,
+        capability_map: dict[str, Any] | None = None,
+        force_regenerate: bool = False,
+        guest_mode_active: bool | None = None,
+        url_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Create/sync a privacy-hardened Guest Dashboard via DashboardsCollection + LovelaceStorage."""
+        user_rules = self._get_user_rules()
+        eff_url_path = str(
+            url_path or user_rules.get("guest_dashboard_url_path") or GUEST_DASHBOARD_URL_PATH
+        ).strip().lower() or GUEST_DASHBOARD_URL_PATH
+        dash_id = GUEST_DASHBOARD_ID if eff_url_path == GUEST_DASHBOARD_URL_PATH else eff_url_path.replace("-", "_")
+
+        if guest_mode_active is None:
+            sw = self.hass.states.get("switch.otis_guest_mode") if hasattr(self.hass, "states") else None
+            guest_mode_active = bool(
+                (sw and str(getattr(sw, "state", "")).lower() == "on")
+                or user_rules.get("guest_mode_enabled", False)
+            )
+
+        hide_when_inactive = bool(user_rules.get("guest_dashboard_hide_when_inactive", True))
+        show_in_sidebar = bool(guest_mode_active or not hide_when_inactive)
+        layout_style = str(user_rules.get("dashboard_layout") or "modern_sections")
+        nav_style = str(user_rules.get("navigation_style") or "sleek_buttons")
+
+        all_areas = self._collect_guest_areas(capability_map)
+        allowed_areas, excluded_areas = self._resolve_guest_allowed_areas(all_areas, user_rules)
+        allowed_slugs = {a["slug"] for a in allowed_areas}
+
+        # Load admin/command-center theme & customized room subviews to inherit
+        admin_cfg = await self._async_load_dashboard_config(OTIS_DASHBOARD_URL_PATH)
+        cc_cfg = await self._async_load_dashboard_config(COMMAND_CENTER_DASHBOARD_URL_PATH)
+        inherited_theme = (
+            user_rules.get("theme")
+            or (admin_cfg.get("theme") if isinstance(admin_cfg, dict) else None)
+            or (cc_cfg.get("theme") if isinstance(cc_cfg, dict) else None)
+        )
+        source_views_by_path: dict[str, dict[str, Any]] = {}
+        for cfg in (admin_cfg, cc_cfg):
+            if isinstance(cfg, dict):
+                for v in cfg.get("views") or []:
+                    if isinstance(v, dict) and v.get("path"):
+                        source_views_by_path[str(v["path"])] = v
+
+        # Guest-safe studios only (never security/energy/floorplan)
+        all_studios = self._get_active_studios(capability_map)
+        guest_studios = [
+            {"key": st["key"], "name": st["name"], "path": st.get("path") or st["key"], "icon": st["icon"]}
+            for st in all_studios
+            if st.get("key") in ("media", "climate")
+        ]
+
+        weather_eid = None
+        if hasattr(self.hass, "states"):
+            w_list = list(self.hass.states.async_all("weather") or [])
+            if w_list:
+                weather_eid = str(w_list[0].entity_id)
+
+        room_summaries: list[dict[str, Any]] = []
+        valid_eids: set[str] = set()
+        for area in allowed_areas:
+            area_ents = area["entities"]
+            for e in area_ents:
+                valid_eids.add(e["entity_id"])
+            room_lights = [e["entity_id"] for e in area_ents if e.get("domain") == "light"]
+            room_media = [e["entity_id"] for e in area_ents if e.get("domain") == "media_player"]
+            room_climates = [e["entity_id"] for e in area_ents if e.get("domain") == "climate"]
+            temp_eid = next(
+                (
+                    e["entity_id"]
+                    for e in area_ents
+                    if e.get("domain") == "sensor"
+                    and str(e.get("device_class") or "").lower() == "temperature"
+                ),
+                None,
+            )
+            room_summaries.append({
+                "id": area["id"],
+                "name": area["name"],
+                "slug": area["slug"],
+                "icon": self._get_room_icon(area["name"], area["id"]),
+                "path": f"/{eff_url_path}/area_{area['slug']}",
+                "presence_entity": None,
+                "temp_entity": temp_eid,
+                "lights": room_lights[:12],
+                "media_players": room_media[:4],
+                "climates": room_climates[:2],
+                "locks": [],
+                "other_controls": [],
+                "other_controls_count": 0,
+            })
+
+        home_card: dict[str, Any] = {
+            "type": "custom:otis-companion-card",
+            "mode": "home_overview",
+            "title": "👥 Guest Home",
+            "dashboard_url_path": eff_url_path,
+            "content_focus": "balanced",
+            "nav_style": nav_style,
+            "guest_mode_view": True,
+            "home_data": {
+                "studios": guest_studios,
+                "weather_entity": weather_eid,
+                "calendar_entities": [],
+                "people": [],
+                "house_mode_entity": None,
+                "guest_mode_entity": None,
+                "presence_enabled": False,
+                "rooms": room_summaries,
+            },
+        }
+        home_view: dict[str, Any] = {
+            "title": "Guest Home",
+            "path": "home",
+            "icon": "mdi:home-account",
+            "type": "panel",
+            **({"theme": inherited_theme} if inherited_theme else {}),
+            "badges": [],
+            "cards": [home_card],
+        }
+
+        views: list[dict[str, Any]] = [home_view]
+        stripped_total = 0
+
+        for st in guest_studios:
+            s_key = st["key"]
+            if s_key in source_views_by_path and not force_regenerate:
+                cloned, s_cnt = self._sanitize_guest_card_tree(
+                    copy.deepcopy(source_views_by_path[s_key]),
+                    guest_url_path=eff_url_path,
+                    allowed_slugs=allowed_slugs,
+                )
+                stripped_total += s_cnt
+                if isinstance(cloned, dict):
+                    views.append(cloned)
+                    continue
+            if s_key == "media":
+                s_cards = self._build_media_view_cards(capability_map, dashboard_url_path=eff_url_path, nav_style=nav_style)
+            else:
+                s_cards = self._build_climate_view_cards(capability_map, dashboard_url_path=eff_url_path, nav_style=nav_style, layout_style=layout_style)
+            sanitized_cards, s_cnt = self._sanitize_guest_card_tree(
+                s_cards, guest_url_path=eff_url_path, allowed_slugs=allowed_slugs
+            )
+            stripped_total += s_cnt
+            views.append(
+                self._build_studio_view(st["name"], st["key"], st["icon"], sanitized_cards or [], layout_style=layout_style, is_panel=True)
+            )
+
+        for area in allowed_areas:
+            vpath = f"area_{area['slug']}"
+            if vpath in source_views_by_path and not force_regenerate:
+                cloned_rv, rv_cnt = self._sanitize_guest_card_tree(
+                    copy.deepcopy(source_views_by_path[vpath]),
+                    guest_url_path=eff_url_path,
+                    allowed_slugs=allowed_slugs,
+                )
+                stripped_total += rv_cnt
+                if isinstance(cloned_rv, dict):
+                    views.append(cloned_rv)
+                    continue
+            rview = self._build_room_subview(
+                area["id"],
+                {"name": area["name"]},
+                area["entities"],
+                valid_eids,
+                layout_style=layout_style,
+                nav_style=nav_style,
+                dashboard_url_path=eff_url_path,
+                capability_map=capability_map,
+            )
+            if rview:
+                sanitized_rv, rv_cnt = self._sanitize_guest_card_tree(
+                    rview, guest_url_path=eff_url_path, allowed_slugs=allowed_slugs
+                )
+                stripped_total += rv_cnt
+                if isinstance(sanitized_rv, dict):
+                    views.append(sanitized_rv)
+
+        guest_config: dict[str, Any] = {
+            "title": GUEST_DASHBOARD_TITLE,
+            **({"theme": inherited_theme} if inherited_theme else {}),
+            "views": views,
+        }
+        item = {
+            "id": dash_id,
+            "url_path": eff_url_path,
+            "title": GUEST_DASHBOARD_TITLE,
+            "icon": GUEST_DASHBOARD_ICON,
+            "require_admin": False,
+            "show_in_sidebar": show_in_sidebar,
+            "mode": "storage",
+        }
+        reg_res = await self._async_register_and_save_dashboard(
+            item=item,
+            dashboard_config=guest_config,
+            overwrite_config=True,
+            force_regenerate=force_regenerate,
+        )
+        return {
+            **reg_res,
+            "direction": "admin_to_guest",
+            "show_in_sidebar": show_in_sidebar,
+            "synced_areas": [a["name"] for a in allowed_areas],
+            "excluded_areas": excluded_areas,
+            "stripped_sensitive_entities_count": stripped_total,
+            "theme": inherited_theme,
+            "views_count": len(views),
+        }
+
+    async def async_sync_guest_dashboard(
+        self,
+        capability_map: dict[str, Any] | None = None,
+        force_regenerate: bool = False,
+        guest_mode_active: bool | None = None,
+        direction: str = "admin_to_guest",
+    ) -> dict[str, Any]:
+        """Synchronize Guest <-> Admin dashboards safely (never strips Admin security cards)."""
+        eff_dir = str(direction or "admin_to_guest").strip().lower()
+        if eff_dir != "guest_to_admin":
+            return await self.async_ensure_guest_dashboard(
+                capability_map=capability_map,
+                force_regenerate=force_regenerate,
+                guest_mode_active=guest_mode_active,
+            )
+
+        user_rules = self._get_user_rules()
+        eff_url_path = str(user_rules.get("guest_dashboard_url_path") or GUEST_DASHBOARD_URL_PATH).strip().lower()
+        guest_cfg = await self._async_load_dashboard_config(eff_url_path)
+        if not isinstance(guest_cfg, dict):
+            return {
+                "success": False,
+                "direction": "guest_to_admin",
+                "error": f"Guest dashboard '{eff_url_path}' not found.",
+                "updated_views": [],
+            }
+
+        all_areas = self._collect_guest_areas(capability_map)
+        allowed_areas, _ = self._resolve_guest_allowed_areas(all_areas, user_rules)
+        allowed_paths = {f"area_{a['slug']}" for a in allowed_areas}
+        guest_views_by_path = {
+            str(v["path"]): v
+            for v in (guest_cfg.get("views") or [])
+            if isinstance(v, dict) and str(v.get("path") or "") in allowed_paths
+        }
+        if not guest_views_by_path:
+            return {
+                "success": True,
+                "direction": "guest_to_admin",
+                "updated_views": [],
+                "message": "No guest-allowed room views available to sync.",
+            }
+
+        updated_views: list[str] = []
+        lovelace_data = self._get_lovelace_data()
+        for target_id, target_path, target_title, target_icon, req_admin in (
+            (OTIS_DASHBOARD_ID, OTIS_DASHBOARD_URL_PATH, OTIS_DASHBOARD_TITLE, OTIS_DASHBOARD_ICON, True),
+            (COMMAND_CENTER_DASHBOARD_ID, COMMAND_CENTER_DASHBOARD_URL_PATH, COMMAND_CENTER_DASHBOARD_TITLE, COMMAND_CENTER_DASHBOARD_ICON, False),
+        ):
+            target_cfg = await self._async_load_dashboard_config(target_path)
+            if not isinstance(target_cfg, dict):
+                continue
+            new_views: list[dict[str, Any]] = []
+            changed = False
+            for tv in target_cfg.get("views") or []:
+                if not isinstance(tv, dict):
+                    continue
+                vpath = str(tv.get("path") or "")
+                gv = guest_views_by_path.get(vpath)
+                if gv is None:
+                    new_views.append(tv)
+                    continue
+                # Preserve all Admin security/camera/lock cards untouched while applying guest-safe view metadata/order
+                merged_view = copy.deepcopy(tv)
+                if gv.get("icon"):
+                    merged_view["icon"] = gv["icon"]
+                if gv.get("title"):
+                    merged_view["title"] = gv["title"]
+                if isinstance(gv.get("cards"), list) and isinstance(merged_view.get("cards"), list):
+                    def _is_sec_card(c: Any) -> bool:
+                        try:
+                            blob = json.dumps(c).lower()
+                        except Exception:
+                            return False
+                        return any(tok in blob for tok in ('"alarm_control_panel.', '"camera.', '"lock.', '"person.', "alarm_control_panel", '"lock_code'))
+
+                    preserved_sec = [c for c in merged_view["cards"] if _is_sec_card(c)]
+                    guest_safe_cards, _ = self._sanitize_guest_card_tree(
+                        copy.deepcopy(gv["cards"]),
+                        guest_url_path=target_path,
+                        is_guest_target=False,
+                        source_url_paths=(eff_url_path,),
+                    )
+                    rebuilt_cards = list(guest_safe_cards or []) + preserved_sec
+                    if rebuilt_cards:
+                        merged_view["cards"] = rebuilt_cards
+                        changed = True
+                        if vpath not in updated_views:
+                            updated_views.append(vpath)
+                new_views.append(merged_view)
+
+            if changed:
+                updated_cfg = dict(target_cfg)
+                updated_cfg["views"] = new_views
+                if lovelace_data is not None and target_path in getattr(lovelace_data, "dashboards", {}):
+                    dash_obj = lovelace_data.dashboards[target_path]
+                    if hasattr(dash_obj, "async_save"):
+                        try:
+                            await dash_obj.async_save(updated_cfg)
+                            self.hass.bus.async_fire("lovelace_updated", {"url_path": target_path})
+                        except Exception as save_err:
+                            _LOGGER.debug("guest_to_admin save skipped for %s: %s", target_path, save_err)
+                else:
+                    await self._async_register_and_save_dashboard(
+                        item={
+                            "id": target_id,
+                            "url_path": target_path,
+                            "title": target_title,
+                            "icon": target_icon,
+                            "require_admin": req_admin,
+                            "show_in_sidebar": True,
+                            "mode": "storage",
+                        },
+                        dashboard_config=updated_cfg,
+                        overwrite_config=True,
+                    )
+
+        return {
+            "success": True,
+            "direction": "guest_to_admin",
+            "updated_views": updated_views,
+            "message": f"Synced {len(updated_views)} guest-safe room view(s) to Admin/Command Center (security cards preserved).",
+        }
+
     def _build_people_and_pets_section(
         self,
         user_rules: dict[str, Any],
@@ -567,7 +1237,6 @@ class DashboardManager:
             "waterguru",
             "iopool",
             "sutro",
-            "mydolphin_plus",
             "spaclient",
             "balboa",
             "gecko",
@@ -579,12 +1248,16 @@ class DashboardManager:
             if e.get("device_id") and str(e.get("platform", "")).lower() in pool_platforms
         }
         pool_equip_keywords = (
+            "pool",
+            "chlorinator",
+            "skimmer",
+            "filter_cycle",
+            "cleaner",
+            "robot",
             "pentair",
             "hayward",
             "jandy",
             "screenlogic",
-            "poolio",
-            "pool",
         )
 
         for e in entities:
@@ -686,7 +1359,7 @@ class DashboardManager:
                 ("_pool", "high_speed", "low_speed", "pool_pump", "pool_low_speed", "pool_high_speed"),
                 ("bubbler", "fountain", "waterfall", "feature", "blower"),
                 ("light", "color", "led_mode", "led_intensity"),
-                ("vacuum", "poolio"),
+                ("vacuum", "cleaner", "robot"),
                 ("watts", "gpm", "rpm"),
                 ("air_temperature",),
                 ("chemistry_alarm", "freeze_mode", "delay", "active_alert"),
@@ -709,6 +1382,52 @@ class DashboardManager:
         )
 
         return grouped
+
+    def _collect_command_center_valid_eids(
+        self,
+        entities: list[dict[str, Any]],
+        *,
+        allow_recovered: bool = False,
+    ) -> set[str]:
+        """Collect valid Command Center entity IDs, retaining offline/idle controllable appliance devices.
+
+        Seasonal or slow-connecting cloud devices (e.g. pool robots, lawn mowers, water heaters,
+        valves, remotes) can report ``unavailable`` or ``unknown`` at startup while still being
+        valid, user-enabled controllable devices whose complete composite card should appear.
+        """
+        valid_eids = {
+            e["entity_id"]
+            for e in entities
+            if _is_valid_dashboard_entity(e, allow_recovered=allow_recovered)
+        }
+        offline_keep_domains = {
+            "vacuum",
+            "lawn_mower",
+            "water_heater",
+            "valve",
+            "remote",
+            "humidifier",
+        }
+        kept_device_ids: set[str] = set()
+        for e in entities:
+            eid = str(e.get("entity_id") or "")
+            if not eid or e.get("disabled_by") or e.get("hidden_by"):
+                continue
+            dom = str(e.get("domain") or eid.split(".", 1)[0]).lower()
+            if dom in offline_keep_domains:
+                valid_eids.add(eid)
+                if e.get("device_id"):
+                    kept_device_ids.add(str(e["device_id"]))
+
+        if kept_device_ids:
+            for e in entities:
+                eid = str(e.get("entity_id") or "")
+                dev_id = e.get("device_id")
+                if not eid or not dev_id or e.get("disabled_by") or e.get("hidden_by"):
+                    continue
+                if str(dev_id) in kept_device_ids:
+                    valid_eids.add(eid)
+        return valid_eids
 
     def _get_active_studios(self, capability_map: dict[str, Any] | None) -> list[dict[str, Any]]:
         """Return active Studio definitions with dynamic names based on discovered integrations."""
@@ -979,7 +1698,7 @@ class DashboardManager:
                 device_reg = dr.async_get(self.hass)
                 entity_reg = er.async_get(self.hass)
                 raw_devices = getattr(device_reg, "devices", {})
-                device_iter = list(raw_devices.values() if isinstance(raw_devices, dict) else raw_devices)
+                device_iter = list(raw_devices.values() if type(raw_devices) is dict else raw_devices)
                 dev_areas = {d.id: d.area_id for d in device_iter}
                 dev_models = {d.id: getattr(d, "model", None) for d in device_iter}
                 areas_map = {a.id: {"name": a.name, "entities": []} for a in area_reg.async_list_areas()}
@@ -1011,11 +1730,7 @@ class DashboardManager:
             except Exception as reg_err:
                 _LOGGER.debug("Could not read registries for user command center fallback: %s", reg_err)
 
-        valid_eids = {
-            e["entity_id"]
-            for e in entities_list
-            if _is_valid_dashboard_entity(e, allow_recovered=True)
-        }
+        valid_eids = self._collect_command_center_valid_eids(entities_list, allow_recovered=True)
         entities_by_id = {e["entity_id"]: e for e in entities_list}
         entities_by_area: dict[str, list[dict[str, Any]]] = {}
         for e in entities_list:
@@ -1026,10 +1741,11 @@ class DashboardManager:
         active_areas = []
         for aid, ainfo in sorted(areas_map.items(), key=lambda kv: str(kv[1].get("name", kv[0])).lower()):
             room_entities = list(entities_by_area.get(aid, []))
-            if not room_entities and ainfo.get("entities"):
-                for eid in ainfo["entities"]:
-                    if eid in entities_by_id:
-                        room_entities.append(entities_by_id[eid])
+            seen_room_eids = {e.get("entity_id") for e in room_entities if e.get("entity_id")}
+            for eid in ainfo.get("entities") or []:
+                if eid in entities_by_id and eid not in seen_room_eids:
+                    room_entities.append(entities_by_id[eid])
+                    seen_room_eids.add(eid)
             has_active = any(
                 not e.get("disabled_by") and not e.get("hidden_by") and e.get("entity_id") in valid_eids
                 for e in room_entities
@@ -1100,6 +1816,7 @@ class DashboardManager:
 
         # Structured room summaries for the unified Home Overview grid
         presence_enabled = bool(user_rules.get("presence_room_cards", True))
+        all_controllable_domains = self._get_controllable_domains()
         room_summaries: list[dict[str, Any]] = []
         for area in active_areas:
             area_ents = [
@@ -1117,6 +1834,14 @@ class DashboardManager:
             room_media = [e["entity_id"] for e in area_ents if e.get("domain") == "media_player"]
             room_climates = [e["entity_id"] for e in area_ents if e.get("domain") == "climate"]
             room_locks = [e["entity_id"] for e in area_ents if e.get("domain") == "lock"]
+            room_other_ctrl = [
+                e["entity_id"]
+                for e in area_ents
+                if e.get("domain") in all_controllable_domains
+                and e.get("domain") not in ("light", "media_player", "climate", "lock", "camera", "sensor", "binary_sensor", "automation", "script", "scene")
+                and e.get("entity_category") not in ("config", "diagnostic")
+                and not is_internal_helper_entity(e)
+            ]
             presence_eid = next(
                 (
                     e["entity_id"]
@@ -1156,6 +1881,8 @@ class DashboardManager:
                 "media_players": room_media[:4],
                 "climates": room_climates[:2],
                 "locks": room_locks[:4],
+                "other_controls": room_other_ctrl[:12],
+                "other_controls_count": len(room_other_ctrl),
             })
 
         home_card: dict[str, Any] = {
@@ -1328,7 +2055,7 @@ class DashboardManager:
                 device_reg = dr.async_get(self.hass)
                 entity_reg = er.async_get(self.hass)
                 raw_devices = getattr(device_reg, "devices", {})
-                device_iter = list(raw_devices.values() if isinstance(raw_devices, dict) else raw_devices)
+                device_iter = list(raw_devices.values() if type(raw_devices) is dict else raw_devices)
                 dev_areas = {d.id: d.area_id for d in device_iter}
                 dev_models = {d.id: getattr(d, "model", None) for d in device_iter}
                 areas_map = {a.id: {"name": a.name, "entities": []} for a in area_reg.async_list_areas()}
@@ -1361,11 +2088,7 @@ class DashboardManager:
                 _LOGGER.debug("Could not read registries for companion dashboard fallback: %s", reg_err)
 
         if areas_map or entities_list:
-            valid_eids = {
-                e["entity_id"]
-                for e in entities_list
-                if _is_valid_dashboard_entity(e, allow_recovered=True)
-            }
+            valid_eids = self._collect_command_center_valid_eids(entities_list, allow_recovered=True)
             entities_by_id = {e["entity_id"]: e for e in entities_list}
             entities_by_area: dict[str, list[dict[str, Any]]] = {}
             for e in entities_list:
@@ -1672,6 +2395,8 @@ class DashboardManager:
                         merged_v[prop] = ex_v[prop]
                     elif prop in fresh_v:
                         merged_v[prop] = fresh_v[prop]
+                if "badges" in fresh_v:
+                    merged_v["badges"] = copy.deepcopy(fresh_v["badges"])
 
                 def _is_obsolete(c: Any) -> bool:
                     if not isinstance(c, dict):
@@ -2900,11 +3625,7 @@ class DashboardManager:
             nav_style = self._get_user_rules().get("navigation_style", "sleek_buttons")
 
         entities = (capability_map or {}).get("entities", [])
-        valid_eids = {
-            e["entity_id"]
-            for e in entities
-            if _is_valid_dashboard_entity(e)
-        }
+        valid_eids = self._collect_command_center_valid_eids(entities)
 
         def _filter_valid(eid_list: list[str]) -> list[str]:
             if not valid_eids:
@@ -2930,7 +3651,7 @@ class DashboardManager:
                 or (e.get("device_id") and e.get("device_id") in sleep_device_ids)
                 or (not e.get("platform") and "sleepnumber" in e.get("entity_id", "").lower())
             )
-            and _is_valid_dashboard_entity(e)
+            and e.get("entity_id") in valid_eids
         ]
         sleep_controls = list(dict.fromkeys(_filter_valid([
             e["entity_id"]
@@ -2969,7 +3690,9 @@ class DashboardManager:
         ]
         spa_climates = pool_grouped["spa_climates"]
 
-        controllable_domains = ("switch", "light", "select", "vacuum", "button")
+        controllable_domains = self._get_controllable_domains() | {
+            "switch", "light", "select", "number", "vacuum", "lawn_mower", "water_heater", "valve", "remote", "button",
+        }
         pool_controls = list(dict.fromkeys(
             eid for eid in pool_grouped["pool_equipment"]
             if eid.split(".", 1)[0] in controllable_domains
@@ -2983,13 +3706,21 @@ class DashboardManager:
         ))
         spa_ctrl_list = list(dict.fromkeys(pool_grouped["spa_controls"]))
 
-        # Consolidate multi-entity pool/spa controllers & chemistry monitors (Pentair, WaterGuru, etc.)
+        # Consolidate multi-entity pool/spa controllers, chemistry monitors & pool robots into composite cards
         pool_flat_eids = set(pool_controls) | set(pool_telemetry) | set(pool_chem_list) | set(spa_ctrl_list)
+        pool_seed_dev_ids = {
+            str(e["device_id"])
+            for e in entities
+            if e.get("entity_id") in pool_flat_eids and e.get("device_id")
+        }
         pool_candidates = [
             e
             for e in entities
-            if e.get("entity_id") in pool_flat_eids
-            and _is_valid_dashboard_entity(e)
+            if (
+                e.get("entity_id") in pool_flat_eids
+                or (e.get("device_id") and str(e["device_id"]) in pool_seed_dev_ids)
+            )
+            and e.get("entity_id") in valid_eids
             and e.get("domain") != "climate"
         ]
         pool_appliances, pool_claimed = self._build_studio_appliances(pool_candidates)
@@ -3043,11 +3774,7 @@ class DashboardManager:
         if template == "whole_home":
             areas_map = capability_map.get("areas", {})
             entities_list = capability_map.get("entities", [])
-            valid_eids = {
-                e["entity_id"]
-                for e in entities_list
-                if _is_valid_dashboard_entity(e, allow_recovered=True)
-            }
+            valid_eids = self._collect_command_center_valid_eids(entities_list, allow_recovered=True)
             entities_by_id = {e["entity_id"]: e for e in entities_list}
             entities_by_area: dict[str, list[dict[str, Any]]] = {}
             for e in entities_list:

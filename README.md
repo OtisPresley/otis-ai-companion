@@ -33,7 +33,9 @@
 - 🧠 **Autonomous AI Discovery & Local Edge AI**: Auto-discovers installed Home Assistant Conversation Agents alongside local Ollama / OpenAI-compatible endpoints (`Otis Edge AI`) with hardware acceleration detection and failover.
 - 🛡️ **Sentinel Watchdog & Self-Healing**: Monitors batteries, climate short-cycling, garage doors, BLE proxies, stuck switches, and mesh health with actionable remediation and an admin-gated GitHub Device-Flow issue reporter.
 - 🔔 **Smart Notification Broker & Announcement Engine**: Unified `otis_ai.notify` routing with dynamic audience targeting, actionable reminders (`[Done, Snooze 30m, Open]`), and multi-zone amplifier TTS/chime orchestration.
-- 🎨 **Dynamic Themes, Dashboard Restyler & Appliance Cards**: Natural-language theme generator, `DashboardsCollection`-native dashboard generation/restyling, and device-centric composite appliance cards across Rooms and Studios.
+- 🎨 **Dynamic Themes, Dashboard Restyler & Appliance Cards**: Natural-language theme generator, `DashboardsCollection`-native dashboard generation/restyling, Guest Mode sanitized dashboards, and device-centric composite appliance cards across Rooms and Studios.
+- 🌤️ **Ambient Broker & AI Lighting Effects Studio**: Adaptive lighting/glare-aware cover orchestration (solar, time-of-day, hybrid, and lux hysteresis), heterogeneous multi-light wave/chase sequencer, and seasonal/holiday effect presets.
+- 🔐 **Lock Code Manager, Alarmo Sync & Architecture Advisor**: Secret-scrubbed lock PIN management with keypad-only fast-disarm, hardware-aware HA architecture auditing, and `.storage/` pre-apply configuration snapshots for safe 1-click revert.
 - 🔊 **Multi-Zone Matrix Audio & Macros**: Presence-aware audio handoff, idle channel power guards, multi-step atomic macros with state snapshots and lock/alarm rollback confirmation, and multi-node federation.
 - 🔒 **HACS-Compliant Privacy & Security**: Canonical `sensor`, `binary_sensor`, and `switch` platform entities, zero raw user YAML writes, private `.storage/otis_ai/media` storage via authenticated views, and read-only YAML previews with HA Config API apply fallback.
 
@@ -83,7 +85,7 @@ Detailed setup guides, architecture diagrams, and full references are maintained
 - 🔊 **[Media & Speaker Routing](https://github.com/OtisPresley/otis-ai-companion/wiki/Media-and-Speaker-Routing)** – Multi-zone matrix profiles, TTS routing, and idle power guards.
 - 🛡️ **[Diagnostics & System Health](https://github.com/OtisPresley/otis-ai-companion/wiki/Diagnostics-and-System-Health)** – Maturity Score, Sentinel watchdog, orphan cleanup, and logs.
 - 🎛️ **[Lovelace Card Guide](https://github.com/OtisPresley/otis-ai-companion/wiki/Lovelace-Card)** – Theme presets, Rules modal, Floor Plan Studio, and card options.
-- 🏷️ **[Services Reference](https://github.com/OtisPresley/otis-ai-companion/wiki/Services)** – Complete parameter specs and YAML examples for all 97 services.
+- 🏷️ **[Services Reference](https://github.com/OtisPresley/otis-ai-companion/wiki/Services)** – Complete parameter specs and YAML examples for all 110 services.
 - ❓ **[Troubleshooting](https://github.com/OtisPresley/otis-ai-companion/wiki/Troubleshooting)** – Walkthrough uploads, audio delays, and diagnostics.
 - 📖 **[FAQ](https://github.com/OtisPresley/otis-ai-companion/wiki/FAQ)** – Privacy, local-first processing, token usage, and dashboards.
 
@@ -112,7 +114,7 @@ See the **[Lovelace Card Wiki Guide](https://github.com/OtisPresley/otis-ai-comp
 
 ## 🏷️ Services
 
-Otis AI Companion registers **97 services** across 12 subsystems (AI Co-Pilot, Spatial/Floor Plan, Themes & Dashboards, Sentinel, Macros, Voice & Audio, Energy, Vision & Presence, Habits, Multi-Agent/Satellites, Commissioning & Federation, Rules & Local Edge AI). Two common examples:
+Otis AI Companion registers **110 services** across 12 subsystems (AI Co-Pilot, Spatial/Floor Plan, Themes & Dashboards, Sentinel, Macros, Voice & Audio, Energy, Vision & Presence, Habits, Multi-Agent/Satellites, Commissioning & Federation, Rules & Local Edge AI). Two common examples:
 
 ```yaml
 # Multi-turn Assist Co-Pilot query

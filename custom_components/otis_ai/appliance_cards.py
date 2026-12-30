@@ -319,8 +319,11 @@ def entity_role(entity: dict[str, Any]) -> str:
     is_config = category == "config"
     is_diagnostic = category == "diagnostic"
 
-    if domain in ("switch", "input_boolean", "light"):
-        if is_config or is_diagnostic or (domain != "light" and _is_indicator_switch(entity)):
+    if domain in (
+        "switch", "input_boolean", "light", "vacuum", "lawn_mower",
+        "water_heater", "valve", "remote", "humidifier", "siren",
+    ):
+        if is_config or is_diagnostic or (domain == "switch" and _is_indicator_switch(entity)):
             return "detail"
         return "control"
     if domain in ("select", "number", "input_select", "input_number", "button", "input_button"):
@@ -435,6 +438,8 @@ def resolve_profile(
     norm_blob = _norm(f"{stripped_name} {meta.get('model') or ''} {meta.get('manufacturer') or ''}")
     matched = _match_kind_from_texts(name_words | model_mfg_words, norm_blob)
     if matched is not None:
+        if matched.kind == "pool_controller" and "vacuum" in domains:
+            return _profile_for_kind("pool_cleaner")
         return matched
 
     # 2. Match by entity device_classes (catches devices named only after their room, e.g. "Amy's Office").
@@ -462,7 +467,13 @@ def resolve_profile(
     if "cover" in domains:
         return _profile_for_kind("cover")
     if "vacuum" in domains:
+        if "pool" in norm_blob or "pool" in ent_oids_blob or "pool" in norm_area:
+            return _profile_for_kind("pool_cleaner")
         return ApplianceProfile("vacuum_robot", "mdi:robot-vacuum", "🤖", "Robot Cleaner", "appliance")
+    if "lawn_mower" in domains:
+        return ApplianceProfile("lawn_mower", "mdi:robot-mower", "🌿", "Lawn Mower", "appliance")
+    if "water_heater" in domains:
+        return ApplianceProfile("water_heater", "mdi:water-boiler", "🚿", "Water Heater", "climate")
 
     # 3. Match entity object_ids minus area words.
     ent_words: set[str] = set()
@@ -499,6 +510,12 @@ _INTERACTIVE_NON_LIGHT_DOMAINS: frozenset[str] = frozenset({
     "input_number",
     "input_button",
     "vacuum",
+    "remote",
+    "lawn_mower",
+    "water_heater",
+    "valve",
+    "humidifier",
+    "siren",
 })
 
 
@@ -540,6 +557,9 @@ def is_composite_appliance(
         allowed_aux.add("light")
     if "vacuum" in domains and _has_rich_vacuum_capability(entities):
         allowed_aux.add("vacuum")
+    for aux_dom in ("remote", "lawn_mower", "water_heater", "valve", "humidifier", "siren"):
+        if aux_dom in domains and sum(1 for e in entities if _domain(e) in _INTERACTIVE_NON_LIGHT_DOMAINS) >= 2:
+            allowed_aux.add(aux_dom)
     blocked_domains = DEDICATED_SECTION_DOMAINS - allowed_aux
     if domains & blocked_domains:
         return False

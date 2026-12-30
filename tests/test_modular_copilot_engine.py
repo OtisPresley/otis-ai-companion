@@ -902,6 +902,11 @@ def test_cloud_agent_subentry_extraction_and_recommendations():
         protect_free_tier=pft,
         last_error="Timeout after 60s",
         avg_latency=60.0,
+        available_models=[
+            "models/gemini-3.5-flash-lite",
+            "models/gemini-3.5-flash",
+            "models/gemini-3.8-pro",
+        ],
     )
     assert rec_mod == "models/gemini-3.5-flash-lite"
     assert "models/gemini-3.5-flash-lite" in rec_text

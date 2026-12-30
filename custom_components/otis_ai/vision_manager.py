@@ -498,7 +498,7 @@ class VisionPresenceManager:
             dev_reg = dr.async_get(self.hass)
             if hasattr(dev_reg, "devices"):
                 raw_devs = dev_reg.devices
-                dev_iter = raw_devs.values() if isinstance(raw_devs, dict) else raw_devs
+                dev_iter = raw_devs.values() if type(raw_devs) is dict else raw_devs
                 for dev in dev_iter:
                     d_id = getattr(dev, "id", None)
                     area_id = getattr(dev, "area_id", None)
@@ -1795,10 +1795,34 @@ class VisionPresenceManager:
             whisper_mode=whisper,
         )
 
+        # Companion push notification so proactive visual alerts never do voice without push
+        push_res = None
+        hass_data = getattr(self.hass, "data", None)
+        domain_data = hass_data.get("otis_ai") if isinstance(hass_data, dict) else None
+        broker = domain_data.get("notification_broker") if isinstance(domain_data, dict) else None
+        if broker is not None and hasattr(broker, "async_notify"):
+            try:
+                push_sev = "warning" if threat in ("medium", "high") else "alert"
+                push_res = await broker.async_notify(
+                    title=f"Visual Alert: {audit_entry.get('name') or cam_id}",
+                    message=summary,
+                    severity=push_sev,
+                    icon="camera",
+                    area=chosen_area,
+                    camera_entity_id=cam_id if cam_id != "unknown_camera" else None,
+                    tts=False,
+                    tag=f"visual_alert_{dedup_key}",
+                    dedup_seconds=45,
+                )
+            except Exception as push_err:
+                _LOGGER.debug("Companion push for visual alert failed: %s", push_err)
+
         # Record in sensor attributes and audit entry
         audit_entry["voice_alert_dispatched"] = True
         audit_entry["voice_alert_summary"] = summary
         audit_entry["voice_alert_area"] = chosen_area
+        if push_res is not None:
+            audit_entry["push_alert_dispatched"] = bool(push_res.get("success"))
         self._update_perimeter_sentinel_sensor(audit_entry)
 
         # Fire bus event for automations and Lovelace

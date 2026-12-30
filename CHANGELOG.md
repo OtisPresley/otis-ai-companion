@@ -7,6 +7,25 @@ All notable changes to the Otis AI Companion integration are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-30
+
+### ✨ Added
+- **🌤️ Ambient Broker (`ambient_broker.py`)**: Adaptive lighting & glare-aware cover orchestration (`otis_ai.ambient_lighting`, `otis_ai.ambient_covers`) with solar elevation, time-of-day, hybrid, and lux hysteresis trigger modes, custom profiles, optional autonomous schedules with anti-fight logic, and a dedicated Rules → Ambient tab.
+- **✨ Dynamic AI Lighting Effects Studio (`lighting_effects.py`)**: Heterogeneous light capability discovery, natural-language & seasonal/holiday effect synthesis, phased multi-light wave/chase sequencer with state snapshot/restore & restart persistence, HA Scene/Script YAML export, and `generate_lighting_effect`, `apply_lighting_effect`, `stop_lighting_effect`, `list_lighting_effects`, and `delete_lighting_effect` services.
+- **🏠 Guest Mode (`guest_mode.py`, `dashboard_manager.py`, `card-modals.js`, `card-tabs.js`)**: Full Guest Mode orchestration (`otis_ai.manage_guest_mode`) with overnight window & camera allowlist, HA guest user & mobile-app sync with admin protection, geofence away/arrival rules, sanitized Guest dashboard sync (stripping sensitive entities & fixing nav paths), and restart persistence.
+- **🔐 Universal Lock Code Manager & Alarmo Sync (`lock_code_manager.py`)**: Secret-scrubbed PIN management (`otis_ai.manage_lock_code`, `otis_ai.sync_alarmo_lock_codes`) with auto-detection across Z-Wave JS, Schlage, ZHA, and Yale platforms and verified keypad-only fast-disarm (strictly rejecting manual/remote unlocks).
+- **🏛️ Hardware-Aware Architecture Advisor & Config Snapshots (`best_practices_advisor.py`, `config_snapshot_manager.py`, `home_blueprint_auditor.py`)**: `otis_ai.audit_ha_architecture` host-profile & blueprint/router/split-pair auditing plus `otis_ai.snapshot_recommendation` secret-scrubbed `.storage/` snapshots (capped at 50) for safe testing & 1-click revert.
+- **🧠 Dynamic LLM Model Discovery & Diagnostics (`llm_discovery.py`, `__init__.py`)**: TTL-cached live chat model discovery and speed/tool ranking across Google Generative AI, OpenRouter, OpenAI/Anthropic/Groq, and Ollama, plus `otis_ai.test_conversation_agents` and local LLM model warmup.
+
+### ⚡ Improved
+- **🔔 Notification Broker & Critical Alerts (`notification_broker.py`, `vision_manager.py`)**: DND/bedtime bypass for critical alarm alerts (handling both `pending` and `triggered`), wide tablet popups with Dismiss button, cross-source update push deduplication, companion push on visual alerts, concise visual banner headlines, and kiosk/pet profile exclusion from dynamic audiences.
+- **💬 Assist Co-Pilot, Local Fast Paths & Device-Centric Discovery (`local_fast_path.py`, `appliance_cards.py`, `dashboard_manager.py`, `room_canvas.py`)**: Compound-query guards, consistent light counts, reasoning/troubleshooting bypass into full agents, dynamic multi-domain appliance discovery (including offline appliances), exclusion of connectivity outlets/appliance doors/doorbell visitors/internal helpers, and Otis self-agent exclusion from prioritized fallback lists.
+- **🌐 Translations Parity (`translations/*.json`, `services.yaml`)**: Expanded to 110 documented services synced across `en` and all 9 additional locales.
+
+### 🐛 Fixed
+- **🛡️ HA 2027 `DeviceRegistry` & `DeviceInfo` Forward Compatibility (`__init__.py`, `dashboard_manager.py`, `vision_manager.py`, `presence_manager.py`, `floorplan_parser.py`)**: Resolved all 7 `HACS-DEP-046` and `HACS-DEP-047` strict conformance findings by replacing `isinstance(device_registry.devices, dict)` with `type(...) is dict` test-stub guards, preferring `device_registry.async_get(...)`, and renaming plain dict `dev_info` to `dev_meta`.
+- **🧹 Lifecycle, Theme & Secret Scrubbing Polish (`__init__.py`, `notification_broker.py`, `local_system_broker.py`, `theme_manager.py`)**: Unsubscribed startup listeners cleanly, preserved HTTP error codes during secret scrubbing, linked per-user themes in `OtisUserThemeView`, and fixed Guest dashboard navigation path rewriting.
+
 ## [0.6.3] - 2026-12-29
 
 ### ⚡ Improved

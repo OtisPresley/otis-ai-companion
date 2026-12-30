@@ -1096,13 +1096,31 @@ _STATUS_QUERY_STOP_WORDS: frozenset[str] = frozenset({
     "time", "remaining", "much", "long", "progress", "temp", "temperature", "of",
     "for", "in", "on", "at", "to", "do", "does", "currently", "right", "now", "today",
     "please", "can", "you", "about", "any", "all",
+    "and", "or", "but", "with", "many", "which", "ones", "there", "their", "this",
+    "that", "have", "has",
+})
+
+_GENERIC_DOMAIN_QUERY_TOKENS: frozenset[str] = frozenset({
+    "light", "lights", "lamp", "lamps", "bulb", "bulbs",
+    "door", "doors", "window", "windows", "lock", "locks",
+    "alarm", "armed", "disarmed", "security",
+    "thermostat", "thermostats", "climate", "hvac",
+    "camera", "cameras", "blind", "blinds", "shade", "shades", "cover", "covers",
+    "fan", "fans", "switch", "switches", "speaker", "speakers",
+    "sensor", "sensors", "house", "home", "room", "rooms",
+    "upstairs", "downstairs", "inside", "outside",
+    "open", "opened", "closed", "count",
+    "anyone", "everyone", "people", "person", "guest",
+    "weather", "sunrise", "sunset",
 })
 
 
 def is_device_status_query(text: str) -> bool:
     """Return True if ``text`` looks like a status/state inquiry for a home device."""
+    from .local_fast_path import is_reasoning_or_troubleshooting_query
+
     q = str(text or "").strip().lower()
-    if not q or any(p in q for p in _APPLIANCE_QUERY_EXCLUDE):
+    if not q or is_reasoning_or_troubleshooting_query(q) or any(p in q for p in _APPLIANCE_QUERY_EXCLUDE):
         return False
     return any(cue in q for cue in _APPLIANCE_STATUS_CUES)
 
@@ -1143,7 +1161,12 @@ async def async_query_composite_appliance_status(
     if matched is not None:
         _, display_label, match_tokens = matched
     else:
+        q_low = str(text or "").strip().lower()
         if not dynamic_query_tokens:
+            return None
+        if re.search(r"\b(how many|are any|is any|which\b|what\s+\w+\s+are\b)", q_low):
+            return None
+        if dynamic_query_tokens & _GENERIC_DOMAIN_QUERY_TOKENS:
             return None
         display_label = " ".join(sorted(dynamic_query_tokens)).title()
         match_tokens = ()
@@ -1175,13 +1198,10 @@ async def async_query_composite_appliance_status(
                         matching_dev_ids.add(dev_id)
                 elif dynamic_query_tokens:
                     d_words = set(re.findall(r"[a-z0-9]+", d_meta))
-                    # Require strong match: all query tokens (if <= 2) or >= 2 overlapping tokens,
-                    # or an exact match on a distinctive single device-name token (>= 4 chars).
                     overlap = dynamic_query_tokens & d_words
                     if (
                         (len(dynamic_query_tokens) <= 2 and overlap == dynamic_query_tokens)
-                        or len(overlap) >= 2
-                        or (len(overlap) == 1 and any(len(t) >= 5 and t in re.findall(r"[a-z0-9]+", d_name.lower()) for t in overlap))
+                        or (len(dynamic_query_tokens) >= 3 and len(overlap) >= len(dynamic_query_tokens) - 1 and len(overlap) >= 2)
                     ):
                         matching_dev_ids.add(dev_id)
     except Exception:
@@ -1220,7 +1240,7 @@ async def async_query_composite_appliance_status(
         if not eid or eid in disabled_eids:
             continue
         domain = eid.split(".", 1)[0]
-        if domain in ("automation", "script", "scene", "person", "zone", "sun"):
+        if domain in ("automation", "script", "scene", "person", "zone", "sun", "device_tracker", "update", "button"):
             continue
         if not broker.can_read_entity(caller, eid):
             continue

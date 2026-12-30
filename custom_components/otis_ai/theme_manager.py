@@ -498,8 +498,13 @@ class ThemeManager:
                             mode_key: t_entry["vars"],
                         },
                     }
-            if stored and hasattr(self.hass, "bus") and hasattr(self.hass.bus, "async_fire"):
-                self.hass.bus.async_fire("themes_updated")
+            if stored:
+                try:
+                    from homeassistant.components.frontend.helpers import async_update_theme_and_fire_event
+                    async_update_theme_and_fire_event(self.hass)
+                except Exception:
+                    if hasattr(self.hass, "bus") and hasattr(self.hass.bus, "async_fire"):
+                        self.hass.bus.async_fire("themes_updated")
 
         return stored
 

@@ -807,9 +807,9 @@ def test_notification_intake_watcher_filters_routes_and_stops(tmp_path):
         assert broker.async_notify.call_count == 1
         assert broker.async_notify.call_args.kwargs["icon"] == "system"
 
-        # 7. stop() unsubscribes all listeners
+        # 7. stop() unsubscribes the 3 persistent listeners (async_listen_once auto-cleared on fire)
         watcher.stop()
-        assert len(unsub_calls) == 4
+        assert len(unsub_calls) == 3
 
     asyncio.run(_run())
 

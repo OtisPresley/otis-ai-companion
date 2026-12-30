@@ -1,11 +1,11 @@
-import { CARD_STYLES } from "./card-styles.js?v=0.6.3";
-import { floorplanMixin } from "./floorplan-3d.js?v=0.6.3";
-import { modalsMixin } from "./card-modals.js?v=0.6.3";
-import { tabsMixin } from "./card-tabs.js?v=0.6.3";
+import { CARD_STYLES } from "./card-styles.js?v=0.7.0";
+import { floorplanMixin } from "./floorplan-3d.js?v=0.7.0";
+import { modalsMixin } from "./card-modals.js?v=0.7.0";
+import { tabsMixin } from "./card-tabs.js?v=0.7.0";
 
 /**
  * Otis AI Companion - Lovelace Dashboard Card
- * Version: 0.6.3
+ * Version: 0.7.0
  * 
  * An interactive, proactive smart home co-pilot card featuring:
  * - Frosted glassmorphism with Sky Cyan & Lavender Purple neon accents
@@ -18,7 +18,7 @@ import { tabsMixin } from "./card-tabs.js?v=0.6.3";
  * - Phase 10 Autonomous Home Commissioning & Multi-Node Federation Hub
  */
 
-const CARD_VERSION = "0.6.3";
+const CARD_VERSION = "0.7.0";
 console.info(
   `%c OTIS AI COMPANION CARD %c v${CARD_VERSION} `,
   "background: #0ea5e9; color: #fff; font-weight: bold; border-radius: 4px 0 0 4px; padding: 2px 6px;",
@@ -168,7 +168,24 @@ class OtisCompanionCard extends HTMLElement {
 
     // Phase 6: Floorplan & Walkthrough state
     this._floorplanModalOpen = false;
+    // Universal Lock Code UI state (names/lengths only — never stored PINs)
+    this._lockCodesList = null;
+    this._loadingLockCodes = false;
+    this._addingLockCode = false;
+    this._deletingLockCodeName = null;
+    this._readingSchlagePins = false;
+    this._revealedSchlagePins = null;
+    this._revealPinsTimer = null;
     this._themeModalOpen = false;
+    this._lightingModalOpen = false;
+    this._draftLightingPrompt = "";
+    this._generatingLightingEffect = false;
+    this._lightingSelectedArea = "";
+    this._lightingSelectedEntities = [];
+    this._lightingEngineMode = "auto";
+    this._lightingBrightness = 80;
+    this._lightingSpeed = "medium";
+    this._lightingShowAllLights = false;
     this._failoverModalOpen = false;
     this._rulesModalOpen = Boolean(OTIS_ACTIVE_RULES_STATE.isOpen);
     this._rulesActiveTab = OTIS_ACTIVE_RULES_STATE.activeTab || "dashboard";
@@ -1141,9 +1158,11 @@ class OtisCompanionCard extends HTMLElement {
         try {
           prevSynced = localStorage.getItem(syncKey);
         } catch (_) { }
-        // Only auto-apply an admin-assigned theme when it is a NEW assignment this browser
-        // hasn't synced yet — never revert a user's manual theme choice after an HA restart.
-        if (assignedTheme !== prevSynced && this._hass?.themes?.theme !== assignedTheme) {
+        // Re-apply an assigned per-user theme when it is a NEW assignment OR when Home Assistant
+        // reverted the user's active theme to empty/default/backend-selected after a restart.
+        const currentTheme = String(this._hass?.themes?.theme || "").trim().toLowerCase();
+        const revertedToDefault = !currentTheme || currentTheme === "default" || currentTheme === "backend-selected";
+        if ((assignedTheme !== prevSynced || revertedToDefault) && this._hass?.themes?.theme !== assignedTheme) {
           this._lastAppliedAssignedTheme = assignedTheme;
           try {
             localStorage.setItem(syncKey, assignedTheme);
@@ -3410,6 +3429,56 @@ class OtisCompanionCard extends HTMLElement {
     this._render();
   }
 
+  _clearRevealedSchlagePins() {
+    if (this._revealPinsTimer) {
+      clearTimeout(this._revealPinsTimer);
+      this._revealPinsTimer = null;
+    }
+    this._revealedSchlagePins = null;
+  }
+
+  async _fetchLockCodesList(showSuccessToast = true) {
+    if (!this._hass || this._loadingLockCodes) return;
+    this._loadingLockCodes = true;
+    this._render();
+    try {
+      const res = await this._hass.callService(
+        "otis_ai",
+        "manage_lock_code",
+        { action: "list" },
+        undefined,
+        true,
+        true
+      );
+      const data = res?.response || res || {};
+      if (data.success !== false) {
+        this._lockCodesList = data;
+        if (this._capabilityMap && this._capabilityMap.lock_topology && typeof this._capabilityMap.lock_topology === "object") {
+          this._capabilityMap = {
+            ...this._capabilityMap,
+            lock_topology: {
+              ...this._capabilityMap.lock_topology,
+              managed_codes: Array.isArray(data.managed_codes) ? data.managed_codes : (this._capabilityMap.lock_topology.managed_codes || []),
+              alarmo_users: Array.isArray(data.alarmo_users) ? data.alarmo_users : (this._capabilityMap.lock_topology.alarmo_users || []),
+            },
+          };
+        }
+        if (showSuccessToast) {
+          const alarmoCnt = Array.isArray(data.alarmo_users) ? data.alarmo_users.length : 0;
+          const lockCnt = Object.keys(data.locks || {}).length;
+          this._showToast(`🔐 Refreshed ${lockCnt} lock(s) & ${alarmoCnt} Alarmo user(s)`);
+        }
+      } else {
+        this._showToast(data.error || "Could not list lock codes.", true);
+      }
+    } catch (err) {
+      this._showToast(`Lock code list error: ${err.message || err}`, true);
+    } finally {
+      this._loadingLockCodes = false;
+      this._render();
+    }
+  }
+
   _showToast(msg, isError = false) {
     this._activeToast = {
       msg,
@@ -3902,6 +3971,7 @@ class OtisCompanionCard extends HTMLElement {
     if (!filterKey || filterKey === "all") return true;
     const cat = String(suggestion?.category || "automation").toLowerCase();
     const map = {
+      ai: ["performance", "ai", "llm"],
       news: ["news", "official_news", "announcement"],
       habits: ["habit_routine", "habit_deviation", "habits", "behavioral", "presence"],
       presence: ["presence", "people", "identity"],
@@ -3913,7 +3983,7 @@ class OtisCompanionCard extends HTMLElement {
       cleanup: ["cleanup"],
       energy: ["energy"],
       mesh: ["mesh", "network"],
-      system: ["system"],
+      system: ["system", "performance"],
     };
     const allowed = map[filterKey] || [filterKey];
     return allowed.includes(cat);
@@ -3948,6 +4018,8 @@ class OtisCompanionCard extends HTMLElement {
         return "🏠 Auto-Commission Rooms";
       case "confirm_person_identity":
         return "👤 Confirm Identity Profile";
+      case "activate_guest_mode":
+        return "👥 Activate Guest Mode";
       case "heal_mesh_node":
       case "heal_mesh_network":
         return "📡 Auto-Heal Mesh Routes";
@@ -4067,6 +4139,11 @@ class OtisCompanionCard extends HTMLElement {
       this._userRules?.navigation_style || this._config?.nav_style || "sleek_buttons"
     ).toLowerCase();
 
+    const prevRulesScrollEl = this._rulesModalOpen && this.shadowRoot ? this.shadowRoot.querySelector("#rules-modal-scroll") : null;
+    const prevRulesScrollTop = prevRulesScrollEl ? prevRulesScrollEl.scrollTop : 0;
+    const prevRulesTabsEl = this._rulesModalOpen && this.shadowRoot ? this.shadowRoot.querySelector("#rules-modal-tabs") : null;
+    const prevRulesTabsScrollLeft = prevRulesTabsEl ? prevRulesTabsEl.scrollLeft : 0;
+
     const prevChatEl = this.shadowRoot ? this.shadowRoot.querySelector("#chat-history") : null;
     const wasChatScrolledUp = Boolean(
       prevChatEl &&
@@ -4115,21 +4192,43 @@ class OtisCompanionCard extends HTMLElement {
             </div>
           </div>`}
           ${this._config?.show_studio_nav
-            ? `<div class="room-studio-nav-bar" style="padding: 12px 16px 14px; margin-bottom: 10px; border-bottom: 1px solid var(--otis-border, rgba(148, 163, 184, 0.16));">
-                ${[
-                  ["home", "🏠 Overview"],
-                  ["floorplan", "🗺️ Floor Plan"],
-                  ["energy", "⚡ Energy"],
-                  ["media", "🎵 Media"],
-                  ["security", "🛡️ Security"],
-                  ["climate", "🌡️ Climate"],
-                ]
-                  .map(
-                    ([slug, label]) =>
-                      `<button type="button" class="room-nav-pill ${slug === "media" ? "active" : ""}" data-nav-path="/${this._escapeHtml(this._config?.dashboard_url_path || "command-center")}/${this._escapeHtml(slug)}">${label}</button>`
-                  )
-                  .join("")}
-              </div>`
+            ? (() => {
+                const mWinPath = typeof window !== "undefined" && window.location ? String(window.location.pathname || "") : "";
+                const isGuestMedia =
+                  Boolean(this._config?.guest_mode_view) ||
+                  String(this._config?.dashboard_url_path || "").toLowerCase() === "otis-guest" ||
+                  mWinPath.toLowerCase().startsWith("/otis-guest");
+                const mSeg = mWinPath.match(/^\/([^/]+)/);
+                const mUrlDash = mSeg && mSeg[1] ? mSeg[1] : "";
+                const mDash =
+                  isGuestMedia && mUrlDash
+                    ? mUrlDash
+                    : String(this._config?.dashboard_url_path || "").toLowerCase() === "otis-ai" && mUrlDash && mUrlDash.toLowerCase() !== "otis-ai"
+                      ? mUrlDash
+                      : String(this._config?.dashboard_url_path || mUrlDash || "command-center");
+                const mNavItems = isGuestMedia
+                  ? [
+                      ["home", "🏠 Home"],
+                      ["media", "🎵 Media"],
+                      ["climate", "🌡️ Climate"],
+                    ]
+                  : [
+                      ["home", "🏠 Overview"],
+                      ["floorplan", "🗺️ Floor Plan"],
+                      ["energy", "⚡ Energy"],
+                      ["media", "🎵 Media"],
+                      ["security", "🛡️ Security"],
+                      ["climate", "🌡️ Climate"],
+                    ];
+                return `<div class="room-studio-nav-bar" style="padding: 12px 16px 14px; margin-bottom: 10px; border-bottom: 1px solid var(--otis-border, rgba(148, 163, 184, 0.16));">
+                  ${mNavItems
+                    .map(
+                      ([slug, label]) =>
+                        `<button type="button" class="room-nav-pill ${slug === "media" ? "active" : ""}" data-nav-path="/${this._escapeHtml(mDash)}/${this._escapeHtml(slug)}">${label}</button>`
+                    )
+                    .join("")}
+                </div>`;
+              })()
             : ""}
           ${this._renderMediaStudioTab()}
         `
@@ -4158,6 +4257,9 @@ class OtisCompanionCard extends HTMLElement {
               </div>
             </div>
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <button type="button" class="icon-btn" id="btn-open-lighting-effects" title="Dynamic AI Lighting Effects Studio">
+                ✨ Effects
+              </button>
               <button type="button" class="icon-btn" id="btn-open-themes" title="Dynamic AI Theme Studio">
                 🎨 Themes
               </button>
@@ -4191,6 +4293,9 @@ class OtisCompanionCard extends HTMLElement {
               `
                 : ""
               }
+              <button type="button" class="icon-btn" id="btn-open-lighting-effects" title="Dynamic AI Lighting Effects Studio">
+                ✨ Effects
+              </button>
               <button type="button" class="icon-btn" id="btn-open-themes" title="Dynamic AI Theme Studio">
                 🎨 Themes
               </button>
@@ -4231,6 +4336,14 @@ class OtisCompanionCard extends HTMLElement {
                 <span class="sub-title">
                   <span class="status-dot"></span>
                   Autonomous Co-Pilot Active
+                  ${(() => {
+                    const pubInfo = this._capabilityMap?.network_public_ip;
+                    if (!pubInfo || !pubInfo.entity_id) return "";
+                    const liveState = this._hass?.states?.[pubInfo.entity_id]?.state;
+                    const ipVal = liveState && liveState !== "unknown" && liveState !== "unavailable" ? liveState : pubInfo.ip;
+                    if (!ipVal) return "";
+                    return `<button type="button" class="public-ip-pill" id="btn-copy-public-ip" data-ip="${this._escapeHtml(ipVal)}" title="Public IP from ${this._escapeHtml(pubInfo.entity_id)} (click to copy)">🌐 ${this._escapeHtml(ipVal)}</button>`;
+                  })()}
                 </span>
               </div>
             </div>
@@ -4252,6 +4365,9 @@ class OtisCompanionCard extends HTMLElement {
               })()}
               <button type="button" class="icon-btn" id="btn-open-rules" title="Otis Behavioral Rules & Configuration">
                 ⚙️ Rules
+              </button>
+              <button type="button" class="icon-btn" id="btn-open-lighting-effects" title="Dynamic AI Lighting Effects Studio">
+                ✨ Effects
               </button>
               <button type="button" class="icon-btn" id="btn-open-themes" title="Dynamic AI Theme Studio">
                 🎨 Themes
@@ -4397,6 +4513,7 @@ class OtisCompanionCard extends HTMLElement {
       <!-- Viewport Floating Modals (Rendered outside ha-card to prevent backdrop-filter / overflow containment clipping) -->
       ${this._floorplanModalOpen ? this._renderWalkthroughModal() : ""}
       ${this._themeModalOpen ? this._renderThemeModal() : ""}
+      ${this._lightingModalOpen ? this._renderLightingEffectsModal() : ""}
       ${this._addMarkerModalOpen ? this._renderAddMarkerModal() : ""}
       ${this._editMarkerModalOpen ? this._renderEditMarkerModal() : ""}
       ${this._guideModalOpen ? this._renderGuideModal() : ""}
@@ -4409,6 +4526,17 @@ class OtisCompanionCard extends HTMLElement {
     `;
 
     this._bindEvents();
+
+    if (this._rulesModalOpen && (prevRulesScrollTop > 0 || prevRulesTabsScrollLeft > 0)) {
+      const restoreRulesScroll = () => {
+        const scEl = this.shadowRoot ? this.shadowRoot.querySelector("#rules-modal-scroll") : null;
+        if (scEl && prevRulesScrollTop > 0) scEl.scrollTop = prevRulesScrollTop;
+        const tbEl = this.shadowRoot ? this.shadowRoot.querySelector("#rules-modal-tabs") : null;
+        if (tbEl && prevRulesTabsScrollLeft > 0) tbEl.scrollLeft = prevRulesTabsScrollLeft;
+      };
+      restoreRulesScroll();
+      requestAnimationFrame(restoreRulesScroll);
+    }
 
     if (this._activeTab === "chat" && !isStudioMode) {
       const chatHistoryEl = this.shadowRoot.querySelector("#chat-history");
@@ -4642,6 +4770,9 @@ class OtisCompanionCard extends HTMLElement {
         OTIS_ACTIVE_RULES_STATE.draft = this._rulesDraft;
         OTIS_ACTIVE_RULES_STATE.wizardState = this._wizardState;
         this._render();
+        if (this._rulesActiveTab === "safety" && this._lockCodesList === null && !this._loadingLockCodes) {
+          this._fetchLockCodesList(false);
+        }
       };
     });
     root.querySelectorAll("#btn-open-themes").forEach((btn) => {
@@ -4649,6 +4780,21 @@ class OtisCompanionCard extends HTMLElement {
         e.stopPropagation();
         this._themeModalOpen = true;
         this._render();
+      };
+    });
+    root.querySelectorAll("#btn-open-lighting-effects, #btn-cap-open-lighting-effects").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        this._openLightingEffectsModal();
+      };
+    });
+    root.querySelectorAll(".btn-open-room-lighting-effects").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const areaId = btn.dataset.areaId || "";
+        const rawEids = btn.dataset.lightEids || "";
+        const eids = rawEids.split(",").map((s) => s.trim()).filter(Boolean);
+        this._openLightingEffectsModal(areaId || null, eids.length ? eids : null);
       };
     });
     root.querySelectorAll("#btn-guest-mode").forEach((btn) => {
@@ -4709,6 +4855,126 @@ class OtisCompanionCard extends HTMLElement {
     }
 
     // Autonomous Commissioning & Multi-Node Federation Tab Buttons
+    const archAuditBtn = root.querySelector("#btn-run-arch-audit");
+    if (archAuditBtn) {
+      archAuditBtn.onclick = async (e) => {
+        e.stopPropagation();
+        try {
+          this._showToast("🏛️ Running HA Architecture audit...");
+          const res = await this._hass.callService("otis_ai", "audit_ha_architecture", {}, undefined, true, true);
+          const data = res?.response || res || null;
+          if (data && this._capabilityMap) {
+            this._capabilityMap = { ...this._capabilityMap, ha_architecture: data };
+          }
+          const cnt = Array.isArray(data?.findings) ? data.findings.length : 0;
+          this._showToast(`🏛️ Architecture audit complete (${cnt} finding${cnt === 1 ? "" : "s"}).`);
+          this._render();
+        } catch (err) {
+          this._showToast(`Architecture audit failed: ${err.message || err}`, true);
+        }
+      };
+    }
+
+    root.querySelectorAll(".btn-revert-snapshot").forEach((revBtn) => {
+      revBtn.onclick = async (e) => {
+        e.stopPropagation();
+        const snapId = String(revBtn.getAttribute("data-snapshot-id") || "").trim();
+        const snaps = Array.isArray(this._capabilityMap?.apply_snapshots?.snapshots)
+          ? this._capabilityMap.apply_snapshots.snapshots
+          : [];
+        const snap = snaps.find((s) => s.snapshot_id === snapId);
+        if (!snap || !this._hass || typeof this._hass.callApi !== "function") return;
+        const targetType = snap.target_type === "script" ? "script" : "automation";
+        const targetId = String(snap.target_id || "").trim();
+        if (!targetId) return;
+        try {
+          if (snap.existed_before && snap.previous_config && typeof snap.previous_config === "object") {
+            await this._hass.callApi("POST", `config/${targetType}/config/${encodeURIComponent(targetId)}`, {
+              ...snap.previous_config,
+              id: targetId,
+            });
+          } else {
+            await this._hass.callApi("DELETE", `config/${targetType}/config/${encodeURIComponent(targetId)}`);
+          }
+          await this._hass.callService(
+            "otis_ai",
+            "snapshot_recommendation",
+            { action: "mark_reverted", snapshot_id: snapId },
+            undefined,
+            true,
+            true
+          );
+          this._showToast(`↩️ Reverted "${snap.alias || targetId}"!`);
+          await this._fetchData();
+        } catch (err) {
+          const errMsg = err?.body?.message || err?.message || String(err || "Unknown HA API error");
+          this._showToast(`Revert failed: ${errMsg}`, true);
+        }
+      };
+    });
+
+    const openLockMgrBtn = root.querySelector("#btn-open-lock-code-manager");
+    if (openLockMgrBtn) {
+      openLockMgrBtn.onclick = (e) => {
+        e.stopPropagation();
+        this._rulesDraft = { ...(this._userRules || {}) };
+        if (this._userRules?.wizard_state && typeof this._userRules.wizard_state === "object") {
+          this._wizardState = { ...this._wizardState, ...this._userRules.wizard_state };
+        }
+        this._rulesActiveTab = "safety";
+        this._rulesModalOpen = true;
+        OTIS_ACTIVE_RULES_STATE.isOpen = true;
+        OTIS_ACTIVE_RULES_STATE.activeTab = "safety";
+        OTIS_ACTIVE_RULES_STATE.draft = this._rulesDraft;
+        OTIS_ACTIVE_RULES_STATE.wizardState = this._wizardState;
+        this._render();
+        if (this._lockCodesList === null && !this._loadingLockCodes) {
+          this._fetchLockCodesList(false);
+        }
+      };
+    }
+
+    const openGuestRulesBtn = root.querySelector("#btn-open-guest-mode-rules");
+    if (openGuestRulesBtn) {
+      openGuestRulesBtn.onclick = (e) => {
+        e.stopPropagation();
+        this._rulesDraft = { ...(this._userRules || {}) };
+        if (this._userRules?.wizard_state && typeof this._userRules.wizard_state === "object") {
+          this._wizardState = { ...this._wizardState, ...this._userRules.wizard_state };
+        }
+        this._rulesActiveTab = "guest";
+        this._rulesModalOpen = true;
+        OTIS_ACTIVE_RULES_STATE.isOpen = true;
+        OTIS_ACTIVE_RULES_STATE.activeTab = "guest";
+        OTIS_ACTIVE_RULES_STATE.draft = this._rulesDraft;
+        OTIS_ACTIVE_RULES_STATE.wizardState = this._wizardState;
+        this._render();
+      };
+    }
+
+    const capSyncGuestBtn = root.querySelector("#btn-cap-sync-guest-dashboard");
+    if (capSyncGuestBtn) {
+      capSyncGuestBtn.onclick = async (e) => {
+        e.stopPropagation();
+        if (!this._hass) return;
+        try {
+          this._showToast("↻ Syncing Guest Dashboard...");
+          await this._hass.callService(
+            "otis_ai",
+            "manage_guest_mode",
+            { action: "sync_dashboard", direction: "admin_to_guest" },
+            undefined,
+            true,
+            true
+          );
+          this._showToast("👥 Guest Dashboard synchronized!");
+          await this._fetchData();
+        } catch (err) {
+          this._showToast(`Guest Dashboard sync failed: ${err?.message || err}`, true);
+        }
+      };
+    }
+
     const autoCommBtn = root.querySelector("#btn-auto-commission-tab");
     if (autoCommBtn) {
       autoCommBtn.onclick = async (e) => {
@@ -4782,6 +5048,70 @@ class OtisCompanionCard extends HTMLElement {
         }
       };
     });
+
+    const btnCopyPublicIp = root.querySelector("#btn-copy-public-ip");
+    if (btnCopyPublicIp) {
+      btnCopyPublicIp.onclick = async (e) => {
+        e.stopPropagation();
+        const ip = btnCopyPublicIp.getAttribute("data-ip") || "";
+        if (!ip) return;
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            await navigator.clipboard.writeText(ip);
+          }
+          this._showToast(`📋 Copied Public IP: ${ip}`);
+        } catch (_) {
+          this._showToast(`Public IP: ${ip}`);
+        }
+      };
+    }
+
+    const btnTestAllAgents = root.querySelector("#btn-test-all-agents");
+    if (btnTestAllAgents) {
+      btnTestAllAgents.onclick = async (e) => {
+        e.stopPropagation();
+        this._testingAgents = true;
+        this._render();
+        try {
+          this._showToast("🩺 Testing all conversation agents & Local Edge AI...");
+          let data = {};
+          if (this._hass?.callWS) {
+            const wsRes = await this._hass.callWS({
+              type: "call_service",
+              domain: "otis_ai",
+              service: "test_conversation_agents",
+              service_data: { include_local: true },
+              return_response: true,
+            });
+            data = wsRes?.response || wsRes || {};
+          } else {
+            const svcRes = await this._hass.callService(
+              "otis_ai",
+              "test_conversation_agents",
+              { include_local: true },
+              undefined,
+              true,
+              true
+            );
+            data = svcRes?.response || svcRes || {};
+          }
+          if (data && Array.isArray(data.results)) {
+            this._agentDiagnostics = data;
+            if (this._capabilityMap) {
+              this._capabilityMap.agent_diagnostics = data;
+            }
+            this._showToast(`🩺 Agent Diagnostics: ${data.healthy_count || 0}/${data.total_count || data.results.length} healthy`);
+          } else {
+            this._showToast("Agent diagnostics completed with empty response", true);
+          }
+        } catch (err) {
+          this._showToast(`Agent diagnostics failed: ${err.message || err}`, true);
+        } finally {
+          this._testingAgents = false;
+          this._render();
+        }
+      };
+    }
 
     const btnOllamaBench = root.querySelector("#btn-ollama-benchmark");
     if (btnOllamaBench) {
@@ -5067,6 +5397,7 @@ class OtisCompanionCard extends HTMLElement {
     // Rules Modal Controls & Navigation
     if (this._rulesModalOpen) {
       const closeRules = () => {
+        this._clearRevealedSchlagePins();
         this._rulesModalOpen = false;
         OTIS_ACTIVE_RULES_STATE.isOpen = false;
         OTIS_ACTIVE_RULES_STATE.draft = null;
@@ -5219,6 +5550,57 @@ class OtisCompanionCard extends HTMLElement {
         if (intakeCooldownEl && intakeCooldownEl.value !== "") {
           draft.notification_intake_cooldown_seconds = Math.max(0, parseInt(intakeCooldownEl.value, 10) || 0);
         }
+        root.querySelectorAll(".rules-ambient-input").forEach((el) => {
+          const rk = el.getAttribute("data-rule-key");
+          if (rk && el.value !== "") {
+            const num = parseFloat(el.value);
+            if (Number.isFinite(num)) draft[rk] = num;
+          }
+        });
+        root.querySelectorAll(".rules-ambient-toggle").forEach((el) => {
+          const rk = el.getAttribute("data-rule-key");
+          if (rk) draft[rk] = el.checked;
+        });
+        root.querySelectorAll(".rules-ambient-select").forEach((el) => {
+          const rk = el.getAttribute("data-rule-key");
+          if (rk) draft[rk] = el.value;
+        });
+        root.querySelectorAll(".rules-ambient-text").forEach((el) => {
+          const rk = el.getAttribute("data-rule-key");
+          if (rk) draft[rk] = (el.value || "").trim();
+        });
+        root.querySelectorAll(".rules-ambient-csv").forEach((el) => {
+          const rk = el.getAttribute("data-rule-key");
+          if (rk) draft[rk] = splitCsv(el.value || "");
+        });
+        const customProfilesEl = root.querySelector("#rules-input-ambient-custom-profiles");
+        if (customProfilesEl) {
+          const rawProfiles = customProfilesEl.value.trim();
+          if (!rawProfiles) {
+            draft.ambient_lighting_custom_profiles = {};
+            customProfilesEl.style.borderColor = "var(--otis-surface-border)";
+          } else {
+            try {
+              const parsed = JSON.parse(rawProfiles);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                draft.ambient_lighting_custom_profiles = parsed;
+                customProfilesEl.style.borderColor = "var(--otis-surface-border)";
+              } else {
+                customProfilesEl.style.borderColor = "#ef4444";
+              }
+            } catch (_err) {
+              customProfilesEl.style.borderColor = "#ef4444";
+            }
+          }
+        }
+        const fastUnlockEnabledEl = root.querySelector("#rules-input-fast-unlock-enabled");
+        if (fastUnlockEnabledEl) draft.fast_unlock_disarm_enabled = fastUnlockEnabledEl.checked;
+        const fastUnlockNotifyEl = root.querySelector("#rules-input-fast-unlock-notify");
+        if (fastUnlockNotifyEl) draft.fast_unlock_disarm_notify = fastUnlockNotifyEl.checked;
+        const fastUnlockUsersEl = root.querySelector("#rules-input-fast-unlock-users");
+        if (fastUnlockUsersEl) draft.fast_unlock_disarm_allowed_users = splitCsv(fastUnlockUsersEl.value);
+        const fastUnlockLocksEl = root.querySelector("#rules-input-fast-unlock-locks");
+        if (fastUnlockLocksEl) draft.fast_unlock_disarm_locks = splitCsv(fastUnlockLocksEl.value);
         const annEnabledEl = root.querySelector("#rules-input-ann-enabled");
         if (annEnabledEl) draft.announcements_enabled = annEnabledEl.checked;
         const annRestoreEl = root.querySelector("#rules-input-ann-restore");
@@ -5246,6 +5628,48 @@ class OtisCompanionCard extends HTMLElement {
           draft.media_default_zone = mediaDefaultZone.value.trim();
         }
 
+        // Guest Mode inputs
+        for (const [sel, key] of [
+          ["#rules-input-guest-overnight-enabled", "guest_overnight_detection_enabled"],
+          ["#rules-input-guest-overnight-auto-activate", "guest_overnight_auto_activate"],
+          ["#rules-input-guest-ha-user-mgmt", "guest_ha_user_management_enabled"],
+          ["#rules-input-guest-mobile-mgmt", "guest_mobile_app_management_enabled"],
+          ["#rules-input-guest-geofence-enabled", "guest_geofence_actions_enabled"],
+          ["#rules-input-guest-geo-lock-away", "guest_geofence_lock_on_all_away"],
+          ["#rules-input-guest-geo-arm-away", "guest_geofence_arm_away_on_all_away"],
+          ["#rules-input-guest-geo-disarm-arrival", "guest_geofence_disarm_on_guest_arrival"],
+          ["#rules-input-guest-geo-notify", "guest_geofence_notify"],
+          ["#rules-input-guest-dash-sync", "guest_dashboard_sync_enabled"],
+          ["#rules-input-guest-dash-hide", "guest_dashboard_hide_when_inactive"],
+        ]) {
+          const el = root.querySelector(sel);
+          if (el) draft[key] = el.checked;
+        }
+        for (const [sel, key, isCsv] of [
+          ["#rules-input-guest-overnight-start", "guest_overnight_window_start", false],
+          ["#rules-input-guest-overnight-end", "guest_overnight_window_end", false],
+          ["#rules-input-guest-overnight-sensors", "guest_overnight_sensors", true],
+          ["#rules-input-guest-ha-user-id", "guest_ha_user_id", false],
+          ["#rules-input-guest-dash-url", "guest_dashboard_url_path", false],
+        ]) {
+          const el = root.querySelector(sel);
+          if (el) draft[key] = isCsv ? splitCsv(el.value) : el.value.trim();
+        }
+        const gMinMins = root.querySelector("#rules-input-guest-overnight-min-mins");
+        if (gMinMins) draft.guest_overnight_min_minutes = Math.max(5, Math.min(240, parseInt(gMinMins.value, 10) || 20));
+        const gMobChks = root.querySelectorAll(".rules-guest-mobile-chk");
+        if (gMobChks && gMobChks.length > 0) {
+          draft.guest_mobile_app_entry_ids = Array.from(gMobChks).filter((c) => c.checked).map((c) => c.value);
+        }
+        const gPersonChks = root.querySelectorAll(".rules-guest-person-chk");
+        if (gPersonChks && gPersonChks.length > 0) {
+          draft.guest_person_entities = Array.from(gPersonChks).filter((c) => c.checked).map((c) => c.value);
+        }
+        const gAreaChks = root.querySelectorAll(".rules-guest-area-chk");
+        if (gAreaChks && gAreaChks.length > 0) {
+          draft.guest_dashboard_allowed_areas = Array.from(gAreaChks).filter((c) => c.checked).map((c) => c.value);
+        }
+
         // If wizard state has any values and instructions are empty or wizard active, synthesize instructions
         const w = this._wizardState || {};
         const hasWizardContent = Boolean(w.residents || w.workHours || w.sleepHabits || w.guestLockCode);
@@ -5267,15 +5691,65 @@ class OtisCompanionCard extends HTMLElement {
         return draft;
       };
 
-      ["wizard", "dashboard", "persona", "safety", "voice", "people", "instructions"].forEach((tab) => {
+      ["wizard", "dashboard", "persona", "safety", "ambient", "voice", "guest", "people", "instructions"].forEach((tab) => {
         const tabBtn = root.querySelector(`#rules-tab-${tab}`);
         if (tabBtn) {
           tabBtn.onclick = () => {
             _harvestAllInputs();
             this._rulesActiveTab = tab;
             this._render();
+            if (tab === "safety" && this._lockCodesList === null && !this._loadingLockCodes) {
+              this._fetchLockCodesList(false);
+            }
           };
         }
+      });
+
+      const guestTabToggleBtn = root.querySelector("#btn-guest-tab-toggle");
+      if (guestTabToggleBtn) {
+        guestTabToggleBtn.onclick = async () => {
+          if (!this._hass) return;
+          const activeNow =
+            this._hass?.states?.["switch.otis_guest_mode"]?.state === "on" ||
+            Boolean(this._capabilityMap?.guest_mode?.active || this._userRules?.guest_mode_enabled);
+          try {
+            await this._hass.callService(
+              "otis_ai",
+              "manage_guest_mode",
+              { action: activeNow ? "deactivate" : "activate" },
+              undefined,
+              true,
+              true
+            );
+            this._userRules = { ...(this._userRules || {}), guest_mode_enabled: !activeNow };
+            this._showToast(!activeNow ? "👥 Guest Mode activated" : "👥 Guest Mode deactivated");
+            await this._fetchData();
+          } catch (err) {
+            this._showToast(`Failed to toggle Guest Mode: ${err?.message || err}`, true);
+          }
+        };
+      }
+      root.querySelectorAll(".btn-guest-sync-dash").forEach((btn) => {
+        btn.onclick = async () => {
+          if (!this._hass) return;
+          const dir = btn.getAttribute("data-direction") === "guest_to_admin" ? "guest_to_admin" : "admin_to_guest";
+          const lbl = dir === "guest_to_admin" ? "Guest → Admin" : "Admin → Guest";
+          try {
+            this._showToast(`↻ Syncing ${lbl}...`);
+            await this._hass.callService(
+              "otis_ai",
+              "manage_guest_mode",
+              { action: "sync_dashboard", direction: dir },
+              undefined,
+              true,
+              true
+            );
+            this._showToast(`👥 Synced ${lbl} dashboard!`);
+            await this._fetchData();
+          } catch (err) {
+            this._showToast(`Dashboard sync (${lbl}) failed: ${err?.message || err}`, true);
+          }
+        };
       });
 
       // Wizard Stepper Controls
@@ -5373,6 +5847,7 @@ class OtisCompanionCard extends HTMLElement {
             this._userRules = saved;
             _broadcastDisplayRules(saved);
             this._rulesDraft = { ...saved };
+            this._clearRevealedSchlagePins();
             this._rulesModalOpen = false;
             OTIS_ACTIVE_RULES_STATE.isOpen = false;
             OTIS_ACTIVE_RULES_STATE.draft = null;
@@ -5476,6 +5951,195 @@ class OtisCompanionCard extends HTMLElement {
           this._rulesDraft = { ...(this._rulesDraft || {}), require_security_confirmation: secToggle.checked };
         };
       }
+      const fastUnlockEnabled = root.querySelector("#rules-input-fast-unlock-enabled");
+      if (fastUnlockEnabled) {
+        fastUnlockEnabled.onchange = () => {
+          this._rulesDraft = { ...(this._rulesDraft || {}), fast_unlock_disarm_enabled: fastUnlockEnabled.checked };
+        };
+      }
+      const fastUnlockNotify = root.querySelector("#rules-input-fast-unlock-notify");
+      if (fastUnlockNotify) {
+        fastUnlockNotify.onchange = () => {
+          this._rulesDraft = { ...(this._rulesDraft || {}), fast_unlock_disarm_notify: fastUnlockNotify.checked };
+        };
+      }
+      const fastUnlockUsers = root.querySelector("#rules-input-fast-unlock-users");
+      if (fastUnlockUsers) {
+        fastUnlockUsers.onchange = () => {
+          this._rulesDraft = { ...(this._rulesDraft || {}), fast_unlock_disarm_allowed_users: splitCsv(fastUnlockUsers.value) };
+        };
+      }
+      const fastUnlockLocks = root.querySelector("#rules-input-fast-unlock-locks");
+      if (fastUnlockLocks) {
+        fastUnlockLocks.onchange = () => {
+          this._rulesDraft = { ...(this._rulesDraft || {}), fast_unlock_disarm_locks: splitCsv(fastUnlockLocks.value) };
+        };
+      }
+      const btnLockAdd = root.querySelector("#btn-lock-code-add");
+      if (btnLockAdd) {
+        btnLockAdd.onclick = async () => {
+          const nameEl = root.querySelector("#lock-code-name");
+          const pinEl = root.querySelector("#lock-code-pin");
+          const syncEl = root.querySelector("#lock-code-sync-alarmo");
+          const name = String(nameEl?.value || "").trim();
+          const code = String(pinEl?.value || "").trim();
+          if (pinEl) pinEl.value = "";
+          if (!name || !/^\d{4,8}$/.test(code)) {
+            this._showToast("Enter a name and a 4–8 digit PIN code.", true);
+            return;
+          }
+          this._addingLockCode = true;
+          this._render();
+          try {
+            const res = await this._hass.callService(
+              "otis_ai",
+              "manage_lock_code",
+              {
+                action: "add",
+                name,
+                code,
+                sync_alarmo: Boolean(syncEl?.checked),
+              },
+              undefined,
+              true,
+              true
+            );
+            const data = res?.response || res || {};
+            const failedLocks = Array.isArray(data.locks_failed) ? data.locks_failed : [];
+            if (data.success) {
+              if (failedLocks.length > 0) {
+                this._showToast(`⚠️ ${data.message || `Saved '${name}'`} — Failed on: ${failedLocks.join(", ")}`, true);
+              } else {
+                this._showToast(`🔐 ${data.message || `Saved '${name}'`}`);
+              }
+              const curNameEl = this.shadowRoot?.querySelector("#lock-code-name");
+              if (curNameEl) curNameEl.value = "";
+              await this._fetchLockCodesList(false);
+            } else {
+              this._showToast(data.error || `Could not add lock code${failedLocks.length ? ` (failed: ${failedLocks.join(", ")})` : ""}.`, true);
+            }
+          } catch (err) {
+            this._showToast(`Lock code error: ${err.message || err}`, true);
+          } finally {
+            this._addingLockCode = false;
+            this._render();
+          }
+        };
+      }
+      const btnLockList = root.querySelector("#btn-lock-code-list");
+      if (btnLockList) {
+        btnLockList.onclick = async () => {
+          await this._fetchLockCodesList(true);
+        };
+      }
+      const btnLockReveal = root.querySelector("#btn-lock-code-reveal");
+      if (btnLockReveal) {
+        btnLockReveal.onclick = async () => {
+          if (!this._hass?.user?.is_admin) return;
+          if (this._revealedSchlagePins) {
+            this._clearRevealedSchlagePins();
+            this._render();
+            return;
+          }
+          const discLocks = Array.isArray(this._capabilityMap?.lock_topology?.locks)
+            ? this._capabilityMap.lock_topology.locks
+            : [];
+          const schlageLocks = discLocks.filter((lk) => String(lk?.backend || "").toLowerCase() === "schlage");
+          if (!schlageLocks.length) {
+            this._showToast("No Schlage locks available to read PINs from.", true);
+            return;
+          }
+          this._readingSchlagePins = true;
+          this._render();
+          try {
+            const pins = {};
+            for (const lk of schlageLocks) {
+              try {
+                const resp = await this._hass.callService(
+                  "schlage",
+                  "get_codes",
+                  {},
+                  { entity_id: lk.entity_id },
+                  true,
+                  true
+                );
+                const payload = resp?.response || resp || {};
+                const block = payload[lk.entity_id] || payload;
+                const items = block?.codes ?? block;
+                if (Array.isArray(items)) {
+                  items.forEach((it) => {
+                    const nm = String(it?.name || "").trim().toLowerCase();
+                    const cd = String(it?.code || it?.pin || "").trim();
+                    if (nm && cd) pins[nm] = cd;
+                  });
+                } else if (items && typeof items === "object") {
+                  Object.entries(items).forEach(([k, v]) => {
+                    const nm = String((v && typeof v === "object" ? v.name : k) || k).trim().toLowerCase();
+                    const cd = String((v && typeof v === "object" ? (v.code || v.pin) : v) || "").trim();
+                    if (nm && cd) pins[nm] = cd;
+                  });
+                }
+              } catch (_) {
+                // Skip individual lock failures so remaining locks still display
+              }
+            }
+            if (Object.keys(pins).length > 0) {
+              this._revealedSchlagePins = pins;
+              if (this._revealPinsTimer) clearTimeout(this._revealPinsTimer);
+              this._revealPinsTimer = setTimeout(() => {
+                this._clearRevealedSchlagePins();
+                if (this._rulesModalOpen) this._render();
+              }, 30000);
+              this._showToast("👁 Showing Schlage PINs in your browser only (auto-hides in 30s).");
+            } else {
+              this._showToast("No Schlage PINs returned by Home Assistant.", true);
+            }
+          } catch (err) {
+            this._showToast(`Could not read Schlage PINs: ${err.message || err}`, true);
+          } finally {
+            this._readingSchlagePins = false;
+            this._render();
+          }
+        };
+      }
+      root.querySelectorAll(".btn-lock-code-quick-del").forEach((delBtn) => {
+        delBtn.onclick = async () => {
+          const codeName = String(delBtn.getAttribute("data-code-name") || "").trim();
+          if (!codeName || this._deletingLockCodeName) return;
+          if (typeof confirm === "function" && !confirm(`Delete lock code '${codeName}' from supported locks and Alarmo?`)) {
+            return;
+          }
+          const syncEl = root.querySelector("#lock-code-sync-alarmo");
+          this._deletingLockCodeName = codeName;
+          this._render();
+          try {
+            const res = await this._hass.callService(
+              "otis_ai",
+              "manage_lock_code",
+              {
+                action: "delete",
+                name: codeName,
+                sync_alarmo: Boolean(syncEl?.checked),
+              },
+              undefined,
+              true,
+              true
+            );
+            const data = res?.response || res || {};
+            if (data.success) {
+              this._showToast(`🗑 ${data.message || `Deleted '${codeName}'`}`);
+              await this._fetchLockCodesList(false);
+            } else {
+              this._showToast(data.error || "Could not delete lock code.", true);
+            }
+          } catch (err) {
+            this._showToast(`Lock code delete error: ${err.message || err}`, true);
+          } finally {
+            this._deletingLockCodeName = null;
+            this._render();
+          }
+        };
+      });
 
       // Audio Follow Toggle
       const audioFollowToggle = root.querySelector("#rules-input-audio-follow-enabled");
@@ -5570,6 +6234,67 @@ class OtisCompanionCard extends HTMLElement {
           if (rk) this._rulesDraft = { ...(this._rulesDraft || {}), [rk]: cb.checked };
         };
       });
+      root.querySelectorAll(".rules-ambient-input").forEach((inp) => {
+        inp.onchange = () => {
+          const rk = inp.getAttribute("data-rule-key");
+          const num = parseFloat(inp.value);
+          if (rk && Number.isFinite(num)) {
+            this._rulesDraft = { ...(this._rulesDraft || {}), [rk]: num };
+          }
+        };
+      });
+      root.querySelectorAll(".rules-ambient-toggle").forEach((cb) => {
+        cb.onchange = () => {
+          const rk = cb.getAttribute("data-rule-key");
+          if (rk) this._rulesDraft = { ...(this._rulesDraft || {}), [rk]: cb.checked };
+        };
+      });
+      root.querySelectorAll(".rules-ambient-select").forEach((sel) => {
+        sel.onchange = () => {
+          const rk = sel.getAttribute("data-rule-key");
+          if (rk) this._rulesDraft = { ...(this._rulesDraft || {}), [rk]: sel.value };
+        };
+      });
+      root.querySelectorAll(".rules-ambient-text").forEach((inp) => {
+        inp.onchange = () => {
+          const rk = inp.getAttribute("data-rule-key");
+          if (rk) this._rulesDraft = { ...(this._rulesDraft || {}), [rk]: (inp.value || "").trim() };
+        };
+      });
+      root.querySelectorAll(".rules-ambient-csv").forEach((inp) => {
+        inp.onchange = () => {
+          const rk = inp.getAttribute("data-rule-key");
+          if (rk) {
+            const list = String(inp.value || "")
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean);
+            this._rulesDraft = { ...(this._rulesDraft || {}), [rk]: list };
+          }
+        };
+      });
+      const customProfilesEl = root.querySelector("#rules-input-ambient-custom-profiles");
+      if (customProfilesEl) {
+        customProfilesEl.onchange = () => {
+          const rawProfiles = customProfilesEl.value.trim();
+          if (!rawProfiles) {
+            customProfilesEl.style.borderColor = "var(--otis-surface-border)";
+            this._rulesDraft = { ...(this._rulesDraft || {}), ambient_lighting_custom_profiles: {} };
+            return;
+          }
+          try {
+            const parsed = JSON.parse(rawProfiles);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              customProfilesEl.style.borderColor = "var(--otis-surface-border)";
+              this._rulesDraft = { ...(this._rulesDraft || {}), ambient_lighting_custom_profiles: parsed };
+            } else {
+              customProfilesEl.style.borderColor = "#ef4444";
+            }
+          } catch (_err) {
+            customProfilesEl.style.borderColor = "#ef4444";
+          }
+        };
+      }
       const intakeCooldownEl = root.querySelector("#rules-input-intake-cooldown");
       if (intakeCooldownEl) {
         intakeCooldownEl.onchange = () => {
@@ -5785,6 +6510,7 @@ class OtisCompanionCard extends HTMLElement {
             this._userRules = saved;
             _broadcastDisplayRules(saved);
             this._rulesDraft = { ...saved };
+            this._clearRevealedSchlagePins();
             this._rulesModalOpen = false;
             OTIS_ACTIVE_RULES_STATE.isOpen = false;
             OTIS_ACTIVE_RULES_STATE.draft = null;
@@ -5810,6 +6536,158 @@ class OtisCompanionCard extends HTMLElement {
         this._render();
       };
     }
+
+    // Dynamic AI Lighting Effects Studio Modal Events
+    const lightingCloseBtn = root.querySelector("#lighting-modal-close-btn");
+    if (lightingCloseBtn) {
+      lightingCloseBtn.onclick = () => {
+        this._lightingModalOpen = false;
+        this._render();
+      };
+    }
+    const lightingBackdrop = root.querySelector("#lighting-modal-backdrop");
+    if (lightingBackdrop) {
+      lightingBackdrop.onclick = (e) => {
+        if (e.target === lightingBackdrop) {
+          this._lightingModalOpen = false;
+          this._render();
+        }
+      };
+    }
+    const lightingShowAll = root.querySelector("#lighting-show-all-toggle");
+    if (lightingShowAll) {
+      lightingShowAll.onchange = () => {
+        this._lightingShowAllLights = Boolean(lightingShowAll.checked);
+        this._lightingSelectedArea = "";
+        this._lightingSelectedEntities = [];
+        this._render();
+      };
+    }
+    const lightingAreaSel = root.querySelector("#lighting-area-select");
+    if (lightingAreaSel) {
+      lightingAreaSel.onchange = () => {
+        this._lightingSelectedArea = lightingAreaSel.value || "";
+        this._lightingSelectedEntities = [];
+        this._render();
+      };
+    }
+    const lightingEngineSel = root.querySelector("#lighting-engine-select");
+    if (lightingEngineSel) {
+      lightingEngineSel.onchange = () => {
+        this._lightingEngineMode = lightingEngineSel.value || "auto";
+      };
+    }
+    const lightingSpeedSel = root.querySelector("#lighting-speed-select");
+    if (lightingSpeedSel) {
+      lightingSpeedSel.onchange = () => {
+        this._lightingSpeed = lightingSpeedSel.value || "medium";
+      };
+    }
+    const lightingBriSlider = root.querySelector("#lighting-brightness-slider");
+    if (lightingBriSlider) {
+      lightingBriSlider.oninput = () => {
+        const val = Number(lightingBriSlider.value || 80);
+        this._lightingBrightness = val;
+        const lbl = root.querySelector("#lighting-brightness-lbl");
+        if (lbl) lbl.textContent = `${val}%`;
+      };
+    }
+    root.querySelectorAll(".lighting-target-chip").forEach((chip) => {
+      chip.onclick = () => {
+        const eid = chip.dataset.entityId;
+        if (!eid) return;
+        const cur = Array.isArray(this._lightingSelectedEntities) ? [...this._lightingSelectedEntities] : [];
+        const idx = cur.indexOf(eid);
+        if (idx >= 0) cur.splice(idx, 1);
+        else cur.push(eid);
+        this._lightingSelectedEntities = cur;
+        this._render();
+      };
+    });
+    const lightingPromptInput = root.querySelector("#lighting-prompt-input");
+    const btnGenLightingAi = root.querySelector("#btn-generate-lighting-ai");
+    if (lightingPromptInput) {
+      lightingPromptInput.oninput = (e) => {
+        this._draftLightingPrompt = e.target.value;
+      };
+      lightingPromptInput.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          const p = (this._draftLightingPrompt || lightingPromptInput.value).trim();
+          if (p) this._generateLightingEffectAi(p);
+        }
+      };
+    }
+    if (btnGenLightingAi && lightingPromptInput) {
+      btnGenLightingAi.onclick = () => {
+        const p = (this._draftLightingPrompt || lightingPromptInput.value).trim();
+        if (p) this._generateLightingEffectAi(p);
+        else this._showToast("Please describe the lighting effect you want to create", true);
+      };
+    }
+    root.querySelectorAll(".btn-play-lighting-effect").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.effectId;
+        if (eid) this._applyLightingEffectDirect(eid);
+      };
+    });
+    root.querySelectorAll(".btn-stop-lighting-run").forEach((btn) => {
+      btn.onclick = () => {
+        this._stopLightingEffectDirect(btn.dataset.runId || null, false);
+      };
+    });
+    root.querySelectorAll(".btn-restore-lighting-run").forEach((btn) => {
+      btn.onclick = () => {
+        this._stopLightingEffectDirect(btn.dataset.runId || null, true, false);
+      };
+    });
+    root.querySelectorAll(".btn-turnoff-lighting-run").forEach((btn) => {
+      btn.onclick = () => {
+        this._stopLightingEffectDirect(btn.dataset.runId || null, false, true);
+      };
+    });
+    root.querySelectorAll(".btn-delete-lighting-effect").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.effectId;
+        if (eid && confirm(`Delete lighting effect ${eid}?`)) this._deleteLightingEffectDirect(eid);
+      };
+    });
+    root.querySelectorAll(".btn-copy-lighting-yaml").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.effectId;
+        const kind = btn.dataset.yamlKind || "script";
+        const customList = this._capabilityMap?.lighting_effects?.custom_effects || [];
+        const presetList = this._capabilityMap?.lighting_effects?.presets || [];
+        const found = [...customList, ...presetList].find((x) => x.effect_id === eid || x.key === eid);
+        const yamlText = found ? (kind === "scene" ? found.ha_scene_yaml : found.ha_script_yaml) : "";
+        if (!yamlText) {
+          this._showToast("YAML export not available for this effect", true);
+          return;
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(yamlText).then(() => {
+            this._showToast(`📋 Copied HA ${kind} YAML for "${found.name || eid}"`);
+          }).catch(() => {
+            this._showToast("Could not copy YAML to clipboard", true);
+          });
+        } else {
+          this._showToast("Clipboard API unavailable", true);
+        }
+      };
+    });
+    root.querySelectorAll(".btn-native-light-effect").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        const effName = btn.dataset.effectName;
+        if (eid && effName) this._applyNativeLightEffect(eid, effName);
+      };
+    });
+    root.querySelectorAll(".room-light-effect-select").forEach((sel) => {
+      sel.onchange = () => {
+        const eid = sel.dataset.entityId;
+        if (!eid || !sel.value) return;
+        this._applyNativeLightEffect(eid, sel.value);
+      };
+    });
     const themeBackdrop = root.querySelector("#theme-modal-backdrop");
     if (themeBackdrop) {
       themeBackdrop.onclick = (e) => {
@@ -5960,7 +6838,41 @@ class OtisCompanionCard extends HTMLElement {
         m.verifyMessage = "";
         this._render();
         try {
+          // Capture pre-apply snapshot before modifying/creating via HA Config REST API
+          let existedBefore = false;
+          let previousConfig = null;
+          try {
+            const prevResp = await this._hass.callApi("GET", `config/automation/config/${encodeURIComponent(targetId)}`);
+            if (prevResp && typeof prevResp === "object") {
+              existedBefore = true;
+              previousConfig = prevResp;
+            }
+          } catch (_) {
+            existedBefore = false;
+            previousConfig = null;
+          }
           const apiPayload = { ...m.automationConfig, id: targetId };
+          try {
+            await this._hass.callService(
+              "otis_ai",
+              "snapshot_recommendation",
+              {
+                action: "save",
+                target_type: "automation",
+                target_id: targetId,
+                alias: m.alias || targetId,
+                suggestion_id: m.suggestionId || "",
+                existed_before: existedBefore,
+                previous_config: previousConfig,
+                applied_config: apiPayload,
+              },
+              undefined,
+              true,
+              true
+            );
+          } catch (_) {
+            // Snapshot failure should not block user-initiated HA API apply
+          }
           await this._hass.callApi("POST", `config/automation/config/${encodeURIComponent(targetId)}`, apiPayload);
           m.applyingApi = false;
           m.verified = true;
@@ -5968,7 +6880,7 @@ class OtisCompanionCard extends HTMLElement {
             await this._hideSuggestion(m.suggestionId, { silent: true });
           }
           this._yamlInstallModal = null;
-          this._showToast(`⚡ ${m.editExistingId ? "Updated" : "Installed"} "${m.alias}" via Home Assistant API!`);
+          this._showToast(`⚡ ${m.editExistingId ? "Updated" : "Installed"} "${m.alias}" via Home Assistant API! (Snapshot saved)`);
           await this._fetchData();
         } catch (err) {
           m.applyingApi = false;
@@ -7038,6 +7950,43 @@ class OtisCompanionCard extends HTMLElement {
         } catch (err) {
           this._showToast(`Failed to exclude load: ${err.message || err}`, true);
         }
+      };
+    });
+
+    // Copy model ID buttons & live alternative chips on LLM recommendation cards
+    root.querySelectorAll(".btn-copy-model-id, .llm-alt-chip").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const modelId = e.currentTarget.getAttribute("data-model-id") || "";
+        if (!modelId) return;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(modelId);
+          } else {
+            const ta = document.createElement("textarea");
+            ta.value = modelId;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+          }
+          this._showToast(`📋 Copied '${modelId}' to clipboard`);
+        } catch (_err) {
+          this._showToast(`Model ID: ${modelId}`);
+        }
+      };
+    });
+
+    // Quick Test Agents button on cloud AI recommendation cards
+    root.querySelectorAll(".btn-run-agent-test").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        this._activeTab = "capabilities";
+        this._render();
+        setTimeout(() => {
+          const capBtn = this.shadowRoot?.querySelector("#btn-test-all-agents");
+          if (capBtn) capBtn.click();
+        }, 50);
       };
     });
 
@@ -8334,19 +9283,28 @@ class OtisCompanionCard extends HTMLElement {
     const btnBackDash = root.querySelector("#btn-back-dashboard");
     if (btnBackDash) {
       btnBackDash.onclick = () => {
+        const winPath = typeof window !== "undefined" && window.location ? String(window.location.pathname || "") : "";
+        const segMatch = winPath.match(/^\/([^/]+)/);
+        const urlDash = segMatch && segMatch[1] ? segMatch[1] : "";
+        const cfgBack = typeof this._config.back_path === "string" ? this._config.back_path.trim() : "";
+        const cfgDash = typeof this._config.dashboard_url_path === "string" ? this._config.dashboard_url_path.trim().replace(/^\/+/, "") : "";
+        const isGuestBack = Boolean(this._config?.guest_mode_view) || urlDash.toLowerCase() === "otis-guest";
+        const pointsToAdminOtis =
+          cfgBack.toLowerCase() === "/otis-ai" ||
+          cfgBack.toLowerCase().startsWith("/otis-ai/") ||
+          cfgDash.toLowerCase() === "otis-ai";
+
         let path = "";
-        if (typeof this._config.back_path === "string" && this._config.back_path.startsWith("/")) {
-          path = this._config.back_path;
-        } else if (typeof this._config.dashboard_url_path === "string" && this._config.dashboard_url_path.trim()) {
-          const cleanDash = this._config.dashboard_url_path.trim().replace(/^\/+/, "");
-          path = `/${cleanDash}`;
+        if ((isGuestBack && urlDash) || (urlDash && urlDash.toLowerCase() !== "otis-ai" && pointsToAdminOtis)) {
+          path = `/${urlDash}/home`;
+        } else if (cfgBack && cfgBack.startsWith("/")) {
+          path = cfgBack;
+        } else if (cfgDash) {
+          path = `/${cfgDash}`;
+        } else if (urlDash) {
+          path = `/${urlDash}`;
         } else {
-          const segMatch = String(window.location.pathname || "").match(/^\/([^/]+)/);
-          if (segMatch && segMatch[1]) {
-            path = `/${segMatch[1]}`;
-          } else {
-            path = "/command-center";
-          }
+          path = "/command-center";
         }
         const event = new CustomEvent("hass-navigate", {
           detail: { href: path },
@@ -8537,12 +9495,28 @@ class OtisCompanionCard extends HTMLElement {
         this._hass.callService("valve", cmd, { entity_id: eid });
       };
     });
+    root.querySelectorAll(".room-domain-action").forEach((btn) => {
+      btn.onclick = () => {
+        const eid = btn.dataset.entityId;
+        const dom = btn.dataset.domain || (eid ? eid.split(".")[0] : "");
+        const svc = btn.dataset.service;
+        if (!eid || !dom || !svc || !this._hass) return;
+        this._hass.callService(dom, svc, { entity_id: eid });
+      };
+    });
     root.querySelectorAll(".room-entity-toggle").forEach((btn) => {
       btn.onclick = () => {
         const eid = btn.dataset.entityId;
         if (!eid || !this._hass) return;
         const dom = eid.split(".")[0];
-        this._hass.callService(dom, "toggle", { entity_id: eid });
+        const domSvcs = this._hass.services?.[dom] || {};
+        if (domSvcs.toggle || !domSvcs.turn_on) {
+          this._hass.callService(dom, "toggle", { entity_id: eid });
+        } else {
+          const stVal = String(this._hass.states?.[eid]?.state || "").toLowerCase();
+          const isOn = ["on", "open", "playing", "cleaning", "heating", "mowing"].includes(stVal);
+          this._hass.callService(dom, isOn && domSvcs.turn_off ? "turn_off" : "turn_on", { entity_id: eid });
+        }
       };
     });
     root.querySelectorAll(".room-scene-activate").forEach((btn) => {
@@ -11551,6 +12525,17 @@ class OtisCompanionCardEditor extends HTMLElement {
     `;
 
     this._bindEvents();
+
+    if (this._rulesModalOpen && (prevRulesScrollTop > 0 || prevRulesTabsScrollLeft > 0)) {
+      const restoreRulesScroll = () => {
+        const scEl = this.shadowRoot ? this.shadowRoot.querySelector("#rules-modal-scroll") : null;
+        if (scEl && prevRulesScrollTop > 0) scEl.scrollTop = prevRulesScrollTop;
+        const tbEl = this.shadowRoot ? this.shadowRoot.querySelector("#rules-modal-tabs") : null;
+        if (tbEl && prevRulesTabsScrollLeft > 0) tbEl.scrollLeft = prevRulesTabsScrollLeft;
+      };
+      restoreRulesScroll();
+      requestAnimationFrame(restoreRulesScroll);
+    }
   }
 
   _escapeHtml(str) {
@@ -11612,14 +12597,192 @@ class OtisCompanionCardEditor extends HTMLElement {
   }
 }
 
-customElements.define("otis-companion-card", OtisCompanionCard);
-customElements.define("otis-companion-card-editor", OtisCompanionCardEditor);
+if (typeof customElements.get !== "function" || !customElements.get("otis-companion-card")) {
+  customElements.define("otis-companion-card", OtisCompanionCard);
+}
+if (typeof customElements.get !== "function" || !customElements.get("otis-companion-card-editor")) {
+  customElements.define("otis-companion-card-editor", OtisCompanionCardEditor);
+}
 
 window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "otis-companion-card",
-  name: "Otis AI Companion Card",
-  description: "Interactive smart home co-pilot card with proactive suggestions, quick actions, and Assist chat.",
-  preview: true,
-  documentationURL: "https://github.com/OtisPresley/otis-ai-companion",
-});
+if (!window.customCards.some((c) => c.type === "otis-companion-card")) {
+  window.customCards.push({
+    type: "otis-companion-card",
+    name: "Otis AI Companion Card",
+    description: "Interactive smart home co-pilot card with proactive suggestions, quick actions, and Assist chat.",
+    preview: true,
+    documentationURL: "https://github.com/OtisPresley/otis-ai-companion",
+  });
+}
+
+// Global per-user theme restoration bootstrapper (runs even on tablet/kiosk dashboards
+// that do not mount <otis-companion-card>, e.g. dashboard-kitchen).
+if (!window.__otisUserThemeSyncInstalled) {
+  window.__otisUserThemeSyncInstalled = true;
+  (function installOtisUserThemeSync() {
+    let lastCheckedAt = 0;
+    let inFlight = false;
+    let subscribedConn = null;
+    let retryTimer = null;
+
+    async function syncAssignedTheme(forceCheck) {
+      if (inFlight) return;
+      const ha = document.querySelector("home-assistant");
+      const hass = ha && ha.hass;
+      const uid = hass && hass.user && hass.user.id;
+      if (!uid || typeof hass.fetchWithAuth !== "function") return;
+      const now = Date.now();
+      if (!forceCheck && now - lastCheckedAt < 5000) return;
+      inFlight = true;
+      lastCheckedAt = now;
+      try {
+        const resp = await hass.fetchWithAuth("/api/otis_ai/user_theme");
+        if (!resp || !resp.ok) return;
+        const data = await resp.json();
+        const assignedTheme = String(data && data.theme ? data.theme : "").trim();
+        if (!assignedTheme || assignedTheme === "default" || assignedTheme === "backend-selected") return;
+        const available = (hass.themes && hass.themes.themes) || {};
+        if (!Object.prototype.hasOwnProperty.call(available, assignedTheme)) {
+          // Theme may still be registering shortly after HA boot; retry once soon.
+          if (!retryTimer) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              syncAssignedTheme(true);
+            }, 3000);
+          }
+          return;
+        }
+        let userDataCorrupted = false;
+        let nativeTheme = "";
+        if (typeof hass.callWS === "function") {
+          try {
+            const ud = await hass.callWS({ type: "frontend/get_user_data", key: "theme" });
+            const val = ud && ud.value;
+            if (val && typeof val === "object") {
+              if (Object.prototype.hasOwnProperty.call(val, "0")) {
+                userDataCorrupted = true;
+              }
+              nativeTheme = String(val.theme || "").trim();
+            }
+          } catch (_) { }
+        }
+        const nativeLow = nativeTheme.toLowerCase();
+        const nativeIsCustom = Boolean(
+          nativeTheme
+          && nativeLow !== "default"
+          && nativeLow !== "backend-selected"
+          && Object.prototype.hasOwnProperty.call(available, nativeTheme)
+        );
+        // Prefer the user's own HA Profile theme (e.g., switching Amber -> Coastal via native Profile UI)
+        // and keep Otis's store synced so an HA restart never reverts their choice.
+        const targetTheme = nativeIsCustom ? nativeTheme : assignedTheme;
+        if (nativeIsCustom && nativeTheme !== assignedTheme) {
+          try {
+            await hass.fetchWithAuth("/api/otis_ai/user_theme", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ theme: nativeTheme }),
+            });
+          } catch (_) { }
+        }
+        const curTheme = String((hass.themes && hass.themes.theme) || "").trim();
+        const curLow = curTheme.toLowerCase();
+        const revertedToDefault = !curLow || curLow === "default" || curLow === "backend-selected";
+        const syncKey = `otis_synced_user_theme_${uid}`;
+        let prevSynced = null;
+        try {
+          prevSynced = localStorage.getItem(syncKey);
+        } catch (_) { }
+        if ((userDataCorrupted || revertedToDefault || targetTheme !== prevSynced) && curTheme !== targetTheme) {
+          if (typeof hass.callWS === "function") {
+            try {
+              await hass.callWS({
+                type: "frontend/set_user_data",
+                key: "theme",
+                value: { theme: targetTheme },
+              });
+            } catch (_) { }
+          }
+          ha.dispatchEvent(new CustomEvent("settheme", {
+            detail: { theme: targetTheme },
+            bubbles: true,
+            composed: true,
+          }));
+          try {
+            localStorage.setItem(syncKey, targetTheme);
+            const rawSel = localStorage.getItem("selectedTheme");
+            const parsedSel = rawSel ? JSON.parse(rawSel) : {};
+            const cleanSel = parsedSel && typeof parsedSel === "object" && !Array.isArray(parsedSel) ? parsedSel : {};
+            delete cleanSel["0"];
+            localStorage.setItem("selectedTheme", JSON.stringify({ ...cleanSel, theme: targetTheme }));
+          } catch (_) { }
+        } else if (userDataCorrupted && typeof hass.callWS === "function") {
+          try {
+            await hass.callWS({
+              type: "frontend/set_user_data",
+              key: "theme",
+              value: { theme: curTheme || targetTheme },
+            });
+          } catch (_) { }
+        }
+      } catch (_) {
+      } finally {
+        inFlight = false;
+      }
+    }
+
+    function persistNativeThemeChoice(ev) {
+      const ha = document.querySelector("home-assistant");
+      const hass = ha && ha.hass;
+      const uid = hass && hass.user && hass.user.id;
+      if (!uid || typeof hass.fetchWithAuth !== "function") return;
+      const raw = ev && ev.detail;
+      const chosen = typeof raw === "string" ? raw.trim() : String((raw && raw.theme) || "").trim();
+      const chosenLow = chosen.toLowerCase();
+      if (!chosen || chosenLow === "default" || chosenLow === "backend-selected") return;
+      try {
+        localStorage.setItem(`otis_synced_user_theme_${uid}`, chosen);
+      } catch (_) { }
+      hass.fetchWithAuth("/api/otis_ai/user_theme", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ theme: chosen }),
+      }).catch(() => {});
+    }
+
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("settheme", persistNativeThemeChoice);
+    }
+
+    function hookConnection() {
+      const ha = document.querySelector("home-assistant");
+      if (ha && typeof ha.addEventListener === "function") {
+        ha.addEventListener("settheme", persistNativeThemeChoice);
+      }
+      const conn = ha && ha.hass && ha.hass.connection;
+      if (!conn || conn === subscribedConn) return;
+      subscribedConn = conn;
+      try {
+        conn.addEventListener("ready", () => syncAssignedTheme(true));
+        if (typeof conn.subscribeEvents === "function") {
+          conn.subscribeEvents(() => syncAssignedTheme(true), "themes_updated");
+        }
+      } catch (_) { }
+    }
+
+    if (typeof window.setInterval === "function") {
+      let polls = 0;
+      const bootTimer = window.setInterval(() => {
+        polls += 1;
+        const ha = document.querySelector("home-assistant");
+        if (ha && ha.hass && ha.hass.user && ha.hass.user.id) {
+          hookConnection();
+          syncAssignedTheme(true);
+          if (typeof window.clearInterval === "function") window.clearInterval(bootTimer);
+        } else if (polls >= 60) {
+          if (typeof window.clearInterval === "function") window.clearInterval(bootTimer);
+        }
+      }, 1000);
+    }
+  })();
+}

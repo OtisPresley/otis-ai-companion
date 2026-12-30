@@ -514,9 +514,9 @@ def select_intelligent_room_controls(
             continue
 
         dev_id = e.get("device_id")
-        dev_info = devices_map.get(dev_id) if isinstance(devices_map, dict) and dev_id else None
-        dev_name = str((dev_info.get("name") if isinstance(dev_info, dict) else None) or e.get("device_name") or "")
-        dev_model = str((dev_info.get("model") if isinstance(dev_info, dict) else None) or "").lower()
+        dev_meta = devices_map.get(dev_id) if isinstance(devices_map, dict) and dev_id else None
+        dev_name = str((dev_meta.get("name") if isinstance(dev_meta, dict) else None) or e.get("device_name") or "")
+        dev_model = str((dev_meta.get("model") if isinstance(dev_meta, dict) else None) or "").lower()
 
         base_score = 0.0
         if dom == "light":

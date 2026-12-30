@@ -1,5 +1,148 @@
 /** Tab renderers (Suggestions, Chat, Capabilities, Media Studio, Vision) for OtisCompanionCard. */
 export const tabsMixin = {
+  _formatSuggestionDescription(rawText) {
+    const text = String(rawText || "").trim();
+    if (!text) return "";
+    const applyInline = (escaped) =>
+      escaped
+        .replace(/`([^`\n]+)`/g, '<code class="otis-inline-code">$1</code>')
+        .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+
+    const lines = text.split(/\r?\n/);
+    const blocks = [];
+    let bulletItems = [];
+    const flushBullets = () => {
+      if (bulletItems.length > 0) {
+        blocks.push(
+          `<ul class="suggestion-bullets">${bulletItems.map((li) => `<li>${li}</li>`).join("")}</ul>`
+        );
+        bulletItems = [];
+      }
+    };
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        flushBullets();
+        continue;
+      }
+      const bulletMatch = line.match(/^(?:[-•*]|\d+\.)\s+(.+)$/);
+      if (bulletMatch) {
+        bulletItems.push(applyInline(this._escapeHtml(bulletMatch[1])));
+      } else {
+        flushBullets();
+        blocks.push(`<p class="suggestion-para">${applyInline(this._escapeHtml(line))}</p>`);
+      }
+    }
+    flushBullets();
+
+    if (blocks.length > 1 && text.length > 320) {
+      return `${blocks[0]}<details class="suggestion-more"><summary>Show full details</summary>${blocks.slice(1).join("")}</details>`;
+    }
+    return blocks.join("");
+  },
+
+  _formatLlmModelMeta(model) {
+    if (!model || typeof model !== "object") return "";
+    const parts = [];
+    if (model.is_free) {
+      parts.push("Free");
+    } else if (Number.isFinite(Number(model.prompt_price_per_m)) && Number(model.prompt_price_per_m) > 0) {
+      const p = Number(model.prompt_price_per_m);
+      parts.push(`$${p < 1 ? p.toFixed(2) : p.toFixed(1)}/M`);
+    }
+    if (Number.isFinite(Number(model.context_length)) && Number(model.context_length) > 0) {
+      const ctx = Number(model.context_length);
+      parts.push(ctx >= 1000000 ? `${(ctx / 1000000).toFixed(1)}M ctx` : `${Math.round(ctx / 1000)}k ctx`);
+    }
+    if (model.tier === "fast") parts.push("Fast");
+    else if (model.tier === "reasoning") parts.push("Reasoning");
+    return parts.join(" · ");
+  },
+
+  _renderLlmRecommendationBody(s) {
+    const p = s?.action_payload || {};
+    const curModel = String(p.current_model || "").trim();
+    const recModel = String(p.recommended_model || p.model || "").trim();
+    const alts = Array.isArray(p.alternatives) ? p.alternatives.filter((a) => a && (a.id || typeof a === "string")) : [];
+    const totalCalls = Number(p.total_calls || 0);
+    const errCount = Number(p.error_count || 0);
+    const failPct = Number(p.fail_rate_pct || (totalCalls > 0 ? Math.round((errCount / totalCalls) * 100) : 0));
+    const avgLat = Number(p.avg_latency_s || 0);
+    const srcLabel = String(p.discovery_source_label || "").trim();
+    const totalAvail = Number(p.total_available_models || 0);
+    const adviceText = String(p.advice || p.reason || s?.description || "").trim();
+    const lastError = String(p.last_error || "").trim();
+    const hwMetrics = p.metrics && typeof p.metrics === "object" ? p.metrics : null;
+
+    const metricPills = [];
+    if (errCount > 0) {
+      metricPills.push(`<span class="llm-metric-pill is-warn">⚠️ ${failPct}% errors (${errCount}/${totalCalls})</span>`);
+    }
+    if (avgLat > 0) {
+      metricPills.push(`<span class="llm-metric-pill">⏱️ ${avgLat.toFixed(1)}s avg</span>`);
+    }
+    if (hwMetrics && Number(hwMetrics.avg_tokens_per_sec) > 0) {
+      metricPills.push(`<span class="llm-metric-pill">⚡ ${Number(hwMetrics.avg_tokens_per_sec).toFixed(1)} tok/s</span>`);
+    }
+    if (srcLabel) {
+      const countNote = totalAvail > 0 ? ` · ${totalAvail} live` : "";
+      metricPills.push(`<span class="llm-metric-pill is-source">🔎 ${this._escapeHtml(srcLabel)}${countNote}</span>`);
+    }
+    if (p.recommended_verified) {
+      const latNote = Number.isFinite(Number(p.recommended_latency_ms)) && Number(p.recommended_latency_ms) > 0
+        ? ` · ${Math.round(Number(p.recommended_latency_ms))}ms`
+        : "";
+      metricPills.push(`<span class="llm-metric-pill" style="background: rgba(74, 222, 128, 0.14); color: #4ade80; border-color: rgba(74, 222, 128, 0.35); font-weight: 600;">✓ Verified Live${latNote}</span>`);
+    }
+
+    const compareHtml =
+      curModel || recModel
+        ? `<div class="llm-rec-compare">
+            <div class="llm-model-pill is-current">
+              <span class="llm-pill-label">Current</span>
+              <code class="llm-pill-value">${this._escapeHtml(curModel || "Not set")}</code>
+            </div>
+            ${recModel
+              ? `<span class="llm-rec-arrow">→</span>
+                 <div class="llm-model-pill is-recommended">
+                   <span class="llm-pill-label">Recommended</span>
+                   <code class="llm-pill-value">${this._escapeHtml(recModel)}</code>
+                   <button type="button" class="btn-copy-model-id" data-model-id="${this._escapeHtml(recModel)}" title="Copy model ID">📋 Copy</button>
+                 </div>`
+              : ""}
+          </div>`
+        : "";
+
+    const altsHtml =
+      alts.length > 0
+        ? `<div class="llm-alt-row">
+            <span class="llm-alt-label">Live alternatives:</span>
+            <div class="llm-alt-chips">
+              ${alts
+                .map((alt) => {
+                  const id = typeof alt === "string" ? alt : String(alt.id || "");
+                  const meta = typeof alt === "object" ? this._formatLlmModelMeta(alt) : "";
+                  return `<button type="button" class="llm-alt-chip" data-model-id="${this._escapeHtml(id)}" title="Click to copy ${this._escapeHtml(id)}">
+                    <span>${this._escapeHtml(id)}</span>
+                    ${meta ? `<span class="llm-alt-meta">${this._escapeHtml(meta)}</span>` : ""}
+                  </button>`;
+                })
+                .join("")}
+            </div>
+          </div>`
+        : "";
+
+    return `
+      <div class="llm-rec-body">
+        ${compareHtml}
+        ${metricPills.length > 0 ? `<div class="llm-rec-metrics">${metricPills.join("")}</div>` : ""}
+        ${adviceText ? `<div class="llm-rec-advice">${this._formatSuggestionDescription(adviceText)}</div>` : ""}
+        ${altsHtml}
+        ${lastError ? `<details class="suggestion-more"><summary>Last error detail</summary><code class="llm-error-code">${this._escapeHtml(lastError)}</code></details>` : ""}
+      </div>
+    `;
+  },
+
   _renderSuggestionsTab(visibleSuggestions) {
     const showIgnored = Boolean(
       this._localShowIgnored ||
@@ -8,8 +151,10 @@ export const tabsMixin = {
     );
     const activeIgnored = (this._suggestions || []).filter((s) => this._dismissedIds.has(s.id));
     const ignoredCount = activeIgnored.length;
+    const poolForCounts = (this._suggestions || []).filter((s) => showIgnored || !this._dismissedIds.has(s.id));
     const categories = [
       { key: "all", label: "All" },
+      { key: "ai", label: "🤖 AI & Perf" },
       { key: "presence", label: "👥 People & Pets" },
       { key: "migration", label: "🚀 Migrations" },
       { key: "news", label: "📰 Official News" },
@@ -28,11 +173,15 @@ export const tabsMixin = {
         <div class="category-pills" style="margin-bottom: 0;">
           ${categories
         .map(
-          (c) => `
-            <button type="button" class="category-pill ${this._selectedCategory === c.key ? "active" : ""}" data-category-pill="${c.key}">
-              ${c.label}
+          (c) => {
+            const cnt = poolForCounts.filter((item) => this._matchesCategoryFilter(item, c.key)).length;
+            const isEmpty = c.key !== "all" && cnt === 0;
+            return `
+            <button type="button" class="category-pill ${this._selectedCategory === c.key ? "active" : ""} ${isEmpty ? "is-empty" : ""}" data-category-pill="${c.key}">
+              ${c.label}${cnt > 0 ? ` <span class="pill-count">${cnt}</span>` : ""}
             </button>
-          `
+          `;
+          }
         )
         .join("")}
         </div>
@@ -64,12 +213,17 @@ export const tabsMixin = {
               const isApplying = this._applyingIds.has(s.id);
               const btnLabel = this._getActionLabel(s.action_type);
               const isDismissed = this._dismissedIds.has(s.id);
+              const isLlmRec =
+                (s.action_type === "configure_agent" &&
+                  (s.action_payload?.domain || s.action_payload?.current_model || s.action_payload?.recommended_model)) ||
+                s.action_type === "switch_local_llm_model";
+              const prioKey = String(s.priority || "medium").toLowerCase();
               return `
-                    <div class="suggestion-card ${isDismissed ? "is-ignored" : ""}" data-id="${this._escapeHtml(s.id)}">
+                    <div class="suggestion-card priority-${this._escapeHtml(prioKey)} ${isDismissed ? "is-ignored" : ""}" data-id="${this._escapeHtml(s.id)}">
                       <div class="suggestion-top">
                         <div class="suggestion-badge-group">
                           <span class="badge-category">${this._escapeHtml(s.category || "automation")}</span>
-                          <span class="badge-priority ${this._escapeHtml(s.priority || "medium")}">${this._escapeHtml(s.priority || "medium")}</span>
+                          <span class="badge-priority ${this._escapeHtml(prioKey)}">${this._escapeHtml(s.priority || "medium")}</span>
                           ${isDismissed ? `<span class="badge-priority ignored">Ignored</span>` : ""}
                         </div>
                         ${isDismissed
@@ -78,7 +232,10 @@ export const tabsMixin = {
                 }
                       </div>
                       <div class="suggestion-title">${this._escapeHtml(s.title || "")}</div>
-                      <div class="suggestion-desc">${this._escapeHtml(s.description || "").replace(/\n/g, "<br>")}</div>
+                      ${isLlmRec
+                        ? this._renderLlmRecommendationBody(s)
+                        : `<div class="suggestion-desc">${this._formatSuggestionDescription(s.description || "")}</div>`
+                      }
                       ${s.action_type === "confirm_person_identity" || s.action_type === "confirm_room_transition" ? this._renderTrainingVerificationMedia(s) : ""}
                       <div class="suggestion-actions">
                         ${s.action_type === "commission_device_picker" && Array.isArray(s.action_payload?.unassigned_devices)
@@ -204,12 +361,13 @@ export const tabsMixin = {
                           </div>
                         `
                             : `
-                          <button type="button" class="apply-btn" data-apply="${this._escapeHtml(s.id)}" ${isApplying ? "disabled" : ""}>
-                            ${isApplying ? `<div class="spinner"></div> Applying...` : this._escapeHtml(btnLabel)}
-                          </button>
                           ${s.action_type === "configure_agent" && s.action_payload?.domain
-                              ? `<a href="/config/integrations/integration/${this._escapeHtml(encodeURIComponent(s.action_payload.domain))}" target="_blank" rel="noopener noreferrer" class="btn-toolbar" style="text-decoration: none; padding: 6px 12px; font-size: 0.76rem; display: inline-flex; align-items: center; gap: 5px;" title="Open integration settings directly in Home Assistant">🔗 Open Integration ↗</a>`
-                              : ""
+                              ? `<a href="/config/integrations/integration/${this._escapeHtml(encodeURIComponent(s.action_payload.domain))}" target="_blank" rel="noopener noreferrer" class="apply-btn" style="text-decoration: none;" title="Open integration settings directly in Home Assistant">🔗 Open Integration Settings ↗</a>
+                                 <button type="button" class="btn-toolbar btn-run-agent-test" style="padding: 6px 12px; font-size: 0.76rem;" title="Run live conversation agent diagnostics">🧪 Test Agents</button>
+                                 <button type="button" class="btn-toolbar" data-apply="${this._escapeHtml(s.id)}" style="padding: 6px 12px; font-size: 0.76rem;" title="Open AI Failover Redundancy Guide">📚 Failover Guide</button>`
+                              : `<button type="button" class="apply-btn" data-apply="${this._escapeHtml(s.id)}" ${isApplying ? "disabled" : ""}>
+                                   ${isApplying ? `<div class="spinner"></div> Applying...` : this._escapeHtml(btnLabel)}
+                                 </button>`
                             }
                           ${this._hasReviewableCode(s)
                               ? `<button type="button" class="btn-toolbar btn-review-suggestion" data-review="${this._escapeHtml(s.id)}" style="padding: 6px 12px; font-size: 0.76rem;" title="Review the automation, script, or blueprint YAML before applying">👁️ Review</button>`
@@ -774,6 +932,181 @@ export const tabsMixin = {
 
         <div class="cap-block">
           <div class="cap-title">
+            <span>🏛️ HA Architecture Best Practices &amp; Pre-Apply Snapshots</span>
+            <span style="color: var(--otis-primary); font-weight: 700;">
+              ${(() => {
+        const arch = this._capabilityMap?.ha_architecture || {};
+        const hp = arch.host_profile || {};
+        const snaps = this._capabilityMap?.apply_snapshots || {};
+        const tierLabel = hp.label || "Standard";
+        const activeSnaps = Number(snaps.active_count || 0);
+        return `${this._escapeHtml(tierLabel)} Host • ${activeSnaps} Revertable Snapshot${activeSnaps === 1 ? "" : "s"}`;
+      })()}
+            </span>
+          </div>
+          <div style="font-size: 0.74rem; line-height: 1.4; display: flex; flex-direction: column; gap: 8px;">
+            ${(() => {
+        const arch = this._capabilityMap?.ha_architecture || {};
+        const hp = arch.host_profile || {};
+        const cnt = arch.counts || {};
+        const findings = Array.isArray(arch.findings) ? arch.findings : [];
+        const bpCands = Array.isArray(arch.blueprint_conversion_candidates) ? arch.blueprint_conversion_candidates : [];
+        const snapList = Array.isArray(this._capabilityMap?.apply_snapshots?.snapshots)
+          ? this._capabilityMap.apply_snapshots.snapshots
+          : [];
+        const tierColor = hp.tier === "high_performance" ? "#4ade80" : (hp.tier === "constrained" ? "#fbbf24" : "#38bdf8");
+        return `
+          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;">
+            <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+              <span class="topo-tag" style="color: ${tierColor}; font-weight: 700;">${this._escapeHtml(hp.label || "Standard")}${hp.cpu_cores ? ` · ${hp.cpu_cores}t` : ""}${hp.ram_total_gb ? ` / ${hp.ram_total_gb} GB` : ""}</span>
+              <span class="topo-tag">${Number(cnt.automations || 0)} autos · ${Number(cnt.scripts || 0)} scripts · ${Number(cnt.scenes || 0)} scenes · ${Number(cnt.helpers || 0)} helpers · ${Number(cnt.blueprints_used || 0)} blueprint instances</span>
+            </div>
+            <button type="button" class="btn-toolbar" id="btn-run-arch-audit" style="padding: 4px 10px; font-size: 0.71rem; color: var(--otis-primary); border-color: var(--otis-primary);">
+              🔍 Run Architecture Audit
+            </button>
+          </div>
+          ${hp.summary ? `<div style="color: var(--otis-text-secondary); font-size: 0.72rem;">${this._escapeHtml(hp.summary)}</div>` : ""}
+          ${findings.length > 0
+            ? `<div style="display: flex; flex-direction: column; gap: 4px;">
+                ${findings.slice(0, 4).map((f) => `
+                  <div style="background: rgba(15,23,42,0.4); border-left: 3px solid ${f.severity === "warning" ? "#fbbf24" : "#38bdf8"}; border-radius: 5px; padding: 5px 8px;">
+                    <div style="font-weight: 600; color: var(--otis-text); font-size: 0.72rem;">${this._escapeHtml(f.title || "")}</div>
+                    <div style="color: var(--otis-text-muted); font-size: 0.69rem;">${this._escapeHtml(f.detail || "")}</div>
+                  </div>
+                `).join("")}
+              </div>`
+            : `<div style="color: var(--otis-text-muted); font-size: 0.71rem;">No major architecture anti-patterns detected.</div>`}
+          ${bpCands.length > 0
+            ? `<div style="font-size: 0.7rem; color: var(--otis-text-muted);">
+                <strong>Blueprint conversion candidates:</strong> ${bpCands.slice(0, 4).map((c) => `<code>${this._escapeHtml(c.blueprint_path)}</code> (${Number(c.instance_count || 0)})`).join(", ")}
+              </div>`
+            : ""}
+          <div style="border-top: 1px solid rgba(148,163,184,0.16); padding-top: 6px;">
+            <div style="font-size: 0.72rem; font-weight: 700; color: var(--otis-text-secondary); margin-bottom: 5px;">📸 Pre-Apply Snapshots (1-Click Revert)</div>
+            ${snapList.length > 0
+              ? `<div style="display: flex; flex-direction: column; gap: 4px;">
+                  ${snapList.slice(0, 6).map((sn) => `
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; background: rgba(15,23,42,0.38); border: 1px solid rgba(148,163,184,0.14); border-radius: 6px; padding: 5px 8px;">
+                      <div style="min-width: 0;">
+                        <span style="font-weight: 600; color: var(--otis-text); font-size: 0.72rem;">${this._escapeHtml(sn.alias || sn.target_id)}</span>
+                        <span style="font-size: 0.66rem; color: var(--otis-text-muted); margin-left: 6px;">${this._escapeHtml(sn.target_type || "automation")} · ${sn.existed_before ? "Modified" : "Created"}</span>
+                      </div>
+                      ${sn.reverted
+                        ? `<span style="font-size: 0.66rem; padding: 2px 7px; border-radius: 999px; background: rgba(148,163,184,0.16); color: var(--otis-text-muted);">Reverted</span>`
+                        : `<button type="button" class="btn-toolbar btn-revert-snapshot" data-snapshot-id="${this._escapeHtml(sn.snapshot_id)}" style="padding: 3px 8px; font-size: 0.68rem; color: #fbbf24; border-color: rgba(251,191,36,0.4);">↩️ Revert</button>`}
+                    </div>
+                  `).join("")}
+                </div>`
+              : `<div style="font-size: 0.7rem; color: var(--otis-text-muted);">No snapshots yet. Applying any automation via HA API automatically records a revertable snapshot here.</div>`}
+          </div>
+        `;
+      })()}
+          </div>
+        </div>
+
+        <div class="cap-block">
+          <div class="cap-title">
+            <span>✨ Dynamic AI Lighting Effects Studio</span>
+            <span style="color: ${Number(this._capabilityMap?.lighting_effects?.capabilities?.summary?.active_runs_count || 0) > 0 ? "#34d399" : "var(--otis-primary)"}; font-weight: 700;">
+              ${(() => {
+                const s = this._capabilityMap?.lighting_effects?.capabilities?.summary || {};
+                const act = Number(s.active_runs_count || 0);
+                return act > 0 ? `${act} ACTIVE` : `${Number(s.total_lights || 0)} Lights`;
+              })()}
+            </span>
+          </div>
+          <div style="font-size: 0.74rem; line-height: 1.4; display: flex; flex-direction: column; gap: 6px;">
+            ${(() => {
+              const s = this._capabilityMap?.lighting_effects?.capabilities?.summary || {};
+              const customCnt = (this._capabilityMap?.lighting_effects?.custom_effects || []).length;
+              const actCnt = Number(s.active_runs_count || 0);
+              return `
+                <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                  <span class="topo-tag">✨ Effect-Capable: ${Number(s.effect_capable_lights ?? s.rgb_lights ?? 0)}</span>
+                  <span class="topo-tag">🌈 Native Strips: ${Number(s.native_effect_lights || 0)}</span>
+                  <span class="topo-tag">💾 Custom Effects: ${customCnt}</span>
+                  <span class="topo-tag">▶ Active: ${actCnt}</span>
+                </div>
+                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                  <button type="button" class="btn-toolbar" id="btn-cap-open-lighting-effects" style="padding: 4px 10px; font-size: 0.71rem; color: var(--otis-primary); border-color: var(--otis-primary);">✨ Open Effects Studio</button>
+                  ${actCnt > 0 ? `<button type="button" class="btn-toolbar btn-stop-lighting-run" data-run-id="" style="padding: 4px 10px; font-size: 0.71rem;">⏹ Stop All</button>` : ""}
+                </div>
+              `;
+            })()}
+          </div>
+        </div>
+
+        <div class="cap-block">
+          <div class="cap-title">
+            <span>👥 Guest Mode</span>
+            <span style="color: ${this._capabilityMap?.guest_mode?.active ? "#34d399" : "var(--otis-text-muted)"}; font-weight: 700;">
+              ${this._capabilityMap?.guest_mode?.active ? "ACTIVE" : "INACTIVE"}
+            </span>
+          </div>
+          <div style="font-size: 0.74rem; line-height: 1.4; display: flex; flex-direction: column; gap: 6px;">
+            ${(() => {
+        const gm = this._capabilityMap?.guest_mode || {};
+        const ov = gm.overnight_detection || {};
+        const ac = gm.accounts || {};
+        const gf = (gm.geofence || {}).snapshot || {};
+        const ds = gm.dashboard_sync || {};
+        const sensorCount = Array.isArray(ov.sensors) ? ov.sensors.length : 0;
+        const userCount = Array.isArray(ac.eligible_users) ? ac.eligible_users.length : 0;
+        const appCount = Array.isArray(ac.mobile_apps) ? ac.mobile_apps.length : 0;
+        return `
+          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <span class="topo-tag">🌙 Sensors: ${sensorCount}${ov.detected ? " · DETECTED" : ""}</span>
+            <span class="topo-tag">🔑 Users: ${userCount} · Mobile Apps: ${appCount}</span>
+            <span class="topo-tag">📍 Home: ${(gf.residents_home || []).length} res / ${(gf.guests_home || []).length} guest</span>
+            <span class="topo-tag">🖥️ /${this._escapeHtml(ds.url_path || "otis-guest")} (${ds.exists ? "Synced" : "Pending"})</span>
+          </div>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <button type="button" class="btn-toolbar" id="btn-open-guest-mode-rules" style="padding: 4px 10px; font-size: 0.71rem; color: var(--otis-primary); border-color: var(--otis-primary);">⚙️ Configure Guest Mode</button>
+            <button type="button" class="btn-toolbar" id="btn-cap-sync-guest-dashboard" style="padding: 4px 10px; font-size: 0.71rem;">↻ Sync Guest Dashboard</button>
+          </div>
+        `;
+      })()}
+          </div>
+        </div>
+
+        <div class="cap-block">
+          <div class="cap-title">
+            <span>🔐 Discovered Smart Locks &amp; Alarmo Code Sync</span>
+            <span style="color: var(--otis-primary); font-weight: 700;">
+              ${(() => {
+        const lt = this._capabilityMap?.lock_topology || {};
+        const total = Array.isArray(lt.locks) ? lt.locks.length : 0;
+        const sup = Number(lt.supported_locks_count || 0);
+        return `${sup}/${total} Supported • Alarmo: ${lt.alarmo_available ? "Ready" : "None"}`;
+      })()}
+            </span>
+          </div>
+          <div style="font-size: 0.74rem; line-height: 1.4;">
+            ${(() => {
+        const lt = this._capabilityMap?.lock_topology || {};
+        const locks = Array.isArray(lt.locks) ? lt.locks : [];
+        if (!locks.length) {
+          return `<div style="color: var(--otis-text-muted);">No smart locks discovered yet.</div>`;
+        }
+        return `
+          <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
+            ${locks.map((lk) => `
+              <span class="topo-tag" style="display: inline-flex; align-items: center; gap: 4px;">
+                ${this._escapeHtml(lk.name || lk.entity_id)}
+                <span style="color: var(--otis-text-muted);">(${this._escapeHtml(lk.backend || "unsupported")} · ${this._escapeHtml(lk.state || "unknown")})</span>
+              </span>
+            `).join("")}
+          </div>
+          <button type="button" class="btn-toolbar" id="btn-open-lock-code-manager" style="padding: 4px 10px; font-size: 0.72rem; color: var(--otis-primary); border-color: var(--otis-primary);">
+            🔐 Manage Lock Codes &amp; Alarmo Sync
+          </button>
+        `;
+      })()}
+          </div>
+        </div>
+
+        <div class="cap-block">
+          <div class="cap-title">
             <span>Autonomous Home Commissioning</span>
             <span style="color: var(--otis-primary); font-weight: 700;">
               ${comm.high_confidence_count ?? 0} Eligible / ${comm.total_unassigned_entities ?? 0} Unassigned
@@ -928,6 +1261,9 @@ export const tabsMixin = {
                   <button type="button" class="btn-toolbar" id="btn-ollama-benchmark" style="padding: 4px 9px; font-size: 0.71rem; color: var(--otis-primary); border-color: var(--otis-primary);">
                     ⚡ Benchmark
                   </button>
+                  <button type="button" class="btn-toolbar" id="btn-test-all-agents" style="padding: 4px 9px; font-size: 0.71rem; color: #a78bfa; border-color: rgba(167, 139, 250, 0.5);" ${this._testingAgents ? "disabled" : ""}>
+                    ${this._testingAgents ? "⏳ Testing…" : "🩺 Test All AI Agents"}
+                  </button>
                 </div>
 
                 <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
@@ -948,6 +1284,43 @@ export const tabsMixin = {
                     🗑️ Delete
                   </button>
                 </div>
+                ${(() => {
+                  const diag = this._agentDiagnostics || this._capabilityMap?.agent_diagnostics;
+                  const rows = Array.isArray(diag?.results) ? diag.results : [];
+                  if (!rows.length) return "";
+                  const badge = (st) => {
+                    if (st === "healthy") return `<span style="color:#4ade80;font-weight:600;">🟢 Healthy</span>`;
+                    if (st === "slow") return `<span style="color:#fbbf24;font-weight:600;">🟡 Slow</span>`;
+                    if (st === "quota_exceeded") return `<span style="color:#f87171;font-weight:600;">🔴 Quota/Auth</span>`;
+                    if (st === "timeout") return `<span style="color:#fb923c;font-weight:600;">🟠 Timeout</span>`;
+                    if (st === "offline") return `<span style="color:#94a3b8;font-weight:600;">⚫ Offline</span>`;
+                    return `<span style="color:#f87171;font-weight:600;">🔴 Error</span>`;
+                  };
+                  return `
+                    <div style="margin-top: 10px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 6px; padding: 8px; overflow-x: auto;">
+                      <div style="font-size: 0.7rem; font-weight: 600; color: var(--otis-text); margin-bottom: 4px;">
+                        🩺 Live Agent Diagnostics (${Number(diag.healthy_count) || 0}/${Number(diag.total_count) || rows.length} healthy)
+                      </div>
+                      <table class="agent-diag-table">
+                        <thead>
+                          <tr><th>Agent</th><th>Model</th><th>Tier</th><th>Status</th><th>Latency</th><th>Detail</th></tr>
+                        </thead>
+                        <tbody>
+                          ${rows.map((r) => `
+                            <tr>
+                              <td><strong>${this._escapeHtml(r.name || r.agent_id || "Agent")}</strong></td>
+                              <td><code>${this._escapeHtml(r.model || "—")}</code></td>
+                              <td>${this._escapeHtml(String(r.tier || "—").replace(/_/g, " "))}</td>
+                              <td>${badge(r.status)}</td>
+                              <td>${typeof r.latency_ms === "number" ? `${Math.round(r.latency_ms)} ms` : "—"}${typeof r.tokens_per_sec === "number" && r.tokens_per_sec > 0 ? ` (${r.tokens_per_sec} tok/s)` : ""}</td>
+                              <td style="color: var(--otis-text-muted); max-width: 240px; word-break: break-word;">${this._escapeHtml(String(r.error || r.response_preview || "OK").slice(0, 140))}</td>
+                            </tr>
+                          `).join("")}
+                        </tbody>
+                      </table>
+                    </div>
+                  `;
+                })()}
               `;
       })()}
           </div>
@@ -2458,7 +2831,66 @@ export const tabsMixin = {
               <input type="range" class="appliance-number-slider" data-entity-id="${this._escapeHtml(eid)}" min="${minV}" max="${maxV}" step="${stepV}" value="${curV}" />
             </div>`;
         }
-        return "";
+        if (dom === "vacuum") {
+          return `
+            <div class="appliance-control-row">
+              <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+              <div class="appliance-pill-group">
+                <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="vacuum" data-service="start">▶ Start</button>
+                <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="vacuum" data-service="stop">■ Stop</button>
+                <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="vacuum" data-service="return_to_base">🏠 Dock</button>
+              </div>
+            </div>`;
+        }
+        if (dom === "lawn_mower") {
+          return `
+            <div class="appliance-control-row">
+              <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+              <div class="appliance-pill-group">
+                <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="lawn_mower" data-service="start_mowing">▶ Mow</button>
+                <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="lawn_mower" data-service="pause">⏸ Pause</button>
+                <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="lawn_mower" data-service="dock">🏠 Dock</button>
+              </div>
+            </div>`;
+        }
+        if (dom === "valve") {
+          const isOpen = val === "open" || val === "opening";
+          return `
+            <div class="appliance-control-row">
+              <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+              <button type="button" class="appliance-pill-btn room-domain-action ${isOpen ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}" data-domain="valve" data-service="${isOpen ? "close_valve" : "open_valve"}">
+                ${isOpen ? "Close" : "Open"}
+              </button>
+            </div>`;
+        }
+        const domSvcs = this._hass?.services?.[dom] || {};
+        if (domSvcs.toggle || domSvcs.turn_on || ["water_heater", "siren", "remote", "humidifier", "fan"].includes(dom)) {
+          const isOn = ["on", "open", "playing", "cleaning", "heating", "cooling", "mowing"].includes(val.toLowerCase());
+          const svc = domSvcs.toggle ? "toggle" : (isOn && domSvcs.turn_off ? "turn_off" : "turn_on");
+          return `
+            <div class="appliance-control-row">
+              <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+              <button type="button" class="appliance-pill-btn room-domain-action ${isOn ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}" data-domain="${this._escapeHtml(dom)}" data-service="${this._escapeHtml(svc)}">
+                ${isOn ? "● ON" : "○ OFF"}
+              </button>
+            </div>`;
+        }
+        if (domSvcs.press) {
+          return `
+            <div class="appliance-control-row">
+              <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+              <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="${this._escapeHtml(dom)}" data-service="press">
+                ▶ Press
+              </button>
+            </div>`;
+        }
+        return `
+          <div class="appliance-control-row">
+            <span class="appliance-control-label">${this._escapeHtml(label)}</span>
+            <button type="button" class="appliance-pill-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              ${this._escapeHtml(val)}
+            </button>
+          </div>`;
       })
       .join("");
 
@@ -2608,19 +3040,39 @@ export const tabsMixin = {
       })
       .join("");
 
+    const winPath = typeof window !== "undefined" && window.location ? String(window.location.pathname || "") : "";
+    const isGuestRoomView =
+      Boolean(cfg.guest_mode_view) ||
+      String(cfg.dashboard_url_path || "").toLowerCase() === "otis-guest" ||
+      winPath.toLowerCase().startsWith("/otis-guest");
+    const roomUrlSegMatch = winPath.match(/^\/([^/]+)/);
+    const roomUrlDash = roomUrlSegMatch && roomUrlSegMatch[1] ? roomUrlSegMatch[1] : "";
+    const activeRoomDashPath =
+      isGuestRoomView && roomUrlDash
+        ? roomUrlDash
+        : String(cfg.dashboard_url_path || "").toLowerCase() === "otis-ai" && roomUrlDash && roomUrlDash.toLowerCase() !== "otis-ai"
+          ? roomUrlDash
+          : String(cfg.dashboard_url_path || roomUrlDash || "command-center");
+    const studioNavItems = isGuestRoomView
+      ? [
+          ["home", "🏠 Home"],
+          ["media", "🎵 Media"],
+          ["climate", "🌡️ Climate"],
+        ]
+      : [
+          ["home", "🏠 Home"],
+          ["floorplan", "🗺️ Floor Plan"],
+          ["media", "🎵 Media"],
+          ["security", "🛡️ Security"],
+          ["climate", "🌡️ Climate"],
+          ["energy", "⚡ Energy"],
+        ];
     const studioNavHtml = cfg.show_studio_nav
       ? `<div class="room-studio-nav-bar">
-          ${[
-            ["home", "🏠 Home"],
-            ["floorplan", "🗺️ Floor Plan"],
-            ["media", "🎵 Media"],
-            ["security", "🛡️ Security"],
-            ["climate", "🌡️ Climate"],
-            ["energy", "⚡ Energy"],
-          ]
+          ${studioNavItems
             .map(
               ([slug, label]) =>
-                `<button type="button" class="room-nav-pill" data-nav-path="/${this._escapeHtml(cfg.dashboard_url_path || "command-center")}/${this._escapeHtml(slug)}">${label}</button>`
+                `<button type="button" class="room-nav-pill" data-nav-path="/${this._escapeHtml(activeRoomDashPath)}/${this._escapeHtml(slug)}">${label}</button>`
             )
             .join("")}
         </div>`
@@ -2648,6 +3100,8 @@ export const tabsMixin = {
       const minK = Number.isFinite(Number(attrs.min_color_temp_kelvin)) ? Number(attrs.min_color_temp_kelvin) : 2200;
       const maxK = Number.isFinite(Number(attrs.max_color_temp_kelvin)) ? Number(attrs.max_color_temp_kelvin) : 6500;
       const curK = Number.isFinite(Number(attrs.color_temp_kelvin)) ? Number(attrs.color_temp_kelvin) : Math.round((minK + maxK) / 2);
+      const effectList = Array.isArray(attrs.effect_list) ? attrs.effect_list.filter((x) => String(x || "").trim()) : [];
+      const curEffect = String(attrs.effect || "");
 
       return `
         <div class="room-tile room-light-card ${isOn ? "is-on" : "is-off"}">
@@ -2657,7 +3111,7 @@ export const tabsMixin = {
             </button>
             <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
               <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
-              <div class="room-tile-sub">${isOn ? (hasBri ? `${briPct}% brightness` : "On") : "Off"}</div>
+              <div class="room-tile-sub">${isOn ? (hasBri ? `${briPct}% brightness` : "On") : "Off"}${isOn && curEffect ? ` • ${this._escapeHtml(curEffect)}` : ""}</div>
             </div>
             <button type="button" class="room-toggle-pill room-light-toggle ${isOn ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}">
               ${isOn ? "ON" : "OFF"}
@@ -2673,6 +3127,15 @@ export const tabsMixin = {
             ? `<div class="room-slider-row">
                 <span class="room-slider-lbl">🌡️ ${curK}K</span>
                 <input type="range" class="room-range room-range-kelvin room-light-kelvin" data-entity-id="${this._escapeHtml(eid)}" min="${minK}" max="${maxK}" step="50" value="${curK}" />
+              </div>`
+            : ""}
+          ${isOn && effectList.length > 0
+            ? `<div class="room-slider-row">
+                <span class="room-slider-lbl">🌈</span>
+                <select class="room-light-effect-select" data-entity-id="${this._escapeHtml(eid)}" aria-label="Light effect for ${this._escapeHtml(fmtName(eid, st))}">
+                  <option value="" ${!curEffect ? "selected" : ""}>Effect…</option>
+                  ${effectList.map((eff) => `<option value="${this._escapeHtml(eff)}" ${String(eff) === curEffect ? "selected" : ""}>${this._escapeHtml(eff)}</option>`).join("")}
+                </select>
               </div>`
             : ""}
         </div>`;
@@ -2966,14 +3429,88 @@ export const tabsMixin = {
         </div>`;
     };
 
-    // 6. Generic Toggle / Scene / Remote / Control card
+    // 6. Universal domain-aware control card (vacuum, lawn_mower, select, number, button, scene, dynamic catch-all)
     const renderControlCard = (eid, glyph = "plug") => {
       const st = getSt(eid);
       const dom = String(eid).split(".")[0];
       const stateStr = String(st?.state || "off").toLowerCase();
-      const isOn = ["on", "playing", "cleaning", "heating", "open"].includes(stateStr);
+      const isOn = ["on", "playing", "cleaning", "heating", "open", "mowing"].includes(stateStr);
       const isSceneOrScript = dom === "scene" || dom === "script";
-      const btnCls = isSceneOrScript ? "room-scene-activate" : "room-entity-toggle";
+      if (dom === "vacuum") {
+        return `
+          <div class="room-tile room-control-card ${isOn ? "is-on" : "is-off"}">
+            <div class="room-tile-head">
+              <div class="room-tile-icon-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">${this._roomGlyphSvg("plug", isOn)}</div>
+              <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+                <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+                <div class="room-tile-sub">${this._escapeHtml(stateStr.replace(/_/g, " "))}</div>
+              </div>
+            </div>
+            <div class="appliance-pill-group">
+              <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="vacuum" data-service="start">▶ Start</button>
+              <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="vacuum" data-service="stop">■ Stop</button>
+              <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="vacuum" data-service="return_to_base">🏠 Dock</button>
+            </div>
+          </div>`;
+      }
+      if (dom === "lawn_mower") {
+        return `
+          <div class="room-tile room-control-card ${isOn ? "is-on" : "is-off"}">
+            <div class="room-tile-head">
+              <div class="room-tile-icon-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">${this._roomGlyphSvg("plug", isOn)}</div>
+              <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+                <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+                <div class="room-tile-sub">${this._escapeHtml(stateStr.replace(/_/g, " "))}</div>
+              </div>
+            </div>
+            <div class="appliance-pill-group">
+              <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="lawn_mower" data-service="start_mowing">▶ Mow</button>
+              <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="lawn_mower" data-service="pause">⏸ Pause</button>
+              <button type="button" class="appliance-pill-btn room-domain-action" data-entity-id="${this._escapeHtml(eid)}" data-domain="lawn_mower" data-service="dock">🏠 Dock</button>
+            </div>
+          </div>`;
+      }
+      if (dom === "select" || dom === "input_select") {
+        const opts = Array.isArray(st?.attributes?.options) ? st.attributes.options : [];
+        return `
+          <div class="room-tile room-control-card">
+            <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+            </div>
+            <select class="appliance-select-dropdown" data-entity-id="${this._escapeHtml(eid)}" style="margin-top:6px;width:100%;">
+              ${opts.map((opt) => `<option value="${this._escapeHtml(opt)}" ${String(opt) === String(st?.state ?? "") ? "selected" : ""}>${this._escapeHtml(String(opt))}</option>`).join("")}
+            </select>
+          </div>`;
+      }
+      if (dom === "number" || dom === "input_number") {
+        const minV = Number.isFinite(Number(st?.attributes?.min)) ? Number(st.attributes.min) : 0;
+        const maxV = Number.isFinite(Number(st?.attributes?.max)) ? Number(st.attributes.max) : 100;
+        const stepV = Number.isFinite(Number(st?.attributes?.step)) ? Number(st.attributes.step) : 1;
+        const curV = Number.isFinite(Number(st?.state)) ? Number(st.state) : minV;
+        return `
+          <div class="room-tile room-control-card">
+            <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+              <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+              <div class="room-tile-sub">${this._escapeHtml(fmtVal(st))}</div>
+            </div>
+            <input type="range" class="appliance-number-slider" data-entity-id="${this._escapeHtml(eid)}" min="${minV}" max="${maxV}" step="${stepV}" value="${curV}" style="width:100%;margin-top:6px;" />
+          </div>`;
+      }
+      if (dom === "button" || dom === "input_button") {
+        return `
+          <div class="room-tile room-control-card">
+            <div class="room-tile-head">
+              <div class="room-tile-icon-btn appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">${this._roomGlyphSvg(glyph, false)}</div>
+              <div class="room-tile-info appliance-more-info" data-entity-id="${this._escapeHtml(eid)}">
+                <div class="room-tile-name">${this._escapeHtml(fmtName(eid, st))}</div>
+              </div>
+              <button type="button" class="room-toggle-pill appliance-button-press" data-entity-id="${this._escapeHtml(eid)}">▶ Press</button>
+            </div>
+          </div>`;
+      }
+      const domSvcs = this._hass?.services?.[dom] || {};
+      const canToggle = Boolean(isSceneOrScript || domSvcs.toggle || domSvcs.turn_on || ["switch", "input_boolean", "light", "fan", "remote", "siren", "water_heater", "humidifier"].includes(dom));
+      const btnCls = isSceneOrScript ? "room-scene-activate" : (canToggle ? "room-entity-toggle" : "appliance-more-info");
       return `
         <div class="room-tile room-control-card ${isOn ? "is-on" : "is-off"}">
           <div class="room-tile-head">
@@ -2985,7 +3522,7 @@ export const tabsMixin = {
               <div class="room-tile-sub">${this._escapeHtml(stateStr.replace(/_/g, " "))}</div>
             </div>
             <button type="button" class="room-toggle-pill ${btnCls} ${isOn ? "active" : ""}" data-entity-id="${this._escapeHtml(eid)}">
-              ${isSceneOrScript ? "▶ Run" : isOn ? "ON" : "OFF"}
+              ${isSceneOrScript ? "▶ Run" : canToggle ? (isOn ? "ON" : "OFF") : "Inspect"}
             </button>
           </div>
         </div>`;
@@ -3107,6 +3644,7 @@ export const tabsMixin = {
           </div>
           <div class="room-header-right">
             ${headerBadgesHtml ? `<div class="room-header-badges">${headerBadgesHtml}</div>` : ""}
+            ${lights.length > 0 ? `<button type="button" class="icon-btn btn-open-room-lighting-effects" data-area-id="${this._escapeHtml(cfg.room_data?.area_id || "")}" data-light-eids="${this._escapeHtml(lights.join(","))}" title="Dynamic AI Lighting Effects Studio">✨ Effects</button>` : ""}
             <button type="button" class="icon-btn" id="btn-open-themes" title="Dynamic AI Theme Studio">🎨 Themes</button>
           </div>
         </div>
@@ -3178,14 +3716,16 @@ export const tabsMixin = {
             <div class="room-section-head"><span>✨</span><span>Studios</span></div>
             <div class="home-studios-grid">
               ${studios
-                .map(
-                  (st) => `
-                <button type="button" class="home-studio-card home-nav-card" data-nav-path="/${this._escapeHtml(dashPath)}/${this._escapeHtml(st.path || st.key)}">
+                .map((st) => {
+                  const rawStPath = String(st.path || st.key || "").trim();
+                  const stNavPath = rawStPath.startsWith("/") ? rawStPath : `/${dashPath}/${rawStPath}`;
+                  return `
+                <button type="button" class="home-studio-card home-nav-card" data-nav-path="${this._escapeHtml(stNavPath)}">
                   <span class="home-studio-icon">${this._roomGlyphSvg(studioGlyph(st.key), true)}</span>
                   <span class="home-studio-name">${this._escapeHtml(st.name || st.key)}</span>
                   <span class="home-studio-arrow">▸</span>
-                </button>`
-                )
+                </button>`;
+                })
                 .join("")}
             </div>
           </section>`
@@ -3486,18 +4026,37 @@ export const tabsMixin = {
       const unit = st.attributes?.unit_of_measurement ? ` ${st.attributes.unit_of_measurement}` : "";
       return `${st.state ?? "unknown"}${unit}`;
     };
-    const dashPath = String(cfg.dashboard_url_path || "command-center");
-
-    const studioNavBar = `
-      <div class="room-studio-nav-bar">
-        ${[
+    const stWinPath = typeof window !== "undefined" && window.location ? String(window.location.pathname || "") : "";
+    const isGuestStudioView =
+      Boolean(cfg.guest_mode_view) ||
+      String(cfg.dashboard_url_path || "").toLowerCase() === "otis-guest" ||
+      stWinPath.toLowerCase().startsWith("/otis-guest");
+    const stUrlSegMatch = stWinPath.match(/^\/([^/]+)/);
+    const stUrlDash = stUrlSegMatch && stUrlSegMatch[1] ? stUrlSegMatch[1] : "";
+    const dashPath =
+      isGuestStudioView && stUrlDash
+        ? stUrlDash
+        : String(cfg.dashboard_url_path || "").toLowerCase() === "otis-ai" && stUrlDash && stUrlDash.toLowerCase() !== "otis-ai"
+          ? stUrlDash
+          : String(cfg.dashboard_url_path || stUrlDash || "command-center");
+    const navItems = isGuestStudioView
+      ? [
+          ["home", "🏠 Home"],
+          ["media", "🎵 Media"],
+          ["climate", "🌡️ Climate"],
+        ]
+      : [
           ["home", "🏠 Overview"],
           ["floorplan", "🗺️ Floor Plan"],
           ["energy", "⚡ Energy"],
           ["media", "🎵 Media"],
           ["security", "🛡️ Security"],
           ["climate", "🌡️ Climate"],
-        ]
+        ];
+
+    const studioNavBar = `
+      <div class="room-studio-nav-bar">
+        ${navItems
           .map(
             ([slug, label]) =>
               `<button type="button" class="room-nav-pill ${slug === mode ? "active" : ""}" data-nav-path="/${this._escapeHtml(dashPath)}/${this._escapeHtml(slug)}">${label}</button>`

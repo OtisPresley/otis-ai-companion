@@ -5,6 +5,7 @@ import asyncio
 from collections.abc import Mapping
 from datetime import timedelta
 from functools import partial
+import ipaddress
 import json
 import logging
 import os
@@ -128,6 +129,7 @@ from .const import (
     DEFAULT_LOCAL_MAX_TOKENS,
     is_otis_entity_id,
     SERVICE_TEST_LOCAL_LLM,
+    SERVICE_TEST_CONVERSATION_AGENTS,
     SERVICE_BENCHMARK_LOCAL_LLM,
     SERVICE_PULL_LOCAL_LLM_MODEL,
     SERVICE_MANAGE_LOCAL_LLM_ADDON,
@@ -157,11 +159,34 @@ from .const import (
     SERVICE_COPILOT_SET_CONDITION_TEMPLATE,
     SERVICE_COPILOT_MANAGE_FACT,
     SERVICE_NOTIFY,
+    SERVICE_AMBIENT_LIGHTING,
+    SERVICE_AMBIENT_COVERS,
+    SERVICE_MANAGE_LOCK_CODE,
+    SERVICE_SYNC_ALARMO_LOCK_CODES,
     SERVICE_RESTYLE_DASHBOARD,
     SERVICE_RESTORE_DASHBOARD_BACKUP,
     SERVICE_AUDIT_HOME_BLUEPRINT,
+    SERVICE_AUDIT_HA_ARCHITECTURE,
+    SERVICE_SNAPSHOT_RECOMMENDATION,
+    SERVICE_MANAGE_GUEST_MODE,
+    SERVICE_GENERATE_LIGHTING_EFFECT,
+    SERVICE_APPLY_LIGHTING_EFFECT,
+    SERVICE_STOP_LIGHTING_EFFECT,
+    SERVICE_LIST_LIGHTING_EFFECTS,
+    SERVICE_DELETE_LIGHTING_EFFECT,
     SERVICE_CATEGORIZE_AUTOMATIONS,
     SERVICE_UPGRADE_AUTOMATION_BEST_PRACTICES,
+)
+from .ambient_broker import AmbientBroker
+from .best_practices_advisor import audit_ha_architecture
+from .config_snapshot_manager import ConfigSnapshotManager
+from .lock_code_manager import UniversalLockCodeManager
+from .llm_discovery import (
+    async_discover_all_conversation_agents,
+    async_discover_models_for_entry,
+    async_rank_and_verify_models_for_agent,
+    get_clean_entry_display_title,
+    recommend_cloud_agent_optimization,
 )
 from .dashboard_restyler import DashboardRestyler
 from .notification_broker import NotificationBroker, NotificationIntakeWatcher, OtisNotificationMediaView, sign_ha_http_path
@@ -175,9 +200,14 @@ from .copilot_engine import (
 )
 from .local_fast_path import (
     async_cleanup_idle_media_players,
+    async_handle_guest_mode_fast_path,
+    async_handle_lighting_effect_fast_path,
     build_media_now_playing_response,
+    is_guest_mode_query,
     is_idle_media_cleanup_query,
+    is_lighting_effect_query,
     is_media_now_playing_query,
+    is_reasoning_or_troubleshooting_query,
     resolve_local_fast_path,
 )
 from .local_system_broker import (
@@ -211,8 +241,9 @@ from .matrix_presets import (
     is_matrix_entity,
     is_tv_cinema_player,
 )
-from .rules_manager import BehavioralRulesManager, is_entity_exposed_to_assist, scrub_sensitive_rules
+from .rules_manager import BehavioralRulesManager, is_entity_exposed_to_assist, scrub_sensitive_rules, scrub_sensitive_text
 from .guest_mode import GuestModeManager, is_guest_mode_active
+from .lighting_effects import LIGHTING_EFFECT_PRESETS, LightingEffectsManager
 from .sentinel_manager import SentinelManager
 from .spatial_manager import (
     SpatialGraphManager,
@@ -369,109 +400,24 @@ def _recommend_cloud_agent_optimization(
     avg_latency: float,
     deprecated_models: set[str] | None = None,
     peer_working_models: list[str] | None = None,
+    available_models: list[dict[str, Any] | str] | None = None,
+    ha_recommended_model: str | None = None,
+    source_label: str = "",
 ) -> tuple[str, str]:
-    """Return (recommended_model, actionable_recommendation) for an underperforming cloud AI agent."""
-    dom_low = (domain or "").lower()
-    name_low = (agent_name or "").lower()
-    mod_low = (current_model or "").lower()
-    err_low = (last_error or "").lower()
-    dep_low = {str(m).strip().lower() for m in (deprecated_models or set()) if str(m).strip()}
-
-    def _pick_usable(candidates: list[str]) -> str:
-        for cand in candidates:
-            c_clean = str(cand or "").strip()
-            if c_clean and c_clean.lower() != mod_low and c_clean.lower() not in dep_low:
-                return c_clean
-        return ""
-
-    if dom_low == "groq" or "groq" in name_low:
-        if protect_free_tier or "413" in err_low or "429" in err_low:
-            return (
-                "",
-                "Groq's Free Tier enforces strict 6k–12k TPM / payload limits (causing HTTP 413/429 rejections) and is not recommended for Otis. "
-                "Open Settings → Devices & Services → Groq and disable/remove it from the Assist rotation (or upgrade to a Paid Groq tier and uncheck 'Protect free tier').",
-            )
-        rec = _pick_usable(list(peer_working_models or []) + ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"])
-        if not rec:
-            return ("", "Review Groq's available Text Generation models or remove Groq from the Assist rotation in Settings → Devices & Services → Groq.")
-        return (
-            rec,
-            f"Switch Groq's Text Generation model to `{rec}` or remove Groq from the Assist rotation in Settings → Devices & Services → Groq.",
-        )
-
-    if dom_low == "google_generative_ai_conversation" or "google" in name_low or "gemini" in name_low:
-        suggested_match = re.search(r"use\s+(models/[a-z0-9._-]+)", err_low)
-        candidates: list[str] = []
-        if suggested_match:
-            candidates.append(suggested_match.group(1))
-        candidates.extend(peer_working_models or [])
-        candidates.extend(["models/gemini-3.5-flash-lite", "models/gemini-3.5-flash"])
-        rec = _pick_usable(candidates)
-        quota_hint = (
-            " Enable Pay-As-You-Go billing in Google AI Studio if hitting 429/quota limits."
-            if ("429" in err_low or "quota" in err_low or "resource_exhausted" in err_low or "timeout" in err_low)
-            else ""
-        )
-        if not rec:
-            return (
-                "",
-                f"Select an available Flash model in Settings → Devices & Services → Google Generative AI (Google AI Conversation subentry).{quota_hint}",
-            )
-        return (
-            rec,
-            f"Switch the Google AI Conversation subentry to `{rec}` in Settings → Devices & Services → Google Generative AI for faster, more reliable responses.{quota_hint}",
-        )
-
-    if dom_low == "open_router" or "openrouter" in name_low or "free models" in name_low:
-        candidates = list(peer_working_models or []) + ["openai/gpt-4o-mini", "anthropic/claude-3.5-haiku"]
-        rec = _pick_usable(candidates)
-        if mod_low in ("openrouter/free", "") or ":free" in mod_low or "free" in name_low:
-            rec_label = f"`{rec}`" if rec else "a paid model"
-            return (
-                rec,
-                f"`openrouter/free` routes through congested community queues. Switch the OpenRouter Conversation subentry to {rec_label} or `anthropic/claude-3.5-haiku` in Settings → Devices & Services → OpenRouter.",
-            )
-        if not rec:
-            return ("", "Switch OpenRouter's configured model to an available paid model in Settings → Devices & Services → OpenRouter.")
-        return (
-            rec,
-            f"Switch OpenRouter's configured model to `{rec}` in Settings → Devices & Services → OpenRouter for higher availability.",
-        )
-
-    if dom_low == "openai_conversation" or "openai" in name_low:
-        rec = _pick_usable(list(peer_working_models or []) + ["gpt-4o-mini", "gpt-4.1-mini"])
-        if not rec:
-            return ("", "Review OpenAI Conversation's configured model in Settings → Devices & Services → OpenAI.")
-        return (
-            rec,
-            f"Switch OpenAI Conversation's model to `{rec}` in Settings → Devices & Services → OpenAI for lower latency and higher rate limits.",
-        )
-
-    if dom_low == "anthropic" or "claude" in name_low:
-        preferred = ["claude-3-5-haiku-latest", "claude-sonnet-4-20250514"] if ("sonnet" in mod_low or "opus" in mod_low or avg_latency >= 15.0) else ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"]
-        rec = _pick_usable(list(peer_working_models or []) + preferred)
-        if not rec:
-            return ("", "Review Anthropic's configured model in Settings → Devices & Services → Anthropic.")
-        return (
-            rec,
-            f"Switch Anthropic's configured model to `{rec}` in Settings → Devices & Services → Anthropic for better speed and reliability.",
-        )
-
-    return (
-        "",
-        "Review this integration's configured model and API quota/rate limits in Settings → Devices & Services.",
+    """Return (recommended_model, actionable_recommendation) ranked from live discovered models."""
+    return recommend_cloud_agent_optimization(
+        domain=domain,
+        agent_name=agent_name,
+        current_model=current_model,
+        protect_free_tier=protect_free_tier,
+        last_error=last_error,
+        avg_latency=avg_latency,
+        deprecated_models=deprecated_models,
+        peer_working_models=peer_working_models,
+        available_models=available_models,
+        ha_recommended_model=ha_recommended_model,
+        source_label=source_label,
     )
-
-
-_RECOMMENDED_CLOUD_MODELS = frozenset({
-    "models/gemini-3.5-flash-lite",
-    "models/gemini-3.5-flash",
-    "openai/gpt-4o-mini",
-    "anthropic/claude-3.5-haiku",
-    "gpt-4o-mini",
-    "gpt-4.1-mini",
-    "claude-3-5-haiku-latest",
-})
 
 
 async def _sync_cloud_agent_model_metrics(
@@ -479,10 +425,12 @@ async def _sync_cloud_agent_model_metrics(
     agent_ids: list[str],
     current_model: str,
 ) -> bool:
-    """Reset stale failure metrics if the agent's configured model changed (or switched to a recommended model)."""
+    """Reset stale failure metrics if the agent's configured model changed to a concrete non-free model."""
     clean_model = str(current_model or "").strip()
     if not clean_model or not rules_manager or not hasattr(rules_manager, "get_agent_health_metrics"):
         return False
+    clean_low = clean_model.lower()
+    is_concrete_non_free = clean_low != "openrouter/free" and ":free" not in clean_low
     metrics_map = rules_manager.get_agent_health_metrics() or {}
     needs_reset = False
     for aid in agent_ids:
@@ -493,7 +441,7 @@ async def _sync_cloud_agent_model_metrics(
         if prev_model and prev_model != clean_model:
             needs_reset = True
             break
-        if not prev_model and clean_model in _RECOMMENDED_CLOUD_MODELS and (
+        if not prev_model and is_concrete_non_free and (
             int(met.get("error_count") or 0) > 0 or int(met.get("consecutive_failures") or 0) > 0
         ):
             needs_reset = True
@@ -501,6 +449,369 @@ async def _sync_cloud_agent_model_metrics(
     if needs_reset and hasattr(rules_manager, "async_reset_agent_metrics_for_model_change"):
         return await rules_manager.async_reset_agent_metrics_for_model_change(agent_ids, clean_model)
     return False
+
+
+_PUBLIC_IP_PLATFORMS = frozenset({
+    "dnsip", "ipify", "whatismyip", "myip", "public_ip", "external_ip",
+})
+_PUBLIC_IP_NAME_TOKENS = ("myip", "public_ip", "external_ip", "wan_ip")
+
+
+def _discover_public_ip_info(hass: HomeAssistant) -> dict[str, str] | None:
+    """Dynamically discover an active global public/WAN IP sensor with zero hardcoded entity IDs."""
+    states_obj = getattr(hass, "states", None)
+    if not states_obj or not hasattr(states_obj, "async_all"):
+        return None
+    try:
+        sensors = list(states_obj.async_all("sensor"))
+    except TypeError:
+        try:
+            sensors = [
+                s for s in states_obj.async_all()
+                if str(getattr(s, "entity_id", "")).startswith("sensor.")
+            ]
+        except Exception:
+            return None
+    except Exception:
+        return None
+
+    ent_reg = None
+    try:
+        ent_reg = er.async_get(hass)
+    except Exception:
+        ent_reg = None
+
+    candidates: list[tuple[int, dict[str, str]]] = []
+    for st in sensors:
+        eid = str(getattr(st, "entity_id", "") or "")
+        if not eid.startswith("sensor."):
+            continue
+        raw_val = str(getattr(st, "state", "") or "").strip()
+        if not raw_val or raw_val.lower() in ("unknown", "unavailable", "none"):
+            continue
+        try:
+            ip_obj = ipaddress.ip_address(raw_val)
+            if not ip_obj.is_global:
+                continue
+        except ValueError:
+            continue
+
+        reg_entry = ent_reg.async_get(eid) if ent_reg and hasattr(ent_reg, "async_get") else None
+        plat = str(getattr(reg_entry, "platform", "") or "").lower()
+        if plat == "mobile_app":
+            continue
+        attrs = getattr(st, "attributes", None) or {}
+        fname = str(attrs.get("friendly_name") or eid).strip()
+        hay = f"{eid.lower()} {fname.lower().replace(' ', '_')}"
+
+        if plat in _PUBLIC_IP_PLATFORMS:
+            priority = 1
+        elif any(tok in hay for tok in _PUBLIC_IP_NAME_TOKENS):
+            priority = 2
+        else:
+            continue
+        candidates.append((priority, {
+            "ip": str(ip_obj),
+            "entity_id": eid,
+            "platform": plat or "sensor",
+            "name": fname,
+        }))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]["entity_id"]))
+    return candidates[0][1]
+
+
+def _classify_agent_probe_error(err_text: str) -> str:
+    """Classify a conversation agent error into a concise status code."""
+    low = str(err_text or "").lower()
+    if any(k in low for k in ("429", "quota", "resource_exhausted", "rate limit", "key limit", "billing", "insufficient_quota", "403")):
+        return "quota_exceeded"
+    if "timeout" in low or "timed out" in low:
+        return "timeout"
+    if any(k in low for k in ("offline", "unreachable", "connection refused", "cannot connect")):
+        return "offline"
+    return "error"
+
+
+def _format_agent_diagnostics_markdown(report: dict[str, Any]) -> str:
+    """Format an agent diagnostics report as a concise Markdown table."""
+    results = list(report.get("results") or [])
+    if not results:
+        return "ℹ️ No conversation agents or Local Edge AI endpoints were discovered to test."
+    healthy = int(report.get("healthy_count") or 0)
+    total = int(report.get("total_count") or len(results))
+    lines = [
+        f"🩺 **Conversation Agent Diagnostics ({healthy}/{total} healthy):**\n",
+        "| Agent | Model | Tier | Status | Latency | Detail |",
+        "|---|---|---|---|---|---|",
+    ]
+    icon_map = {
+        "healthy": "🟢 Healthy",
+        "slow": "🟡 Slow",
+        "quota_exceeded": "🔴 Quota/Auth",
+        "timeout": "🟠 Timeout",
+        "offline": "⚫ Offline",
+        "error": "🔴 Error",
+    }
+    for r in results:
+        name = str(r.get("name") or r.get("agent_id") or "Agent").replace("|", "/")
+        model = str(r.get("model") or "—").replace("|", "/")
+        tier = str(r.get("tier") or "—").replace("_", " ").title()
+        status_lbl = icon_map.get(str(r.get("status") or "error"), str(r.get("status") or "error"))
+        lat_ms = r.get("latency_ms")
+        lat_str = f"{int(round(lat_ms))} ms" if isinstance(lat_ms, (int, float)) else "—"
+        if isinstance(r.get("tokens_per_sec"), (int, float)) and r["tokens_per_sec"] > 0:
+            lat_str += f" ({r['tokens_per_sec']} tok/s)"
+        detail = str(r.get("error") or r.get("response_preview") or "OK").replace("|", "/").replace("\n", " ")
+        if len(detail) > 90:
+            detail = detail[:87] + "..."
+        lines.append(f"| {name} | `{model}` | {tier} | {status_lbl} | {lat_str} | {detail} |")
+    return "\n".join(lines)
+
+
+async def async_test_conversation_agents(
+    hass: HomeAssistant,
+    engine: Any | None = None,
+    *,
+    agent_id: str | None = None,
+    timeout: float = 25.0,
+    include_local: bool = True,
+    context: Any = None,
+) -> dict[str, Any]:
+    """Probe HA conversation agents and Local Edge AI and return live availability/performance metrics."""
+    from .config_flow import _get_agents
+
+    cloud_timeout = max(5.0, min(float(timeout or 25.0), 120.0))
+    local_timeout = max(cloud_timeout, 90.0)
+    filter_id = str(agent_id or "").strip() or None
+
+    rules_mgr = getattr(engine, "rules_manager", None) if engine else None
+    local_mgr = getattr(engine, "local_llm_manager", None) if engine else None
+    health_metrics = (
+        rules_mgr.get_agent_health_metrics()
+        if rules_mgr and hasattr(rules_mgr, "get_agent_health_metrics")
+        else {}
+    )
+
+    results: list[dict[str, Any]] = []
+    probe_prompt = "Reply with the single word OK."
+
+    # 1. Discover and probe HA conversation agents (excluding Otis itself and built-in Assist)
+    raw_agents = _get_agents(hass)
+    seen_ids: set[str] = set()
+    for ag in raw_agents:
+        aid = str(getattr(ag, "id", ag) or "").strip()
+        if not aid or aid in seen_ids:
+            continue
+        seen_ids.add(aid)
+        if aid in ("conversation.home_assistant", "homeassistant") or "otis_ai" in aid.lower():
+            continue
+        if filter_id and aid != filter_id:
+            continue
+
+        display = get_agent_display_name(hass, aid)
+        ce, _, _, _ = _resolve_agent_config_entry(hass, aid)
+        _, cfg_model, _ = _extract_cloud_agent_config(ce)
+        ag_info = classify_and_score_agent(hass, aid, health_metrics)
+        t0 = time.perf_counter()
+        try:
+            res = await asyncio.wait_for(
+                ha_conversation.async_converse(
+                    hass=hass,
+                    text=probe_prompt,
+                    conversation_id=make_ephemeral_conversation_id(),
+                    context=context,
+                    agent_id=aid,
+                ),
+                timeout=cloud_timeout,
+            )
+            lat_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            raw_speech = str(getattr(getattr(res, "response", None), "speech", {}).get("plain", {}).get("speech", "") or "").strip()
+            resp_type = str(getattr(getattr(res, "response", None), "response_type", "") or "").lower()
+            is_err = resp_type.endswith("error") or is_provider_error(raw_speech) or not raw_speech
+            if is_err:
+                scrubbed_err = scrub_sensitive_text(raw_speech or "Empty response")[:220]
+                status = _classify_agent_probe_error(scrubbed_err)
+                available = False
+                if rules_mgr and hasattr(rules_mgr, "async_record_agent_metric"):
+                    await rules_mgr.async_record_agent_metric(
+                        aid, success=False, latency_s=lat_ms / 1000.0,
+                        error_reason=scrubbed_err[:140], configured_model=cfg_model or None,
+                    )
+                results.append({
+                    "agent_id": aid,
+                    "name": display,
+                    "model": cfg_model or "default",
+                    "tier": ag_info["tier"],
+                    "available": available,
+                    "status": status,
+                    "latency_ms": lat_ms,
+                    "error": scrubbed_err,
+                    "response_preview": "",
+                })
+            else:
+                status = "slow" if lat_ms >= 8000.0 else "healthy"
+                if rules_mgr and hasattr(rules_mgr, "async_record_agent_metric"):
+                    await rules_mgr.async_record_agent_metric(
+                        aid, success=True, latency_s=lat_ms / 1000.0,
+                        configured_model=cfg_model or None,
+                    )
+                results.append({
+                    "agent_id": aid,
+                    "name": display,
+                    "model": cfg_model or "default",
+                    "tier": ag_info["tier"],
+                    "available": True,
+                    "status": status,
+                    "latency_ms": lat_ms,
+                    "error": "",
+                    "response_preview": scrub_sensitive_text(raw_speech)[:80],
+                })
+        except (TimeoutError, asyncio.TimeoutError):
+            lat_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            err_msg = f"Timed out after {int(cloud_timeout)}s"
+            if rules_mgr and hasattr(rules_mgr, "async_record_agent_metric"):
+                await rules_mgr.async_record_agent_metric(
+                    aid, success=False, latency_s=lat_ms / 1000.0,
+                    error_reason=err_msg, configured_model=cfg_model or None,
+                )
+            results.append({
+                "agent_id": aid,
+                "name": display,
+                "model": cfg_model or "default",
+                "tier": ag_info["tier"],
+                "available": False,
+                "status": "timeout",
+                "latency_ms": lat_ms,
+                "error": err_msg,
+                "response_preview": "",
+            })
+        except Exception as err:
+            lat_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            scrubbed_err = scrub_sensitive_text(str(err))[:220]
+            status = _classify_agent_probe_error(scrubbed_err)
+            if rules_mgr and hasattr(rules_mgr, "async_record_agent_metric"):
+                await rules_mgr.async_record_agent_metric(
+                    aid, success=False, latency_s=lat_ms / 1000.0,
+                    error_reason=scrubbed_err[:140], configured_model=cfg_model or None,
+                )
+            results.append({
+                "agent_id": aid,
+                "name": display,
+                "model": cfg_model or "default",
+                "tier": ag_info["tier"],
+                "available": False,
+                "status": status,
+                "latency_ms": lat_ms,
+                "error": scrubbed_err,
+                "response_preview": "",
+            })
+
+    # 2. Probe Local Edge AI (Ollama)
+    local_id = f"local_llm:{local_mgr.model}" if local_mgr is not None else "local_llm"
+    should_probe_local = include_local and local_mgr is not None and (
+        filter_id is None or filter_id == local_id or filter_id.startswith("local_llm")
+    )
+    if should_probe_local and local_mgr is not None:
+        health = await local_mgr.async_health_check()
+        if health.get("status") != "online" or not health.get("model_ready"):
+            err_msg = scrub_sensitive_text(str(health.get("error") or "Local Edge AI offline or model not installed"))[:220]
+            results.append({
+                "agent_id": local_id,
+                "name": f"Local Edge ({local_mgr.model})",
+                "model": local_mgr.model,
+                "tier": "local_edge",
+                "available": False,
+                "status": "offline",
+                "latency_ms": health.get("latency_ms"),
+                "error": err_msg,
+                "response_preview": "",
+            })
+        else:
+            t0 = time.perf_counter()
+            try:
+                gen = await local_mgr.async_generate(
+                    prompt=probe_prompt,
+                    system_prompt="Reply briefly with OK.",
+                    max_tokens=16,
+                    temperature=0.0,
+                    timeout=local_timeout,
+                )
+                lat_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                if gen.get("success"):
+                    tps = gen.get("tokens_per_sec")
+                    ttft_ms = gen.get("ttft_ms")
+                    status = "slow" if lat_ms >= 25000.0 else "healthy"
+                    if rules_mgr and hasattr(rules_mgr, "async_record_agent_metric"):
+                        await rules_mgr.async_record_agent_metric(
+                            local_id, success=True, latency_s=lat_ms / 1000.0,
+                            configured_model=local_mgr.model,
+                        )
+                    results.append({
+                        "agent_id": local_id,
+                        "name": f"Local Edge ({local_mgr.model})",
+                        "model": str(gen.get("model") or local_mgr.model),
+                        "tier": "local_edge",
+                        "available": True,
+                        "status": status,
+                        "latency_ms": lat_ms,
+                        "ttft_ms": ttft_ms,
+                        "tokens_per_sec": tps,
+                        "error": "",
+                        "response_preview": scrub_sensitive_text(str(gen.get("response") or ""))[:80],
+                    })
+                else:
+                    scrubbed_err = scrub_sensitive_text(str(gen.get("error") or "Local LLM failed"))[:220]
+                    status = _classify_agent_probe_error(scrubbed_err)
+                    if rules_mgr and hasattr(rules_mgr, "async_record_agent_metric"):
+                        await rules_mgr.async_record_agent_metric(
+                            local_id, success=False, latency_s=lat_ms / 1000.0,
+                            error_reason=scrubbed_err[:140], configured_model=local_mgr.model,
+                        )
+                    results.append({
+                        "agent_id": local_id,
+                        "name": f"Local Edge ({local_mgr.model})",
+                        "model": local_mgr.model,
+                        "tier": "local_edge",
+                        "available": False,
+                        "status": status,
+                        "latency_ms": lat_ms,
+                        "error": scrubbed_err,
+                        "response_preview": "",
+                    })
+            except Exception as err:
+                lat_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                scrubbed_err = scrub_sensitive_text(str(err))[:220]
+                if rules_mgr and hasattr(rules_mgr, "async_record_agent_metric"):
+                    await rules_mgr.async_record_agent_metric(
+                        local_id, success=False, latency_s=lat_ms / 1000.0,
+                        error_reason=scrubbed_err[:140], configured_model=local_mgr.model,
+                    )
+                results.append({
+                    "agent_id": local_id,
+                    "name": f"Local Edge ({local_mgr.model})",
+                    "model": local_mgr.model,
+                    "tier": "local_edge",
+                    "available": False,
+                    "status": _classify_agent_probe_error(scrubbed_err),
+                    "latency_ms": lat_ms,
+                    "error": scrubbed_err,
+                    "response_preview": "",
+                })
+
+    healthy_count = sum(1 for r in results if r.get("available"))
+    report = {
+        "success": True,
+        "tested_at": time.time(),
+        "total_count": len(results),
+        "healthy_count": healthy_count,
+        "results": results,
+    }
+    if engine is not None:
+        engine._last_agent_diagnostics = report
+    return report
 
 
 class _NoAliasSafeDumper(yaml.SafeDumper):
@@ -925,6 +1236,32 @@ class OtisUserThemeView(HomeAssistantView):
         self.hass = hass
         self.theme_manager = theme_manager
 
+    async def get(self, request: web.Request) -> web.Response:
+        """Return the authenticated caller's assigned theme and stored Otis theme keys."""
+        user = request.get("hass_user")
+        uid = getattr(user, "id", None) if user else None
+        if not isinstance(uid, str) or not uid.strip():
+            return web.json_response({"success": False, "error": "Authenticated user required"}, status=401)
+        if not self.theme_manager:
+            return web.json_response({"success": False, "error": "ThemeManager not initialized"}, status=503)
+        uid_clean = uid.strip()
+        user_themes = await self.theme_manager.async_get_user_themes()
+        assigned_theme = user_themes.get(uid_clean)
+        if not assigned_theme and hasattr(self.hass, "states") and hasattr(self.hass.states, "async_all"):
+            for p_st in self.hass.states.async_all("person"):
+                if (getattr(p_st, "attributes", None) or {}).get("user_id") == uid_clean:
+                    cand = user_themes.get(p_st.entity_id)
+                    if cand:
+                        assigned_theme = cand
+                        break
+        stored_themes = await self.theme_manager.async_list_otis_themes()
+        return web.json_response({
+            "success": True,
+            "user_id": uid_clean,
+            "theme": assigned_theme or "",
+            "available_themes": [t.get("theme_key") for t in stored_themes if isinstance(t, dict) and t.get("theme_key")],
+        })
+
     async def post(self, request: web.Request) -> web.Response:
         """Persist the authenticated caller's own theme preference without admin rights."""
         user = request.get("hass_user")
@@ -1212,6 +1549,19 @@ class OtisIssueReporterView(HomeAssistantView):
         return web.json_response({"success": False, "error": f"Unknown action: {action}"}, status=400)
 
 
+def _get_frontend_bundle_mtime(frontend_path: str) -> int:
+    """Return latest integer mtime across frontend JS modules for cache-busting."""
+    try:
+        mtimes = [
+            os.path.getmtime(os.path.join(frontend_path, name))
+            for name in os.listdir(frontend_path)
+            if name.endswith(".js")
+        ]
+        return int(max(mtimes)) if mtimes else 0
+    except OSError:
+        return 0
+
+
 async def async_register_frontend_paths(hass: HomeAssistant) -> None:
     """Register static path for the Otis Lovelace card."""
     if hasattr(hass, "http"):
@@ -1226,7 +1576,13 @@ async def async_register_frontend_paths(hass: HomeAssistant) -> None:
         try:
             from homeassistant.components.frontend import add_extra_js_url
             from .const import INTEGRATION_VERSION
-            add_extra_js_url(hass, f"/otis_ai_card/otis-companion-card.js?v={INTEGRATION_VERSION}")
+            js_mtime = 0
+            if hasattr(hass, "async_add_executor_job"):
+                js_mtime = await hass.async_add_executor_job(_get_frontend_bundle_mtime, frontend_path)
+            card_url = f"/otis_ai_card/otis-companion-card.js?v={INTEGRATION_VERSION}"
+            if js_mtime:
+                card_url = f"{card_url}&t={js_mtime}"
+            add_extra_js_url(hass, card_url)
         except Exception as err:
             _LOGGER.debug("Could not register extra JS URL for otis_ai_card: %s", err)
 
@@ -1277,6 +1633,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry_store["rules_manager"] = rules_manager
     entry_store["guest_mode_manager"] = guest_mode_manager
     entry_store["guest_mode_handler"] = guest_mode_manager.async_handle_transition
+
+    # Load persisted behavioral rules BEFORE forwarding platforms so switch.otis_* entities
+    # (especially switch.otis_guest_mode) initialize with their persisted state across restarts.
+    await rules_manager.async_load()
 
     # Forward platform setups before managers start publishing states
     if hasattr(hass, "config_entries") and hasattr(hass.config_entries, "async_forward_entry_setups"):
@@ -1374,7 +1734,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         dashboard_manager.async_ensure_user_command_center_dashboard(),
         sentinel_manager.async_load_preferences(),
         federation_manager.async_load(),
-        rules_manager.async_load(),
         rag_manager.async_load(),
         agent_orchestrator.async_load(),
         log_monitor.async_load(),
@@ -1422,6 +1781,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 await rag_manager.async_sync_ha_docs()
             except Exception as docs_err:
                 _LOGGER.debug("Could not sync official Home Assistant docs on startup: %s", docs_err)
+            if entry.options.get(CONF_LOCAL_LLM_ENABLED, entry.data.get(CONF_LOCAL_LLM_ENABLED, True)):
+                _schedule_background_task(
+                    hass,
+                    local_llm_manager.async_warmup_model(),
+                    "otis_ai_local_llm_warmup",
+                )
         except Exception as sync_err:
             _LOGGER.debug("Could not run initial dashboard sync: %s", sync_err)
 
@@ -1454,6 +1819,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     notification_intake = NotificationIntakeWatcher(hass, notification_broker, rules_manager=rules_manager)
     notification_intake.start()
     hass.data[DOMAIN]["notification_intake"] = notification_intake
+    ambient_broker = AmbientBroker(hass, rules_manager=rules_manager)
+    ambient_broker.start()
+    hass.data[DOMAIN]["ambient_broker"] = ambient_broker
+    engine.ambient_broker = ambient_broker
+    lock_code_manager = UniversalLockCodeManager(
+        hass,
+        rules_manager=rules_manager,
+        notification_broker=notification_broker,
+    )
+    lock_code_manager.start()
+    hass.data[DOMAIN]["lock_code_manager"] = lock_code_manager
+    engine.lock_code_manager = lock_code_manager
+    snapshot_manager = ConfigSnapshotManager(hass)
+    await snapshot_manager.async_load()
+    hass.data[DOMAIN]["snapshot_manager"] = snapshot_manager
+    engine.snapshot_manager = snapshot_manager
+    guest_mode_manager.dashboard_manager = dashboard_manager
+    guest_mode_manager.notification_broker = notification_broker
+    guest_mode_manager.start()
+    hass.data[DOMAIN]["guest_mode_manager"] = guest_mode_manager
+    hass.data[DOMAIN]["dashboard_manager"] = dashboard_manager
+    engine.guest_mode_manager = guest_mode_manager
+    lighting_effects_manager = LightingEffectsManager(hass, local_llm_manager=local_llm_manager)
+    lighting_effects_manager.start()
+    hass.data[DOMAIN]["lighting_effects_manager"] = lighting_effects_manager
+    engine.lighting_effects_manager = lighting_effects_manager
     dashboard_restyler = DashboardRestyler(hass, dashboard_manager, notification_broker=notification_broker)
     hass.data[DOMAIN]["dashboard_restyler"] = dashboard_restyler
 
@@ -1532,6 +1923,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "mesh_manager": mesh_manager,
         "presence_fusion_manager": presence_fusion_manager,
         "agent_orchestrator": agent_orchestrator,
+        "ambient_broker": ambient_broker,
+        "lock_code_manager": lock_code_manager,
+        "lighting_effects_manager": lighting_effects_manager,
     })
 
     async def _async_update_listener(hass_inst: HomeAssistant, updated_entry: ConfigEntry) -> None:
@@ -2431,6 +2825,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "url": "/hassio/addon/local_otis_ollama",
                 "message": "Please navigate to the Home Assistant Add-on Store to install Otis Edge AI (Ollama).",
             }
+        elif action_type == "activate_guest_mode":
+            gm = hass.data.get(DOMAIN, {}).get("guest_mode_manager")
+            if gm is None or not hasattr(gm, "async_activate_guest_mode"):
+                return {"success": False, "error": "Guest Mode manager is not available."}
+            res = await gm.async_activate_guest_mode(reason="proactive_suggestion")
+            _invalidate()
+            return {
+                "success": bool(res.get("success", True)),
+                "message": "Guest Mode activated.",
+                "result": res,
+            }
         elif action_type == "repair_blueprint_automation":
             res = await mgr.async_improve_automation(payload)
             _invalidate()
@@ -2878,14 +3283,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         admin_res = await dm.async_ensure_admin_companion_dashboard(cap_map, force_regenerate=force)
         user_res = await dm.async_ensure_user_command_center_dashboard(cap_map, force_regenerate=force)
+        guest_res = None
+        rm = _get_rules_manager()
+        rules_now = rm.get_rules() if rm and hasattr(rm, "get_rules") else {}
+        if rules_now.get("guest_dashboard_sync_enabled", True) and hasattr(dm, "async_sync_guest_dashboard"):
+            try:
+                guest_res = await dm.async_sync_guest_dashboard(
+                    cap_map,
+                    force_regenerate=force,
+                    guest_mode_active=is_guest_mode_active(hass),
+                    direction="admin_to_guest",
+                )
+            except Exception as g_err:
+                _LOGGER.debug("Guest dashboard sync skipped: %s", g_err)
         hass.bus.async_fire("lovelace_updated", {"url_path": "otis-ai"})
         hass.bus.async_fire("lovelace_updated", {"url_path": "command-center"})
         action_msg = "Regenerated and synchronized" if force else "Synchronized"
         return {
             "success": True,
-            "message": f"{action_msg} Studios, Glance cards, and Rooms across Otis AI and Command Center dashboards",
+            "message": f"{action_msg} Studios, Glance cards, and Rooms across Otis AI, Command Center, and Guest dashboards",
             "admin_dashboard": admin_res,
             "command_center": user_res,
+            "guest_dashboard": guest_res,
         }
 
     async def handle_sync_dashboards(call) -> ServiceResponse:
@@ -3567,6 +3986,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         dm = _get_dashboard_manager()
         rules_payload = call.data.get("rules") if isinstance(call.data.get("rules"), dict) else call.data
         updated = await rm.async_save(rules_payload)
+        guest_acct_keys = (
+            "guest_ha_user_management_enabled",
+            "guest_ha_user_id",
+            "guest_mobile_app_management_enabled",
+            "guest_mobile_app_entry_ids",
+        )
+        if isinstance(rules_payload, dict) and any(k in rules_payload for k in guest_acct_keys):
+            gm_mgr = entry_store.get("guest_mode_manager") or hass.data.get(DOMAIN, {}).get("guest_mode_manager")
+            if gm_mgr is not None and hasattr(gm_mgr, "async_sync_guest_accounts"):
+                try:
+                    await gm_mgr.async_sync_guest_accounts()
+                except Exception as gm_err:
+                    _LOGGER.debug("Guest account sync on set_user_rules notice: %s", gm_err)
         if hasattr(eng, "invalidate_cache"):
             eng.invalidate_cache()
         if "reasoning_timeout" in updated and hasattr(hass, "config_entries") and hasattr(hass.config_entries, "async_update_entry"):
@@ -3663,6 +4095,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         llm_mgr = entry_store.get("local_llm_manager", local_llm_manager)
         target_url = call.data.get("url")
         return await llm_mgr.async_health_check(target_url)
+
+    async def handle_test_conversation_agents(call) -> ServiceResponse:
+        """Handle service call to probe all conversation agents and Local Edge AI."""
+        _LOGGER.debug("Service 'test_conversation_agents' triggered (keys=%s)", sorted(call.data.keys()))
+        entry_store = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
+        eng = entry_store.get("engine", engine)
+        return await async_test_conversation_agents(
+            hass,
+            eng,
+            agent_id=call.data.get("agent_id"),
+            timeout=float(call.data.get("timeout", 25.0) or 25.0),
+            include_local=bool(call.data.get("include_local", True)),
+            context=getattr(call, "context", None),
+        )
 
     async def handle_benchmark_local_llm(call) -> ServiceResponse:
         """Handle service call to benchmark local LLM throughput and latency."""
@@ -4052,6 +4498,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         (SERVICE_RESTORE_MEDIA, handle_restore_media, False),
         (SERVICE_GET_VOICE_ASSIST_STATUS, handle_get_voice_assist_status, False),
         (SERVICE_TEST_LOCAL_LLM, handle_test_local_llm, True),
+        (SERVICE_TEST_CONVERSATION_AGENTS, handle_test_conversation_agents, True),
         (SERVICE_BENCHMARK_LOCAL_LLM, handle_benchmark_local_llm, True),
         (SERVICE_PULL_LOCAL_LLM_MODEL, handle_pull_local_llm, True),
         (SERVICE_MANAGE_LOCAL_LLM_ADDON, handle_manage_local_llm_addon, True),
@@ -4189,6 +4636,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             tts=data.get("tts", "auto"),
             tts_media_player=data.get("tts_media_player"),
             media_url=data.get("media_url"),
+            popup_tablets=data.get("popup_tablets", "auto"),
             theme=data.get("theme"),
             render_banner=bool(data.get("render_banner", True)),
             respect_quiet_hours=bool(data.get("respect_quiet_hours", True)),
@@ -4197,6 +4645,118 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ha_user=ha_user,
         )
 
+    async def handle_ambient_lighting(call: ServiceCall) -> dict[str, Any]:
+        """Evaluate adaptive lighting guards and optionally control target lights."""
+        data = dict(call.data or {})
+        return await ambient_broker.async_evaluate_and_control_lighting(
+            profile=str(data.get("profile") or "inside_adaptive"),
+            action=str(data.get("action") or "evaluate"),
+            target_lights=data.get("target_lights"),
+            source=str(data.get("source") or "service"),
+            sun_on_below=data.get("sun_on_below"),
+            sun_off_above=data.get("sun_off_above"),
+            cloudy_offset_deg=float(data["cloudy_offset_deg"]) if data.get("cloudy_offset_deg") is not None else None,
+            block_when_in_bed=data.get("block_when_in_bed"),
+            block_during_quiet_hours=data.get("block_during_quiet_hours"),
+            manual_override_active=bool(data.get("manual_override_active", False)),
+            brightness_pct=data.get("brightness_pct"),
+            trigger_mode=data.get("trigger_mode"),
+            earliest_time=data.get("earliest_time"),
+            latest_time=data.get("latest_time"),
+            lux_sensor=data.get("lux_sensor"),
+            lux_on_below=float(data["lux_on_below"]) if data.get("lux_on_below") is not None else None,
+            lux_off_above=float(data["lux_off_above"]) if data.get("lux_off_above") is not None else None,
+            context=getattr(call, "context", None),
+        )
+
+    async def handle_ambient_covers(call: ServiceCall) -> dict[str, Any]:
+        """Compute glare-aware cover tilt/position with deadband suppression."""
+        data = dict(call.data or {})
+        return await ambient_broker.async_control_covers(
+            targets=data.get("targets") or [],
+            cover_type=str(data.get("cover_type") or "tilt"),
+            profile=str(data.get("profile") or "auto"),
+            elevation_threshold=float(data["elevation_threshold"]) if data.get("elevation_threshold") is not None else None,
+            glare_azimuth_max=float(data["glare_azimuth_max"]) if data.get("glare_azimuth_max") is not None else None,
+            deadband_pct=int(data["deadband_pct"]) if data.get("deadband_pct") is not None else None,
+            open_tilt=int(data["open_tilt"]) if data.get("open_tilt") is not None else None,
+            glare_tilt=int(data["glare_tilt"]) if data.get("glare_tilt") is not None else None,
+            closed_tilt=int(data["closed_tilt"]) if data.get("closed_tilt") is not None else None,
+            open_position=int(data.get("open_position", 100)),
+            closed_position=int(data.get("closed_position", 0)),
+            trigger_mode=data.get("trigger_mode"),
+            earliest_time=data.get("earliest_time"),
+            latest_time=data.get("latest_time"),
+            lux_sensor=data.get("lux_sensor"),
+            lux_glare_above=float(data["lux_glare_above"]) if data.get("lux_glare_above") is not None else None,
+            context=getattr(call, "context", None),
+        )
+
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_AMBIENT_LIGHTING,
+        handle_ambient_lighting,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_AMBIENT_COVERS,
+        handle_ambient_covers,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
+    async def handle_manage_lock_code(call: ServiceCall) -> dict[str, Any]:
+        """Admin-only universal lock code manager (strictly scrubbed PIN handling)."""
+        data = dict(call.data or {})
+        action = str(data.get("action") or "list").strip().lower()
+        ctx = getattr(call, "context", None)
+        if action == "list":
+            return await lock_code_manager.async_list_codes(data.get("lock_entity_ids"))
+        if action == "add":
+            return await lock_code_manager.async_add_code(
+                name=str(data.get("name") or ""),
+                code=str(data.get("code") or ""),
+                lock_entity_ids=data.get("lock_entity_ids"),
+                code_slot=int(data["code_slot"]) if data.get("code_slot") is not None else None,
+                start_time=data.get("start_time"),
+                end_time=data.get("end_time"),
+                sync_alarmo=bool(data.get("sync_alarmo", False)),
+                can_arm=bool(data.get("can_arm", True)),
+                can_disarm=bool(data.get("can_disarm", True)),
+                context=ctx,
+            )
+        if action == "delete":
+            return await lock_code_manager.async_delete_code(
+                name=str(data.get("name") or ""),
+                lock_entity_ids=data.get("lock_entity_ids"),
+                code_slot=int(data["code_slot"]) if data.get("code_slot") is not None else None,
+                sync_alarmo=bool(data.get("sync_alarmo", False)),
+                context=ctx,
+            )
+        return {"success": False, "error": f"Unsupported action '{action}'. Use list, add, or delete."}
+
+    async def handle_sync_alarmo_lock_codes(call: ServiceCall) -> dict[str, Any]:
+        """Admin-only redacted sync report comparing lock code names and Alarmo users."""
+        _ = call
+        return await lock_code_manager.async_sync_alarmo_metadata()
+
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_MANAGE_LOCK_CODE,
+        handle_manage_lock_code,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_SYNC_ALARMO_LOCK_CODES,
+        handle_sync_alarmo_lock_codes,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
     _register_admin_service(
         hass,
         DOMAIN,
@@ -4204,6 +4764,233 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         handle_copilot_manage_fact,
         supports_response=SupportsResponse.OPTIONAL,
     )
+    def _read_automations_yaml_sync(auto_path: str) -> list[dict[str, Any]]:
+        if not auto_path or not os.path.isfile(auto_path):
+            return []
+        try:
+            with open(auto_path, encoding="utf-8", errors="ignore") as f:
+                loaded = yaml.safe_load(f)
+            if isinstance(loaded, list):
+                return [x for x in loaded if isinstance(x, dict)]
+        except Exception:
+            pass
+        return []
+
+    async def handle_audit_ha_architecture(call: ServiceCall) -> dict[str, Any]:
+        """Audit HA architecture best practices tailored to local host hardware."""
+        eng = hass.data.get(DOMAIN, {}).get("engine")
+        cap_map = await eng.async_build_capability_map() if eng and hasattr(eng, "async_build_capability_map") else None
+        auto_path = hass.config.path("automations.yaml") if hasattr(hass, "config") and hasattr(hass.config, "path") else ""
+        autos_raw = (
+            await hass.async_add_executor_job(_read_automations_yaml_sync, auto_path)
+            if auto_path and hasattr(hass, "async_add_executor_job")
+            else []
+        )
+        return audit_ha_architecture(hass, cap_map, automations_raw=autos_raw)
+
+    async def handle_snapshot_recommendation(call: ServiceCall) -> dict[str, Any]:
+        """Save, list, mark reverted, or delete pre-apply config snapshots (admin only)."""
+        data = dict(call.data or {})
+        action = str(data.get("action") or "list").strip().lower()
+        if action == "save":
+            return await snapshot_manager.async_save_snapshot(
+                target_type=str(data.get("target_type") or "automation"),
+                target_id=str(data.get("target_id") or ""),
+                alias=str(data.get("alias") or ""),
+                suggestion_id=str(data.get("suggestion_id") or ""),
+                existed_before=bool(data.get("existed_before", False)),
+                previous_config=data.get("previous_config") if isinstance(data.get("previous_config"), dict) else None,
+                applied_config=data.get("applied_config") if isinstance(data.get("applied_config"), dict) else None,
+            )
+        if action == "mark_reverted":
+            return await snapshot_manager.async_mark_reverted(str(data.get("snapshot_id") or ""))
+        if action == "delete":
+            return await snapshot_manager.async_delete_snapshot(str(data.get("snapshot_id") or ""))
+        if action == "get":
+            snap = await snapshot_manager.async_get_snapshot(str(data.get("snapshot_id") or ""))
+            return {"success": snap is not None, "snapshot": snap}
+        snaps = await snapshot_manager.async_list_snapshots(
+            include_reverted=bool(data.get("include_reverted", True)),
+            limit=int(data.get("limit") or 25),
+        )
+        return {"success": True, "snapshots": snaps, "total_count": len(snaps)}
+
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_AUDIT_HA_ARCHITECTURE,
+        handle_audit_ha_architecture,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_SNAPSHOT_RECOMMENDATION,
+        handle_snapshot_recommendation,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
+    async def handle_manage_guest_mode(call: ServiceCall) -> dict[str, Any]:
+        """Manage Guest Mode lifecycle, overnight detection, geofencing, and dashboard sync (admin only)."""
+        data = dict(call.data or {})
+        action = str(data.get("action") or "status").strip().lower()
+        gm = hass.data.get(DOMAIN, {}).get("guest_mode_manager") or guest_mode_manager
+        if action == "activate":
+            raw_hours = data.get("auto_off_hours")
+            hours = int(raw_hours) if raw_hours is not None else None
+            return await gm.async_activate_guest_mode(auto_off_hours=hours, reason="service")
+        if action == "deactivate":
+            return await gm.async_deactivate_guest_mode()
+        if action == "evaluate_overnight":
+            return await gm.async_evaluate_overnight_occupancy(
+                trigger_actions=bool(data.get("execute_actions", True))
+            )
+        if action == "evaluate_geofence":
+            return await gm.async_evaluate_geofence(
+                changed_entity_id=data.get("entity_id"),
+                old_state=data.get("old_state"),
+                new_state=data.get("new_state"),
+                execute_actions=bool(data.get("execute_actions", True)),
+            )
+        if action == "sync_dashboard":
+            dm = hass.data.get(DOMAIN, {}).get("dashboard_manager") or dashboard_manager
+            eng = hass.data.get(DOMAIN, {}).get("engine")
+            cap_map = (
+                await eng.async_build_capability_map()
+                if eng and hasattr(eng, "async_build_capability_map")
+                else None
+            )
+            direction = str(data.get("direction") or "admin_to_guest").strip().lower()
+            res = await dm.async_sync_guest_dashboard(
+                cap_map,
+                force_regenerate=bool(data.get("force_regenerate", False)),
+                guest_mode_active=is_guest_mode_active(hass),
+                direction=direction,
+            )
+            gm._last_dashboard_sync = res
+            return res
+        return await gm.async_get_summary()
+
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_MANAGE_GUEST_MODE,
+        handle_manage_guest_mode,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
+    async def handle_generate_lighting_effect(call: ServiceCall) -> dict[str, Any]:
+        """Generate and persist a custom dynamic lighting effect (admin only)."""
+        data = dict(call.data or {})
+        le_mgr = hass.data.get(DOMAIN, {}).get("lighting_effects_manager") or lighting_effects_manager
+        res = await le_mgr.async_generate_and_save_effect(
+            str(data.get("prompt") or ""),
+            name=data.get("name"),
+            target_area_ids=data.get("area_ids"),
+            target_entity_ids=data.get("entity_ids"),
+            motion=data.get("motion"),
+            speed=data.get("speed"),
+            brightness_pct=data.get("brightness_pct"),
+            engine_mode=str(data.get("engine_mode") or "auto"),
+            prefer_native=bool(data.get("prefer_native", False)),
+            use_ai=bool(data.get("use_ai", False)),
+            apply_immediately=bool(data.get("apply_immediately", False)),
+            context=getattr(call, "context", None),
+        )
+        eng = _get_engine()
+        if hasattr(eng, "invalidate_cache"):
+            eng.invalidate_cache()
+        return res
+
+    async def handle_apply_lighting_effect(call: ServiceCall) -> dict[str, Any]:
+        """Apply a preset, seasonal/holiday theme, saved effect, or 1-step prompt (caller context enforced)."""
+        data = dict(call.data or {})
+        le_mgr = hass.data.get(DOMAIN, {}).get("lighting_effects_manager") or lighting_effects_manager
+        seasonal_auto = bool(data.get("seasonal_auto", False))
+        eff = str(data.get("effect") or data.get("effect_id") or data.get("prompt") or "")
+        if seasonal_auto and not eff:
+            eff = "seasonal_auto"
+        return await le_mgr.async_apply_effect(
+            eff,
+            area_ids=data.get("area_ids"),
+            entity_ids=data.get("entity_ids"),
+            engine_mode=data.get("engine_mode"),
+            native_effect_name=data.get("native_effect_name"),
+            brightness_pct=data.get("brightness_pct"),
+            speed=data.get("speed"),
+            duration_minutes=data.get("duration_minutes"),
+            seasonal_auto=seasonal_auto,
+            date_override=data.get("date"),
+            use_ai=bool(data.get("use_ai", False)),
+            respect_external_off=bool(data.get("respect_external_off", True)),
+            context=getattr(call, "context", None),
+        )
+
+    async def handle_stop_lighting_effect(call: ServiceCall) -> dict[str, Any]:
+        """Stop running lighting effect(s), optionally restoring or turning lights off."""
+        data = dict(call.data or {})
+        le_mgr = hass.data.get(DOMAIN, {}).get("lighting_effects_manager") or lighting_effects_manager
+        return await le_mgr.async_stop_effect(
+            run_id=data.get("run_id"),
+            entity_ids=data.get("entity_ids"),
+            area_ids=data.get("area_ids"),
+            restore=bool(data.get("restore", False)),
+            turn_off=bool(data.get("turn_off", False)),
+            context=getattr(call, "context", None),
+        )
+
+    async def handle_list_lighting_effects(call: ServiceCall) -> dict[str, Any]:
+        """List lighting capabilities, curated presets, custom effects, and active runs."""
+        le_mgr = hass.data.get(DOMAIN, {}).get("lighting_effects_manager") or lighting_effects_manager
+        summary = await le_mgr.async_get_summary()
+        return {**summary, "preset_keys": list(LIGHTING_EFFECT_PRESETS.keys())}
+
+    async def handle_delete_lighting_effect(call: ServiceCall) -> dict[str, Any]:
+        """Delete a saved custom lighting effect (admin only)."""
+        data = dict(call.data or {})
+        eff_id = str(data.get("effect_id") or data.get("effect") or "").strip()
+        if not eff_id:
+            return {"success": False, "error": "Missing 'effect_id' parameter"}
+        le_mgr = hass.data.get(DOMAIN, {}).get("lighting_effects_manager") or lighting_effects_manager
+        deleted = await le_mgr.async_delete_effect(eff_id)
+        eng = _get_engine()
+        if hasattr(eng, "invalidate_cache"):
+            eng.invalidate_cache()
+        return {"success": deleted, "effect_id": eff_id}
+
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_GENERATE_LIGHTING_EFFECT,
+        handle_generate_lighting_effect,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_APPLY_LIGHTING_EFFECT,
+        handle_apply_lighting_effect,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_STOP_LIGHTING_EFFECT,
+        handle_stop_lighting_effect,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_LIST_LIGHTING_EFFECTS,
+        handle_list_lighting_effects,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    _register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_DELETE_LIGHTING_EFFECT,
+        handle_delete_lighting_effect,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
     async def handle_restyle_dashboard(call: ServiceCall) -> dict[str, Any]:
         """Restyle an existing Lovelace dashboard into Otis style with broken-entity healing."""
         data = dict(call.data or {})
@@ -4353,14 +5140,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 macro_manager.stop()
             if hasattr(audio_manager, "stop_listeners"):
                 audio_manager.stop_listeners()
-            if hasattr(guest_mode_manager, "cancel_auto_off_timer"):
+            if hasattr(guest_mode_manager, "stop"):
+                guest_mode_manager.stop()
+            elif hasattr(guest_mode_manager, "cancel_auto_off_timer"):
                 guest_mode_manager.cancel_auto_off_timer()
             if hasattr(federation_manager, "async_stop_background_sync"):
                 await federation_manager.async_stop_background_sync()
             if hasattr(notification_intake, "stop"):
                 notification_intake.stop()
+            if hasattr(ambient_broker, "stop"):
+                ambient_broker.stop()
             if hasattr(notification_broker, "stop"):
                 notification_broker.stop()
+            if hasattr(lock_code_manager, "stop"):
+                lock_code_manager.stop()
+            if hasattr(lighting_effects_manager, "stop"):
+                lighting_effects_manager.stop()
 
         if hasattr(hass.bus, "async_listen_once"):
             stop_unsub = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_on_ha_stop)
@@ -4403,7 +5198,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if am and hasattr(am, "stop_listeners"):
             am.stop_listeners()
         gm = entry_data.get("guest_mode_manager")
-        if gm and hasattr(gm, "cancel_auto_off_timer"):
+        if gm and hasattr(gm, "stop"):
+            gm.stop()
+        elif gm and hasattr(gm, "cancel_auto_off_timer"):
             gm.cancel_auto_off_timer()
         fm = entry_data.get("federation_manager")
         if fm and hasattr(fm, "async_stop_background_sync"):
@@ -4411,9 +5208,18 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ni = domain_store.get("notification_intake")
         if ni and hasattr(ni, "stop"):
             ni.stop()
+        ab = entry_data.get("ambient_broker") or domain_store.get("ambient_broker")
+        if ab and hasattr(ab, "stop"):
+            ab.stop()
         nb = domain_store.get("notification_broker")
         if nb and hasattr(nb, "stop"):
             nb.stop()
+        lcm = domain_store.get("lock_code_manager")
+        if lcm and hasattr(lcm, "stop"):
+            lcm.stop()
+        le_mgr = entry_data.get("lighting_effects_manager") or domain_store.get("lighting_effects_manager")
+        if le_mgr and hasattr(le_mgr, "stop"):
+            le_mgr.stop()
 
     # Remove all registered domain services when no active config entries remain
     has_remaining_entries = any(
@@ -5233,10 +6039,15 @@ class OtisAIConversationAgent(AbstractAgent):
             )
             return self._create_response(user_input, speech)
 
-        # Check for direct multi-step macro trigger phrases (only when not asking to create/build an automation)
+        # Check for direct multi-step macro trigger phrases (only when not asking to create/build an automation
+        # and never inside internal broker prompts)
+        is_internal_broker_prompt = (
+            str(conv_id or "").startswith("otis_broker_")
+            or "[LOCAL_SYSTEM_BROKER_SNAPSHOT]" in str(getattr(user_input, "text", "") or "")
+        )
         is_auto_or_script_request = any(w in user_text for w in ("create", "automate", "new automation", "build automation", "automation")) and not any(w in user_text for w in ("run", "start", "prep", "activate"))
         macro_template_target = None
-        if not is_auto_or_script_request:
+        if not is_auto_or_script_request and not is_internal_broker_prompt:
             if any(w in user_text for w in ("prep movie night", "movie night", "start movie night", "cinema mode", "film mode", "theater mode")):
                 macro_template_target = "movie_night"
             elif any(w in user_text for w in ("bedtime routine", "goodnight routine", "goodnight mode", "time for bed", "go to sleep", "sleep mode", "goodnight")):
@@ -5755,13 +6566,17 @@ class OtisAIConversationAgent(AbstractAgent):
             lines.append("\n*(Say 'execute energy arbitrage' to apply active charger & battery dispatch actions)*")
             return self._create_response(user_input, "\n".join(lines))
 
-        # Check for Presence / Occupancy queries (never hijack automation-creation prompts)
-        if not any(v in user_lower for v in ("create ", "build ", "write ", "generate ", "make an automation", "set up automation")) and any(w in user_lower for w in (
-            "who is in the house", "who is home", "is anyone home", "is anybody home",
-            "room occupancy", "which rooms are occupied", "presence status",
-            "house occupancy", "who is in", "where is everyone", "where is everybody",
-            "fused presence", "multimodal presence", "micro presence"
-        )):
+        # Check for Presence / Occupancy queries (never hijack automation-creation or troubleshooting prompts)
+        if (
+            not is_reasoning_or_troubleshooting_query(user_lower)
+            and not any(v in user_lower for v in ("create ", "build ", "write ", "generate ", "make an automation", "set up automation"))
+            and any(w in user_lower for w in (
+                "who is in the house", "who is home", "is anyone home", "is anybody home",
+                "room occupancy", "which rooms are occupied", "presence status",
+                "house occupancy", "who is in", "where is everyone", "where is everybody",
+                "fused presence", "multimodal presence", "micro presence"
+            ))
+        ):
             fire_progress("domain", "Multimodal Presence Fusion", "Fusing mmWave radar, thermal signatures, BLE trilateration, and acoustic footprints")
             if getattr(self, "presence_fusion_manager", None):
                 fused = await self.presence_fusion_manager.async_fuse_presence()
@@ -5855,9 +6670,13 @@ class OtisAIConversationAgent(AbstractAgent):
             return self._create_response(user_input, speech)
 
         # Check for Habit Mining and Behavioral queries (Phase 9 & Phase 4 Step 4)
-        if getattr(self, "habit_manager", None) and any(w in user_lower for w in (
-            "habits", "learned habits", "habit routines", "behavioral", "circadian curve", "circadian lighting", "spatial habit", "migration habit", "room migration"
-        )):
+        if (
+            not is_reasoning_or_troubleshooting_query(user_lower)
+            and getattr(self, "habit_manager", None)
+            and any(w in user_lower for w in (
+                "habits", "learned habits", "habit routines", "behavioral", "circadian curve", "circadian lighting", "spatial habit", "migration habit", "room migration"
+            ))
+        ):
             if any(w in user_lower for w in ("spatial", "migration", "corridor", "transition")):
                 fire_progress("domain", "Mining Spatial Habits", "Synthesizing physical room transition corridors")
                 sh_habits = await self.habit_manager.async_mine_spatial_habits(min_confidence=0.65, min_occurrences=1)
@@ -5896,9 +6715,13 @@ class OtisAIConversationAgent(AbstractAgent):
                 return self._create_response(user_input, "\n".join(lines))
 
         # Check for Autonomous Home Commissioning & Multi-Node Federation queries (Phase 10)
-        if getattr(self, "commissioning_manager", None) and any(w in user_lower for w in (
-            "commission", "unassigned entities", "orphaned entities", "assign rooms", "assign areas"
-        )):
+        if (
+            not is_reasoning_or_troubleshooting_query(user_lower)
+            and getattr(self, "commissioning_manager", None)
+            and any(w in user_lower for w in (
+                "commission", "unassigned entities", "orphaned entities", "assign rooms", "assign areas"
+            ))
+        ):
             if any(w in user_lower for w in ("auto", "apply", "execute", "yes")):
                 if not await _async_is_admin_context(self.hass, user_input.context):
                     return self._create_response(user_input, "🔒 Only Home Assistant administrators can apply commissioning changes.")
@@ -5946,9 +6769,13 @@ class OtisAIConversationAgent(AbstractAgent):
                 f"Successfully synchronized {total_ents} entities across {synced_count} of {total_nodes} edge nodes."
             )
 
-        if getattr(self, "federation_manager", None) and any(w in user_lower for w in (
-            "federation", "edge node", "edge nodes", "remote node", "remote instance", "cluster status", "cluster health"
-        )):
+        if (
+            not is_reasoning_or_troubleshooting_query(user_lower)
+            and getattr(self, "federation_manager", None)
+            and any(w in user_lower for w in (
+                "federation", "edge node", "edge nodes", "remote node", "remote instance", "cluster status", "cluster health"
+            ))
+        ):
             fire_progress("domain", "Federation Inspection", "Querying remote edge nodes and synchronization health")
             fed_summary = await self.federation_manager.async_get_federation_summary()
             total_nodes = fed_summary.get("total_nodes", 0)
@@ -6131,7 +6958,11 @@ class OtisAIConversationAgent(AbstractAgent):
         options = self.entry.options
         data = self.entry.data
         req_agent = getattr(user_input, "agent_id", None)
-        if isinstance(req_agent, str) and req_agent and req_agent != getattr(self.entry, "entry_id", None):
+        if (
+            isinstance(req_agent, str)
+            and req_agent
+            and not _is_otis_self_agent_id(self.hass, req_agent, self.entry)
+        ):
             configured_agent = req_agent
         else:
             configured_agent = options.get(CONF_CONVERSATION_AGENT) or data.get(CONF_CONVERSATION_AGENT)
@@ -6204,6 +7035,7 @@ class OtisAIConversationAgent(AbstractAgent):
             session_data["last_resolved_agent"] = active_agent_display
             session_data["last_resolved_agent_id"] = active_agent_id
             session_data["last_failover_occurred"] = False
+            _LOGGER.info("Otis conversation resolved by %s (%s)", active_agent_display, detail_text[:120])
             fire_progress("agent_resolution", f"Resolved by {active_agent_display}", detail_text)
             self._record_turn(session_data, user_input.text, speech_text)
             return self._create_response(user_input, speech_text)
@@ -6322,6 +7154,7 @@ class OtisAIConversationAgent(AbstractAgent):
         # B0. Home Assistant Core & System Status Queries (e.g. "What is the current status of HA Core?")
         is_ha_core_status_query = (
             not is_create_auto_intent
+            and not is_reasoning_or_troubleshooting_query(user_lower)
             and any(p in user_lower for p in (
                 "status of ha core", "status of home assistant", "ha core status",
                 "current status of ha core", "current status of home assistant",
@@ -6647,6 +7480,7 @@ class OtisAIConversationAgent(AbstractAgent):
         is_room_status_query = (
             bool(matched_rooms)
             and not is_create_auto_intent
+            and not is_reasoning_or_troubleshooting_query(user_lower)
             and (
                 any(p in user_lower for p in (
                     "status check", "exact status", "current state", "list the exact entity_id",
@@ -6785,6 +7619,60 @@ class OtisAIConversationAgent(AbstractAgent):
             self._record_turn(session_data, user_input.text, speech)
             return self._create_response(user_input, speech)
 
+        # Phase 13B-2: Instant deterministic Guest Mode status & admin-gated toggle fast path (<50ms)
+        if not is_create_auto_intent and is_guest_mode_query(user_input.text):
+            user_ctx = getattr(user_input, "context", None)
+            ha_user = None
+            uid = getattr(user_ctx, "user_id", None) if user_ctx else None
+            if isinstance(uid, str) and uid and hasattr(self.hass, "auth") and hasattr(self.hass.auth, "async_get_user"):
+                try:
+                    ha_user = await self.hass.auth.async_get_user(uid)
+                except Exception:
+                    ha_user = None
+            gm_mgr = self.hass.data.get(DOMAIN, {}).get("guest_mode_manager") if isinstance(getattr(self.hass, "data", None), dict) else None
+            gm_speech, gm_detail = await async_handle_guest_mode_fast_path(
+                self.hass,
+                user_input.text,
+                guest_mode_manager=gm_mgr,
+                context=user_ctx,
+                ha_user=ha_user,
+            )
+            session_data["last_resolved_agent"] = "Otis Direct Control"
+            session_data["last_resolved_agent_id"] = "otis_direct_control"
+            session_data["last_failover_occurred"] = False
+            fire_progress("agent_resolution", "Resolved by Otis Direct Control", gm_detail)
+            self._record_turn(session_data, user_input.text, gm_speech)
+            return self._create_response(user_input, gm_speech)
+
+        # Phase 13B-3: Instant deterministic Dynamic AI Lighting Effects Studio fast path
+        if not is_create_auto_intent and is_lighting_effect_query(user_input.text):
+            user_ctx = getattr(user_input, "context", None)
+            ha_user = None
+            uid = getattr(user_ctx, "user_id", None) if user_ctx else None
+            if isinstance(uid, str) and uid and hasattr(self.hass, "auth") and hasattr(self.hass.auth, "async_get_user"):
+                try:
+                    ha_user = await self.hass.auth.async_get_user(uid)
+                except Exception:
+                    ha_user = None
+            le_mgr = (
+                self.hass.data.get(DOMAIN, {}).get("lighting_effects_manager")
+                if isinstance(getattr(self.hass, "data", None), dict)
+                else None
+            )
+            fx_speech, fx_detail = await async_handle_lighting_effect_fast_path(
+                self.hass,
+                user_input.text,
+                lighting_effects_manager=le_mgr,
+                context=user_ctx,
+                ha_user=ha_user,
+            )
+            session_data["last_resolved_agent"] = "Otis Direct Control"
+            session_data["last_resolved_agent_id"] = "otis_direct_control"
+            session_data["last_failover_occurred"] = False
+            fire_progress("agent_resolution", "Resolved by Otis Direct Control", fx_detail)
+            self._record_turn(session_data, user_input.text, fx_speech)
+            return self._create_response(user_input, fx_speech)
+
         # Phase 13B-2: Instant deterministic Media Now-Playing & Idle Media Cleanup fast paths (<50ms)
         if not is_create_auto_intent and is_idle_media_cleanup_query(user_input.text):
             user_ctx = getattr(user_input, "context", None)
@@ -6833,7 +7721,7 @@ class OtisAIConversationAgent(AbstractAgent):
             return self._create_response(user_input, media_speech)
 
         # Phase 13B-3: Instant deterministic Composite Appliance / Live Device Status fast path (<50ms via LocalSystemBroker)
-        if not is_create_auto_intent and (
+        if not is_create_auto_intent and not is_reasoning_or_troubleshooting_query(user_lower) and (
             match_composite_appliance_query(user_input.text) is not None
             or is_device_status_query(user_input.text)
         ):
@@ -7600,6 +8488,49 @@ class OtisAIConversationAgent(AbstractAgent):
             self._record_turn(session_data, user_input.text, speech)
             return self._create_response(user_input, speech)
 
+        # Admin-gated deterministic Conversation Agent Diagnostics fast path
+        if any(
+            p in user_lower
+            for p in (
+                "test conversation agents",
+                "test my conversation agents",
+                "test my ai agents",
+                "test ai agents",
+                "check ai agent health",
+                "test all ai agents",
+                "diagnose ai agents",
+            )
+        ):
+            if not await _async_is_admin_context(self.hass, getattr(user_input, "context", None)):
+                speech = "🔒 Administrator privileges are required to test conversation agents."
+                session_data["last_resolved_agent"] = "Otis Security Guardrail"
+                session_data["last_resolved_agent_id"] = "otis_security_guardrail"
+                session_data["last_failover_occurred"] = False
+                fire_progress(
+                    "agent_resolution",
+                    "Resolved by Otis Security Guardrail",
+                    "Admin check enforced for conversation agent diagnostics",
+                )
+                self._record_turn(session_data, user_input.text, speech)
+                return self._create_response(user_input, speech)
+            fire_progress("llm", "Testing Conversation Agents", "Probing all configured cloud and Local Edge AI agents...")
+            diag_report = await async_test_conversation_agents(
+                self.hass,
+                self.engine,
+                context=getattr(user_input, "context", None),
+            )
+            diag_speech = _format_agent_diagnostics_markdown(diag_report)
+            session_data["last_resolved_agent"] = "Otis Agent Diagnostics"
+            session_data["last_resolved_agent_id"] = "otis_agent_diagnostics"
+            session_data["last_failover_occurred"] = False
+            fire_progress(
+                "agent_resolution",
+                "Resolved by Otis Agent Diagnostics",
+                f"Tested {diag_report['total_count']} agent(s) ({diag_report['healthy_count']} healthy)",
+            )
+            self._record_turn(session_data, user_input.text, diag_speech)
+            return self._create_response(user_input, diag_speech)
+
         # Phase 13B-1: Instant deterministic Home Blueprint Audit fast path (<50ms, zero hallucinations)
         from .home_blueprint_auditor import (
             audit_home_blueprint,
@@ -7975,6 +8906,7 @@ class OtisAIConversationAgent(AbstractAgent):
         # Note: conversation.home_assistant is HA's virtual built-in agent ID (not a state entity in hass.states).
         if (
             not deep_reasoning_needed
+            and not is_reasoning_or_troubleshooting_query(u_fast_low)
             and len(u_fast_low) <= 80
             and not any(q in u_fast_low for q in ("why ", "how ", "explain ", "recommend", "suggest", "compare", "difference", "audit", "anomal", "remember "))
         ):
@@ -8086,6 +9018,7 @@ class OtisAIConversationAgent(AbstractAgent):
         # 4. Delegate to prioritized AI agent pool (Paid Cloud -> Healthy Standard Cloud -> Local Qwen -> Restricted Free Tier)
         result = None
         last_error_msg = None
+        attempt_errors: list[str] = []
         resolved_agent_name = None
         resolved_agent_id = None
         failover_occurred = False
@@ -8133,17 +9066,20 @@ class OtisAIConversationAgent(AbstractAgent):
                         "and guide the user to paste them in Settings → Automations & Scenes → Edit in YAML."
                     )
                     pending_images = session_data.pop("pending_images", None)
+                    local_timeout = min(max(float(reasoning_timeout), 90.0), 300.0)
+                    local_t0 = time.monotonic()
                     local_res = await self.local_llm_manager.async_chat_with_tools(
                         prompt=local_user_payload,
                         tools=relevant_tools,
                         system_prompt=local_sys_prompt,
                         max_tokens=self.local_llm_manager.max_tokens,
                         max_iterations=2,
-                        timeout=min(max(reasoning_timeout, 30.0), 60.0),
+                        timeout=local_timeout,
                         context=getattr(user_input, "context", None),
                         images=pending_images,
                         enforce_exposed=True,
                     )
+                    local_elapsed_s = round(time.monotonic() - local_t0, 2)
                     if local_res.get("success") and (local_res.get("response") or local_res.get("executed_tools")):
                         resp_text = local_res.get("response", "")
                         # Execute up to 2 Local System Broker tool passes if the local LLM emitted <broker_call>
@@ -8184,6 +9120,13 @@ class OtisAIConversationAgent(AbstractAgent):
                             resp_text = f"Otis AI executed the following actions: {', '.join(executed_tools)}."
                         resolved_agent_id = f"local_llm:{self.local_llm_manager.model}"
                         resolved_agent_name = f"Local Edge ({self.local_llm_manager.model})"
+                        if getattr(self, "rules_manager", None) and hasattr(self.rules_manager, "async_record_agent_metric"):
+                            await self.rules_manager.async_record_agent_metric(
+                                str(resolved_agent_id),
+                                success=True,
+                                latency_s=local_elapsed_s,
+                                configured_model=self.local_llm_manager.model,
+                            )
                         tool_count = len(local_res.get("executed_tools", []))
                         _LOGGER.info(
                             "Local Edge AI (%s) responded in %ss (%s tool(s) executed)",
@@ -8199,14 +9142,32 @@ class OtisAIConversationAgent(AbstractAgent):
                         result = self._create_response(user_input, resp_text)
                         return True
                     else:
-                        err_detail = local_res.get("error") or "Local LLM returned an empty response"
+                        err_detail = scrub_sensitive_text(str(local_res.get("error") or "Local LLM returned an empty response"))[:160]
                         _LOGGER.warning("Local LLM returned error: %s", err_detail)
+                        attempt_errors.append(f"Local Edge ({self.local_llm_manager.model}): {err_detail}")
+                        if getattr(self, "rules_manager", None) and hasattr(self.rules_manager, "async_record_agent_metric"):
+                            await self.rules_manager.async_record_agent_metric(
+                                f"local_llm:{self.local_llm_manager.model}",
+                                success=False,
+                                latency_s=local_elapsed_s,
+                                error_reason=err_detail[:140],
+                                configured_model=self.local_llm_manager.model,
+                            )
                         if not last_error_msg:
                             last_error_msg = err_detail
+                else:
+                    unavail_reason = scrub_sensitive_text(
+                        str(health.get("error") or f"status={health.get('status')}, model_ready={health.get('model_ready')}")
+                    )[:160]
+                    attempt_errors.append(f"Local Edge ({self.local_llm_manager.model}): {unavail_reason}")
+                    if not last_error_msg:
+                        last_error_msg = unavail_reason
             except Exception as local_err:
-                _LOGGER.debug("Local LLM invocation notice: %s", local_err)
+                scrubbed_local = scrub_sensitive_text(str(local_err))[:160]
+                _LOGGER.debug("Local LLM invocation notice: %s", scrubbed_local)
+                attempt_errors.append(f"Local Edge ({self.local_llm_manager.model}): {scrubbed_local}")
                 if not last_error_msg:
-                    last_error_msg = str(local_err)
+                    last_error_msg = scrubbed_local
             return False
 
         health_metrics = (
@@ -8223,6 +9184,9 @@ class OtisAIConversationAgent(AbstractAgent):
         # 4.2 Fallback Inference: Only fall back to healthy Paid or Standard Cloud agents (never slow community free tiers)
         if result is None and prioritized_agents:
             for idx, agent_id in enumerate(prioritized_agents):
+                if _is_otis_self_agent_id(self.hass, agent_id, self.entry):
+                    _LOGGER.debug("Skipping self-referential agent_id '%s' to prevent recursion", agent_id)
+                    continue
                 agent_display = get_agent_display_name(self.hass, agent_id)
                 ce_for_agent, _, _, _ = _resolve_agent_config_entry(self.hass, str(agent_id))
                 _, agent_cfg_model, _ = _extract_cloud_agent_config(ce_for_agent)
@@ -8401,6 +9365,7 @@ class OtisAIConversationAgent(AbstractAgent):
                             role_label, agent_display, agent_id, speech_text[:140]
                         )
                         last_error_msg = speech_text
+                        attempt_errors.append(f"{agent_display}: {scrub_sensitive_text(speech_text or 'provider_error')[:140]}")
                         if idx + 1 < len(prioritized_agents):
                             next_agent = prioritized_agents[idx + 1]
                             next_display = get_agent_display_name(self.hass, next_agent)
@@ -8445,6 +9410,7 @@ class OtisAIConversationAgent(AbstractAgent):
                         role_label, agent_display, agent_id, agent_timeout
                     )
                     last_error_msg = f"Agent '{agent_display}' timed out after {int(agent_timeout)}s"
+                    attempt_errors.append(f"{agent_display}: timed out after {int(agent_timeout)}s")
                     if idx + 1 < len(prioritized_agents):
                         next_agent = prioritized_agents[idx + 1]
                         next_display = get_agent_display_name(self.hass, next_agent)
@@ -8470,6 +9436,7 @@ class OtisAIConversationAgent(AbstractAgent):
                         role_label, agent_display, agent_id, err
                     )
                     last_error_msg = str(err)
+                    attempt_errors.append(f"{agent_display}: {scrub_sensitive_text(str(err))[:140]}")
                     if idx + 1 < len(prioritized_agents):
                         next_agent = prioritized_agents[idx + 1]
                         next_display = get_agent_display_name(self.hass, next_agent)
@@ -8495,6 +9462,13 @@ class OtisAIConversationAgent(AbstractAgent):
 
         if result is None:
             _LOGGER.error("All AI agents and local failovers failed. Last error: %s", last_error_msg)
+            diag_tail = ""
+            if attempt_errors:
+                bullets = "\n".join(f"• {e}" for e in attempt_errors[:4])
+                diag_tail = (
+                    f"\n\n**Diagnostic Summary:**\n{bullets}\n\n"
+                    "Tip: Ask *\"test my AI agents\"* or click **🩺 Test All AI Agents** in the Otis card (`otis_ai.test_conversation_agents`)."
+                )
             is_quota = (
                 last_error_msg
                 and any(q in last_error_msg.lower() for q in ("quota", "429", "413", "resource_exhausted", "capacity", "rate limit", "too large", "tpm", "payload"))
@@ -8503,10 +9477,11 @@ class OtisAIConversationAgent(AbstractAgent):
                 quota_msg = (
                     "⚠️ **AI Provider Quota Exhausted**: Your primary AI agent and failover agents have reached their API rate or quota limits.\n\n"
                     "Please check your API key quota & billing, or configure a Paid Cloud API (Anthropic Claude, OpenAI, Gemini Paid) or Local Ollama in *Settings → Devices & Services → Otis AI Companion*."
+                    + diag_tail
                 )
                 self._record_turn(session_data, user_input.text, quota_msg)
                 return self._create_response(user_input, quota_msg)
-            msg = "All available AI services are currently experiencing high demand or downtime. Please try again in a moment."
+            msg = "All available AI services are currently experiencing high demand or downtime. Please try again in a moment." + diag_tail
             self._record_turn(session_data, user_input.text, msg)
             return self._create_response(user_input, msg)
 
@@ -8659,6 +9634,8 @@ class OtisAIConversationAgent(AbstractAgent):
 
         fire_progress("synthesizing", "Synthesizing Actions", "Validating action safety guards & formatting plan")
         return result
+
+
 ERROR_SIGNATURES = [
     "sorry, i had a problem getting a response from",
     "sorry, i had a problem talking to",
@@ -8810,7 +9787,7 @@ def _resolve_agent_config_entry(
         try:
             for ce in hass.config_entries.async_entries():
                 raw_subs = getattr(ce, "subentries", None)
-                if isinstance(raw_subs, dict) and aid_str in raw_subs:
+                if isinstance(raw_subs, Mapping) and aid_str in raw_subs:
                     entry = ce
                     subentry = raw_subs[aid_str]
                     platform_domain = str(getattr(entry, "domain", "") or "").lower()
@@ -8846,7 +9823,7 @@ def _resolve_agent_config_entry(
                             if not platform_domain:
                                 platform_domain = str(getattr(entry, "domain", "") or "").lower()
                             raw_subs = getattr(entry, "subentries", None)
-                            if sub_id and isinstance(raw_subs, dict):
+                            if sub_id and isinstance(raw_subs, Mapping):
                                 subentry = raw_subs.get(sub_id)
         except Exception:
             pass
@@ -8920,7 +9897,7 @@ def classify_and_score_agent(
         raw_subs = getattr(entry, "subentries", None)
         sub_iterable = (
             raw_subs.values()
-            if isinstance(raw_subs, dict)
+            if isinstance(raw_subs, Mapping)
             else (raw_subs if isinstance(raw_subs, (list, tuple)) else [])
         )
     for sub in sub_iterable:
@@ -8928,7 +9905,7 @@ def classify_and_score_agent(
         s_title = getattr(sub, "title", None) or (sub.get("title") if isinstance(sub, dict) else "") or ""
         if s_title:
             sub_titles.append(str(s_title).lower())
-        for mk in ("model", "chat_model"):
+        for mk in ("chat_model", "model", "llm_model"):
             if s_data.get(mk):
                 sub_models.append(str(s_data[mk]).lower())
         if s_data.get("protect_free_tier"):
@@ -8936,7 +9913,7 @@ def classify_and_score_agent(
         if s_data.get("paid_tier"):
             explicit_paid = True
 
-    for mk in ("model", "chat_model"):
+    for mk in ("chat_model", "model", "llm_model"):
         if options.get(mk):
             sub_models.append(str(options[mk]).lower())
         if data.get(mk):
@@ -8946,8 +9923,13 @@ def classify_and_score_agent(
 
     # Determine Tier:
     # 1. Restricted Free Tier (Groq Free Tier with strict 6k-12k TPM, OpenRouter Free Models Router)
+    has_concrete_paid_sub_model = any(
+        sm and sm != "openrouter/free" and not sm.endswith(":free")
+        for sm in sub_models
+    )
     is_openrouter_free = (
         ("open_router" in combined_meta or "openrouter" in combined_meta or "free models" in combined_meta)
+        and not has_concrete_paid_sub_model
         and any(f in combined_meta for f in ("openrouter/free", ":free", "free models", "free router", "free"))
         and not explicit_paid
     )
@@ -8956,7 +9938,8 @@ def classify_and_score_agent(
         and (protect_free_tier or "free" in combined_meta or not explicit_paid)
     )
     is_generic_free = (
-        any(f in combined_meta for f in ("free_models", "free models", "free_router", "free router", ":free", "openrouter/free"))
+        not has_concrete_paid_sub_model
+        and any(f in combined_meta for f in ("free_models", "free models", "free_router", "free router", ":free", "openrouter/free"))
         and not explicit_paid
     )
 
@@ -9028,12 +10011,63 @@ def classify_and_score_agent(
     }
 
 
+def _is_otis_self_agent_id(
+    hass: HomeAssistant | None,
+    agent_id: Any,
+    entry: Any = None,
+) -> bool:
+    """Return True if ``agent_id`` refers to Otis AI Companion itself (recursion guard)."""
+    aid_raw = str(agent_id or "").strip()
+    if not aid_raw:
+        return False
+    aid_low = aid_raw.lower()
+    if entry is not None:
+        entry_id = str(getattr(entry, "entry_id", "") or "").strip().lower()
+        if entry_id and aid_low == entry_id:
+            return True
+    if aid_low in (
+        DOMAIN,
+        "otis_grounded_engine",
+        "otis_local_telemetry",
+        "otis_local_system_broker",
+        "otis_live_telemetry",
+    ) or aid_low.startswith("conversation.otis_ai"):
+        return True
+    if hass is not None:
+        ce_mgr = getattr(hass, "config_entries", None)
+        if ce_mgr is not None and hasattr(ce_mgr, "async_get_entry"):
+            try:
+                ce = ce_mgr.async_get_entry(aid_raw)
+                if ce is not None and str(getattr(ce, "domain", "") or "").lower() == DOMAIN:
+                    return True
+            except Exception:
+                pass
+        if "." in aid_raw:
+            try:
+                ent_reg = er.async_get(hass)
+                ent = ent_reg.async_get(aid_raw) if ent_reg is not None and hasattr(ent_reg, "async_get") else None
+                if ent is not None:
+                    if str(getattr(ent, "platform", "") or "").lower() == DOMAIN:
+                        return True
+                    ent_ce_id = getattr(ent, "config_entry_id", None)
+                    if ent_ce_id and ce_mgr is not None and hasattr(ce_mgr, "async_get_entry"):
+                        ent_ce = ce_mgr.async_get_entry(ent_ce_id)
+                        if ent_ce is not None and str(getattr(ent_ce, "domain", "") or "").lower() == DOMAIN:
+                            return True
+            except Exception:
+                pass
+    return False
+
+
 async def async_get_prioritized_agents(hass: HomeAssistant, preferred_agent_id: str | None = None) -> list[str]:
     """Return a dynamically ordered list of conversation agent IDs based on Paid status, live availability, latency, and quality."""
     from .config_flow import _get_agents, async_get_system_ai_preferred_agent
 
     agents = _get_agents(hass)
-    discovered_ids = [getattr(a, "id", str(a)) for a in agents if getattr(a, "id", str(a)) is not None]
+    discovered_ids = [
+        aid for aid in (getattr(a, "id", str(a)) for a in agents if getattr(a, "id", str(a)) is not None)
+        if not _is_otis_self_agent_id(hass, aid)
+    ]
 
     # Retrieve live agent health telemetry from rules_manager if loaded
     health_metrics: dict[str, dict[str, Any]] = {}
@@ -9046,9 +10080,11 @@ async def async_get_prioritized_agents(hass: HomeAssistant, preferred_agent_id: 
                     break
 
     primary_choice = preferred_agent_id
+    if primary_choice and _is_otis_self_agent_id(hass, primary_choice):
+        primary_choice = None
     if not primary_choice and hass is not None:
         sys_pref = await async_get_system_ai_preferred_agent(hass, agents)
-        if sys_pref and sys_pref in discovered_ids:
+        if sys_pref and sys_pref in discovered_ids and not _is_otis_self_agent_id(hass, sys_pref):
             primary_choice = sys_pref
 
     # If primary_choice is a legacy config_entry_id and a conversation.* entity_id exists in discovered_ids for that entry, prefer the discovered entity_id
@@ -9254,7 +10290,7 @@ class DiscoveryEngine:
         # 3. Devices mapping (iterate device_reg.devices directly in HA 2026+ to avoid deprecation warning)
         devices_map = {}
         raw_devices = device_reg.devices
-        device_iter = raw_devices.values() if isinstance(raw_devices, dict) else raw_devices
+        device_iter = raw_devices.values() if type(raw_devices) is dict else raw_devices
         for device_entry in device_iter:
             devices_map[device_entry.id] = {
                 "name": device_entry.name_by_user or device_entry.name,
@@ -9535,6 +10571,94 @@ class DiscoveryEngine:
             except Exception as err:
                 _LOGGER.debug("Error retrieving local LLM status during discovery scan: %s", err)
         cap_map["local_llm"] = local_llm_status
+        cap_map["agent_diagnostics"] = getattr(self, "_last_agent_diagnostics", None)
+        try:
+            cap_map["conversation_agents_discovery"] = await async_discover_all_conversation_agents(
+                self.hass,
+                local_llm_manager=getattr(self, "local_llm_manager", None),
+                force_refresh=force_refresh,
+            )
+        except Exception as disc_err:
+            _LOGGER.debug("Conversation agents discovery skipped during capability scan: %s", disc_err)
+            cap_map["conversation_agents_discovery"] = {}
+        cap_map["network_public_ip"] = _discover_public_ip_info(self.hass)
+        ambient_b = getattr(self, "ambient_broker", None)
+        cap_map["ambient_broker"] = ambient_b.get_summary() if ambient_b and hasattr(ambient_b, "get_summary") else None
+        lock_mgr = getattr(self, "lock_code_manager", None)
+        if lock_mgr and hasattr(lock_mgr, "async_get_summary"):
+            try:
+                cap_map["lock_topology"] = await lock_mgr.async_get_summary()
+            except Exception as lk_err:
+                _LOGGER.debug("Lock topology discovery failed: %s", lk_err)
+                cap_map["lock_topology"] = None
+        else:
+            cap_map["lock_topology"] = None
+
+        # Chunk 6: Hardware-aware HA Architecture audit & Pre-Apply Snapshots summary
+        try:
+            _auto_path = (
+                self.hass.config.path("automations.yaml")
+                if hasattr(self.hass, "config") and hasattr(self.hass.config, "path")
+                else ""
+            )
+            _autos_raw: list[dict[str, Any]] = []
+            if _auto_path and hasattr(self.hass, "async_add_executor_job"):
+                def _load_autos_for_arch(path: str) -> list[dict[str, Any]]:
+                    if not os.path.isfile(path):
+                        return []
+                    try:
+                        with open(path, encoding="utf-8", errors="ignore") as f:
+                            loaded = yaml.safe_load(f)
+                        return [x for x in loaded if isinstance(x, dict)] if isinstance(loaded, list) else []
+                    except Exception:
+                        return []
+                _autos_raw = await self.hass.async_add_executor_job(_load_autos_for_arch, _auto_path)
+            cap_map["ha_architecture"] = audit_ha_architecture(
+                self.hass,
+                cap_map,
+                automations_raw=_autos_raw,
+            )
+        except Exception as arch_err:
+            _LOGGER.debug("HA architecture audit skipped: %s", arch_err)
+            cap_map["ha_architecture"] = None
+
+        snap_mgr = getattr(self, "snapshot_manager", None)
+        if snap_mgr and hasattr(snap_mgr, "async_get_summary"):
+            try:
+                cap_map["apply_snapshots"] = await snap_mgr.async_get_summary()
+            except Exception as snap_err:
+                _LOGGER.debug("Apply snapshots summary skipped: %s", snap_err)
+                cap_map["apply_snapshots"] = None
+        else:
+            cap_map["apply_snapshots"] = None
+
+        gm_mgr = getattr(self, "guest_mode_manager", None) or (
+            self.hass.data.get(DOMAIN, {}).get("guest_mode_manager")
+            if isinstance(getattr(self.hass, "data", None), dict)
+            else None
+        )
+        if gm_mgr and hasattr(gm_mgr, "async_get_summary"):
+            try:
+                cap_map["guest_mode"] = await gm_mgr.async_get_summary()
+            except Exception as gm_err:
+                _LOGGER.debug("Guest Mode summary skipped: %s", gm_err)
+                cap_map["guest_mode"] = None
+        else:
+            cap_map["guest_mode"] = None
+
+        le_mgr = getattr(self, "lighting_effects_manager", None) or (
+            self.hass.data.get(DOMAIN, {}).get("lighting_effects_manager")
+            if isinstance(getattr(self.hass, "data", None), dict)
+            else None
+        )
+        if le_mgr and hasattr(le_mgr, "async_get_summary"):
+            try:
+                cap_map["lighting_effects"] = await le_mgr.async_get_summary()
+            except Exception as le_err:
+                _LOGGER.debug("Lighting effects summary skipped: %s", le_err)
+                cap_map["lighting_effects"] = None
+        else:
+            cap_map["lighting_effects"] = None
 
         # Discovered registered Home Assistant users & person entities
         discovered_users = []
@@ -11036,22 +12160,59 @@ class DiscoveryEngine:
                 suitability = None
         if suitability and suitability.get("model_switch_recommended"):
             rec_model = suitability.get("recommended_model")
-            cur_model = suitability.get("current_model") or local_llm_info.get("active_model", "")
-            reason = suitability.get("reason", "Host hardware and inference benchmarks indicate an alternative model will provide better responsiveness.")
+            cur_model = (
+                suitability.get("current_model")
+                or suitability.get("active_model")
+                or (local_llm_info.get("active_model") if isinstance(local_llm_info, dict) else "")
+                or ""
+            )
+            reason = (
+                suitability.get("model_recommendation_reason")
+                or suitability.get("reason")
+                or "Host hardware and inference benchmarks indicate an alternative model will provide better responsiveness."
+            )
+            installed_models = list(
+                suitability.get("installed_models")
+                or (local_llm_info.get("models") if isinstance(local_llm_info, dict) else [])
+                or []
+            )
+            alt_models = [
+                {"id": str(m), "label": str(m), "tier": "local", "is_free": True}
+                for m in installed_models
+                if str(m).strip() and str(m).strip().lower() not in (str(cur_model).lower(), str(rec_model).lower())
+            ][:4]
+            bench = suitability.get("last_benchmark") if isinstance(suitability.get("last_benchmark"), dict) else {}
+            llm_metrics = suitability.get("metrics") if isinstance(suitability.get("metrics"), dict) else {}
+            avg_lat = round(float(bench.get("total_latency_seconds") or llm_metrics.get("avg_latency_s") or 0.0), 1)
             suggestions.append({
                 "id": f"switch_local_llm_{str(rec_model).replace(':', '_')}",
-                "title": f"⚡ Optimize Local Edge AI Model: Switch to {rec_model}",
+                "title": f"Optimize Local Edge AI Model: {rec_model}",
                 "category": "performance",
                 "priority": "high",
                 "icon": "mdi:chip",
                 "description": (
-                    f"Otis evaluated your host hardware and inference performance. {reason} "
-                    f"Switching from {cur_model} to {rec_model} will optimize response speed."
+                    f"{reason} Switching from `{cur_model or 'current model'}` to `{rec_model}` "
+                    f"will optimize local Edge AI responsiveness."
                 ),
                 "action_type": "switch_local_llm_model",
                 "action_payload": {
                     "model": rec_model,
+                    "recommended_model": rec_model,
                     "current_model": cur_model,
+                    "reason": reason,
+                    "advice": reason,
+                    "discovery_source": "ollama_local",
+                    "discovery_source_label": "Installed Ollama Models & Host Hardware",
+                    "total_available_models": len(installed_models),
+                    "available_models": installed_models,
+                    "alternatives": alt_models,
+                    "avg_latency_s": avg_lat,
+                    "metrics": {
+                        "cpu_cores": suitability.get("cpu_cores"),
+                        "ram_total_gb": suitability.get("ram_total_gb"),
+                        "avg_tokens_per_sec": bench.get("tokens_per_second") or llm_metrics.get("avg_tokens_per_sec") or 0.0,
+                        "avg_latency_s": avg_lat,
+                    },
                 },
             })
 
@@ -11121,6 +12282,13 @@ class DiscoveryEngine:
                         if ag_str.startswith("conversation.") and not existing["ag_str"].startswith("conversation."):
                             existing["ag_str"] = ag_str
 
+                emitted_agent_keys: set[str] = set()
+                deprecated_models = (
+                    self.rules_manager.get_deprecated_models()
+                    if hasattr(self.rules_manager, "get_deprecated_models")
+                    else set()
+                )
+
                 for canon_key, grp in grouped_agents.items():
                     ag_str = grp["ag_str"]
                     s_cnt = grp["s_cnt"]
@@ -11130,9 +12298,22 @@ class DiscoveryEngine:
                     last_err = grp["last_err"]
                     total_calls = s_cnt + e_cnt
                     fail_rate = (e_cnt / total_calls) if total_calls > 0 else 0.0
-                    if consec >= 2 or (total_calls >= 3 and fail_rate >= 0.4) or (avg_lat >= 25.0 and total_calls >= 2):
+                    last_err_low = last_err.lower()
+                    has_auth_or_limit_err = e_cnt >= 1 and any(
+                        tok in last_err_low for tok in ("402", "403", "key limit exceeded")
+                    )
+                    if (
+                        consec >= 2
+                        or has_auth_or_limit_err
+                        or (total_calls >= 3 and fail_rate >= 0.4)
+                        or (avg_lat >= 25.0 and total_calls >= 2)
+                    ):
                         ce = ce_by_id.get(grp["ce_id"] or "")
-                        ag_name = (ce.title if ce and getattr(ce, "title", None) else "") or get_agent_display_name(self.hass, ag_str)
+                        ag_name = (
+                            get_clean_entry_display_title(ce, fallback=get_agent_display_name(self.hass, ag_str))
+                            if ce is not None
+                            else get_agent_display_name(self.hass, ag_str)
+                        )
                         if ce is None:
                             for cand_ce in ce_list:
                                 if cand_ce.entry_id == ag_str or cand_ce.title == ag_name:
@@ -11143,54 +12324,137 @@ class DiscoveryEngine:
                             self.rules_manager, grp["raw_ids"], cur_cfg_model
                         ):
                             continue
-                        deprecated_models = (
-                            self.rules_manager.get_deprecated_models()
-                            if hasattr(self.rules_manager, "get_deprecated_models")
-                            else set()
+                        disc = await async_discover_models_for_entry(
+                            self.hass,
+                            ce,
+                            local_llm_manager=getattr(self, "local_llm_manager", None),
                         )
-                        peer_models: list[str] = []
-                        if ce is not None and isinstance(getattr(ce, "subentries", None), Mapping):
-                            for sub in ce.subentries.values():
-                                s_data = getattr(sub, "data", None)
-                                if isinstance(s_data, Mapping):
-                                    for mk in ("chat_model", "model", "llm_model"):
-                                        mv = str(s_data.get(mk) or "").strip()
-                                        if mv and mv != cur_cfg_model and "tts" not in mv.lower() and mv not in peer_models:
-                                            peer_models.append(mv)
-                        rec_model, rec_advice = _recommend_cloud_agent_optimization(
-                            domain=ce_domain,
-                            agent_name=ag_name,
-                            current_model=cur_cfg_model,
-                            protect_free_tier=protect_free_tier,
-                            last_error=last_err,
-                            avg_latency=avg_lat,
-                            deprecated_models=deprecated_models,
-                            peer_working_models=peer_models,
+                        peer_models = list(disc.get("peer_models") or [])
+                        best_mod, alt_mods, rec_advice, disc_src_label, verified_live = (
+                            await async_rank_and_verify_models_for_agent(
+                                self.hass,
+                                ce,
+                                disc.get("models"),
+                                key_is_free_only=bool(disc.get("key_is_free_only")),
+                                domain=ce_domain,
+                                agent_name=ag_name,
+                                current_model=cur_cfg_model,
+                                protect_free_tier=protect_free_tier,
+                                last_error=last_err,
+                                avg_latency=avg_lat,
+                                deprecated_models=deprecated_models,
+                                peer_working_models=peer_models,
+                                ha_recommended_model=disc.get("ha_recommended_model"),
+                                source_label=disc.get("source_label", ""),
+                            )
                         )
-                        err_note = f" Last error: {last_err[:120]}." if last_err else ""
-                        model_note = f" (current model: `{cur_cfg_model}`)" if cur_cfg_model else ""
+                        rec_model_id = best_mod["id"] if best_mod else ""
+                        rec_model_label = best_mod["label"] if best_mod else ""
+                        fail_pct = round(fail_rate * 100)
+                        avg_lat_r = round(avg_lat, 1)
                         safe_id = re.sub(r"[^a-z0-9_]+", "_", canon_key.lower()).strip("_")
+                        emitted_agent_keys.add(str(getattr(ce, "entry_id", None) or canon_key))
                         suggestions.append({
                             "id": f"optimize_cloud_agent_{safe_id}",
-                            "title": f"☁️ Optimize Cloud AI Agent: {ag_name}",
+                            "title": f"Optimize Cloud AI Agent: {ag_name}",
                             "category": "performance",
                             "priority": "high",
                             "icon": "mdi:cloud-alert",
-                            "description": (
-                                f"Agent '{ag_name}'{model_note} recorded {e_cnt} error(s) across {total_calls} request(s) "
-                                f"({round(fail_rate * 100)}% failure rate, {consec} consecutive failure(s), avg {round(avg_lat, 1)}s).{err_note} "
-                                f"{rec_advice}"
-                            ),
+                            "description": rec_advice,
                             "action_type": "configure_agent",
                             "action_payload": {
                                 "agent_id": ag_str,
                                 "agent_name": ag_name,
                                 "domain": ce_domain,
                                 "current_model": cur_cfg_model,
-                                "recommended_model": rec_model,
-                                "protect_free_tier": protect_free_tier,
+                                "recommended_model": rec_model_id,
+                                "recommended_label": rec_model_label,
+                                "recommended_verified": bool(verified_live),
+                                "recommended_latency_ms": best_mod.get("verified_latency_ms") if best_mod else None,
+                                "alternatives": alt_mods,
+                                "discovery_source": disc.get("source", "none"),
+                                "discovery_source_label": disc_src_label,
+                                "total_available_models": len(disc.get("models") or []),
+                                "advice": rec_advice,
+                                "protect_free_tier": protect_free_tier or bool(disc.get("key_is_free_only")),
                                 "error_count": e_cnt,
                                 "total_calls": total_calls,
+                                "fail_rate_pct": fail_pct,
+                                "consecutive_failures": consec,
+                                "avg_latency_s": avg_lat_r,
+                                "last_error": last_err[:240],
+                            },
+                        })
+
+                # Proactively surface configured openrouter/free, :free, or incompatible non-interactive endpoints
+                for ce in ce_list:
+                    ce_id = str(getattr(ce, "entry_id", "") or "")
+                    if not ce_id or ce_id in emitted_agent_keys:
+                        continue
+                    ce_domain, cur_cfg_model, protect_free_tier = _extract_cloud_agent_config(ce)
+                    cur_low = str(cur_cfg_model or "").lower()
+                    is_incompatible = any(cur_low.endswith(s) for s in (":batch", ":tee", ":offline", ":async"))
+                    is_or_free = ce_domain == "open_router" and (cur_low in ("openrouter/free", "") or ":free" in cur_low)
+                    if is_incompatible or is_or_free:
+                        ag_name = get_clean_entry_display_title(ce, fallback="OpenRouter" if ce_domain == "open_router" else ce_domain.replace("_", " ").title())
+                        disc = await async_discover_models_for_entry(
+                            self.hass,
+                            ce,
+                            local_llm_manager=getattr(self, "local_llm_manager", None),
+                        )
+                        # If the OpenRouter key is free-tier/spend-limited and already on openrouter/free with zero errors, keep it quiet.
+                        if disc.get("key_is_free_only") and cur_low == "openrouter/free" and not is_incompatible:
+                            continue
+                        best_mod, alt_mods, rec_advice, disc_src_label, verified_live = (
+                            await async_rank_and_verify_models_for_agent(
+                                self.hass,
+                                ce,
+                                disc.get("models"),
+                                key_is_free_only=bool(disc.get("key_is_free_only")),
+                                domain=ce_domain,
+                                agent_name=ag_name,
+                                current_model=cur_cfg_model,
+                                protect_free_tier=protect_free_tier,
+                                deprecated_models=deprecated_models,
+                                peer_working_models=list(disc.get("peer_models") or []),
+                                ha_recommended_model=disc.get("ha_recommended_model"),
+                                source_label=disc.get("source_label", ""),
+                            )
+                        )
+                        safe_id = re.sub(r"[^a-z0-9_]+", "_", ce_id.lower()).strip("_")
+                        suggestions.append({
+                            "id": f"optimize_cloud_agent_{safe_id}",
+                            "title": (
+                                f"Fix Incompatible Model: {ag_name}"
+                                if is_incompatible
+                                else f"Upgrade OpenRouter Model: {ag_name}"
+                            ),
+                            "category": "performance",
+                            "priority": "high" if is_incompatible else "medium",
+                            "icon": "mdi:cloud-alert" if is_incompatible else "mdi:cloud-refresh",
+                            "description": rec_advice,
+                            "action_type": "configure_agent",
+                            "action_payload": {
+                                "agent_id": ce_id,
+                                "agent_name": ag_name,
+                                "domain": ce_domain,
+                                "current_model": cur_cfg_model,
+                                "recommended_model": best_mod["id"] if best_mod else "",
+                                "recommended_label": best_mod["label"] if best_mod else "",
+                                "recommended_verified": bool(verified_live),
+                                "recommended_latency_ms": best_mod.get("verified_latency_ms") if best_mod else None,
+                                "alternatives": alt_mods,
+                                "discovery_source": disc.get("source", "none"),
+                                "discovery_source_label": disc_src_label,
+                                "total_available_models": len(disc.get("models") or []),
+                                "advice": rec_advice,
+                                "protect_free_tier": protect_free_tier or bool(disc.get("key_is_free_only")),
+                                "error_count": 0,
+                                "total_calls": 0,
+                                "fail_rate_pct": 0,
+                                "consecutive_failures": 0,
+                                "avg_latency_s": 0.0,
+                                "last_error": "",
                             },
                         })
             except Exception as ag_err:
@@ -13280,6 +14544,30 @@ class DiscoveryEngine:
                             })
 
                 # Multi-Domain Quality Recommendations Powered by People, Pet & Guest Identity Data
+                gm_proactive = getattr(self, "guest_mode_manager", None) or (
+                    self.hass.data.get(DOMAIN, {}).get("guest_mode_manager")
+                    if isinstance(getattr(self.hass, "data", None), dict)
+                    else None
+                )
+                if (
+                    gm_proactive is not None
+                    and getattr(gm_proactive, "overnight_occupancy_detected", False)
+                    and not is_guest_mode_active(self.hass)
+                ):
+                    trig_s = getattr(gm_proactive, "overnight_trigger_sensors", []) or []
+                    suggestions.append({
+                        "id": "guest_overnight_occupancy_detected",
+                        "title": "👥 Overnight Guest Activity Detected — Activate Guest Mode?",
+                        "category": "presence",
+                        "priority": "high",
+                        "icon": "mdi:account-group",
+                        "description": (
+                            f"Sustained overnight occupancy was detected in the Guest Room ({', '.join(trig_s) if trig_s else 'guest sensor'}). "
+                            "Activate Guest Mode to enable guest climate comfort, temporary access, geofence protection, and the Guest Dashboard."
+                        ),
+                        "action_type": "activate_guest_mode",
+                        "action_payload": {"trigger_sensors": trig_s},
+                    })
                 pet_profiles = [p for p in active_training_profiles if p.get("entity_type") == "pet"]
                 resident_profiles = [p for p in active_training_profiles if p.get("entity_type") == "resident"]
                 guest_profiles = [p for p in active_training_profiles if p.get("entity_type") == "guest"]

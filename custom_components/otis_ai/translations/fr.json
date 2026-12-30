@@ -870,6 +870,24 @@
         }
       }
     },
+    "test_conversation_agents": {
+      "name": "Tester les agents de conversation",
+      "description": "Teste tous les agents de conversation Home Assistant configurés et Local Edge AI (Ollama) pour afficher disponibilité, latence, débit, modèle actif et diagnostics d'erreur nettoyés.",
+      "fields": {
+        "agent_id": {
+          "name": "ID d'agent",
+          "description": "entity_id optionnel ou identifiant local_llm:model à tester individuellement (omettre pour tester tous les agents)."
+        },
+        "timeout": {
+          "name": "Délai cloud (secondes)",
+          "description": "Durée maximale d'attente par agent cloud (défaut : 25)."
+        },
+        "include_local": {
+          "name": "Inclure Local Edge AI",
+          "description": "Teste également le serveur Local Edge AI (Ollama) configuré lorsqu'il est activé."
+        }
+      }
+    },
     "benchmark_local_llm": {
       "name": "Évaluer le LLM local (benchmark)",
       "description": "Exécute une invite de raisonnement domotique standardisée sur le LLM local et enregistre le débit (jetons/s), la latence de génération et la fidélité d'inférence.",
@@ -1417,8 +1435,8 @@
           "description": "'auto' (par défaut) joint des boutons Terminé et Répéter aux entrées REMINDER:, tâches ménagères, médicaments, factures, soins des animaux et appareils terminés, et diffuse l'achèvement à tous les appareils notifiés."
         },
         "tts": {
-          "name": "Annonce vocale",
-          "description": "'auto' (par défaut) prononce les rappels, alertes critiques/de sécurité, sonnettes et appareils terminés via les Annonces Otis tout en supprimant l'audio pendant les heures calmes et lorsque la maison est vide."
+          "name": "Mode d'annonce vocale",
+          "description": "Laisser cette case décochée utilise 'auto' par défaut (prononce les rappels, alertes critiques/de sécurité, sonnettes et appareils terminés via les Annonces Otis tout en supprimant l'audio pendant les heures calmes et lorsque la maison est vide). Pour forcer le silence, cochez cette case et sélectionnez 'never'."
         },
         "severity": {
           "name": "Gravité",
@@ -1455,6 +1473,10 @@
         "media_url": {
           "name": "URL de carillon / média audio",
           "description": "URL facultative de fichier audio (p. ex. carillon de sonnette) à lire à la place de la synthèse vocale TTS."
+        },
+        "popup_tablets": {
+          "name": "Mode popup tablette",
+          "description": "'auto' (défaut) ouvre des popups Browser Mod plein écran sur les tablettes pour les alertes critiques."
         }
       }
     },
@@ -1549,6 +1571,440 @@
         "upgrade_notify": {
           "name": "Mettre à niveau les appels Notify hérités",
           "description": "Remplace chirurgicalement les appels notify.* hérités par otis_ai.notify."
+        }
+      }
+    },
+    "ambient_lighting": {
+      "name": "Ambient Broker Lighting Decision",
+      "description": "Evaluate adaptive solar, cloudy-offset, bed-occupancy, quiet-hours, and manual-override guards and optionally control target lights without helper scripts.",
+      "fields": {
+        "profile": {
+          "name": "Lighting Profile",
+          "description": "Adaptive profile (inside_adaptive, outside_adaptive, arrival, or bed_navigation)."
+        },
+        "action": {
+          "name": "Action",
+          "description": "Decision mode (evaluate, turn_on, or turn_off)."
+        },
+        "target_lights": {
+          "name": "Target Lights",
+          "description": "Optional light entity IDs to control when allowed."
+        },
+        "source": {
+          "name": "Caller Source",
+          "description": "Optional identifier for diagnostics and decision history."
+        },
+        "sun_on_below": {
+          "name": "Sun Turn-On Elevation",
+          "description": "Optional override for turn-on solar elevation threshold (degrees)."
+        },
+        "sun_off_above": {
+          "name": "Sun Turn-Off Elevation",
+          "description": "Optional override for turn-off solar elevation threshold (degrees)."
+        },
+        "cloudy_offset_deg": {
+          "name": "Cloudy Offset (Degrees)",
+          "description": "Elevation offset added during cloudy/rainy weather (default 4.0)."
+        },
+        "block_when_in_bed": {
+          "name": "Block When In Bed",
+          "description": "Optional override to block turn_on when any bed-occupancy sensor is active."
+        },
+        "block_during_quiet_hours": {
+          "name": "Block During Quiet Hours",
+          "description": "Optional override to block turn_on during Otis quiet hours."
+        },
+        "manual_override_active": {
+          "name": "Manual Override Active",
+          "description": "Set true when a manual wall-switch override should block automation changes."
+        },
+        "brightness_pct": {
+          "name": "Brightness Percent",
+          "description": "Optional brightness percentage (1-100) for turn_on."
+        },
+        "trigger_mode": {
+          "name": "Trigger Mode",
+          "description": "Trigger evaluation mode (sun_elevation, time_of_day, hybrid, or lux)."
+        },
+        "earliest_time": {
+          "name": "Earliest Time (HH:MM)",
+          "description": "Optional earliest time clamp or window start (24-hour HH:MM)."
+        },
+        "latest_time": {
+          "name": "Latest Time (HH:MM)",
+          "description": "Optional latest time clamp or window end (24-hour HH:MM)."
+        },
+        "lux_sensor": {
+          "name": "Illuminance Sensor",
+          "description": "Optional illuminance sensor entity ID (auto-discovered if omitted in lux mode)."
+        },
+        "lux_on_below": {
+          "name": "Lux Turn-On Threshold",
+          "description": "Turn on when illuminance is at or below this value (lx)."
+        },
+        "lux_off_above": {
+          "name": "Lux Turn-Off Threshold",
+          "description": "Turn off when illuminance is at or above this value (lx)."
+        }
+      }
+    },
+    "ambient_covers": {
+      "name": "Ambient Broker Cover Control",
+      "description": "Compute glare-aware cover tilt or position using solar elevation, azimuth, and weather, suppressing redundant commands within deadband.",
+      "fields": {
+        "targets": {
+          "name": "Target Covers",
+          "description": "Cover entity IDs to control."
+        },
+        "cover_type": {
+          "name": "Cover Control Type",
+          "description": "Control either tilt angle or linear position."
+        },
+        "profile": {
+          "name": "Cover Profile",
+          "description": "Profile override (auto, open, closed, or tilted)."
+        },
+        "elevation_threshold": {
+          "name": "Glare Elevation Threshold",
+          "description": "Sun elevation threshold for glare tracking in degrees (default 35)."
+        },
+        "glare_azimuth_max": {
+          "name": "Glare Azimuth Max",
+          "description": "Maximum sun azimuth angle for morning glare tracking in degrees (default 180)."
+        },
+        "deadband_pct": {
+          "name": "Deadband Percent",
+          "description": "Skip commanding covers already within this percentage of the target (default 10)."
+        },
+        "open_tilt": {
+          "name": "Open Tilt",
+          "description": "Daytime open tilt percentage (default 50)."
+        },
+        "glare_tilt": {
+          "name": "Glare Tilt",
+          "description": "Glare-reduction tilt percentage (default 75)."
+        },
+        "closed_tilt": {
+          "name": "Closed Tilt",
+          "description": "Nighttime or closed tilt percentage (default 0)."
+        },
+        "open_position": {
+          "name": "Open Position",
+          "description": "Open linear position percentage (default 100)."
+        },
+        "closed_position": {
+          "name": "Closed Position",
+          "description": "Closed linear position percentage (default 0)."
+        },
+        "trigger_mode": {
+          "name": "Trigger Mode",
+          "description": "Trigger evaluation mode (sun_elevation, time_of_day, hybrid, or lux)."
+        },
+        "earliest_time": {
+          "name": "Earliest Time (HH:MM)",
+          "description": "Optional open-window start time (24-hour HH:MM)."
+        },
+        "latest_time": {
+          "name": "Latest Time (HH:MM)",
+          "description": "Optional close-window end time (24-hour HH:MM)."
+        },
+        "lux_sensor": {
+          "name": "Illuminance Sensor",
+          "description": "Optional illuminance sensor entity ID (auto-discovered if omitted in lux mode)."
+        },
+        "lux_glare_above": {
+          "name": "Lux Glare Threshold",
+          "description": "Apply glare tilt when illuminance meets or exceeds this value (lx)."
+        }
+      }
+    },
+    "manage_lock_code": {
+      "name": "Manage Lock Code (Admin Only)",
+      "description": "List, add, or delete lock PIN codes across verified lock integrations (Schlage, Z-Wave JS) with optional Alarmo user sync. PIN codes are never stored in plaintext or returned.",
+      "fields": {
+        "action": {
+          "name": "Action",
+          "description": "Operation to perform (list, add, or delete)."
+        },
+        "name": {
+          "name": "Code Name",
+          "description": "User label for the PIN code (required for add/delete)."
+        },
+        "code": {
+          "name": "PIN Code",
+          "description": "Numeric 4-8 digit PIN code (required for add; never logged or stored)."
+        },
+        "lock_entity_ids": {
+          "name": "Target Locks",
+          "description": "Optional list of lock entity IDs (defaults to all supported locks)."
+        },
+        "code_slot": {
+          "name": "Code Slot",
+          "description": "Numeric slot index for Z-Wave JS locks."
+        },
+        "start_time": {
+          "name": "Start Time",
+          "description": "Optional ISO8601 activation time for temporary codes (requires end_time)."
+        },
+        "end_time": {
+          "name": "End Time",
+          "description": "Optional ISO8601 expiration time for temporary codes (requires start_time)."
+        },
+        "sync_alarmo": {
+          "name": "Sync with Alarmo",
+          "description": "Also create/update/remove matching Alarmo user entry."
+        },
+        "can_arm": {
+          "name": "Alarmo Can Arm",
+          "description": "Allow synced Alarmo user to arm the panel."
+        },
+        "can_disarm": {
+          "name": "Alarmo Can Disarm",
+          "description": "Allow synced Alarmo user to disarm the panel."
+        }
+      }
+    },
+    "sync_alarmo_lock_codes": {
+      "name": "Sync Alarmo Lock Code Metadata (Admin Only)",
+      "description": "Refresh known keypad user names comparing locks and Alarmo without copying or exposing PIN secrets."
+    },
+    "audit_ha_architecture": {
+      "name": "Audit HA Architecture Best Practices (Admin Only)",
+      "description": "Evaluate host CPU/RAM/disk profile against live automations, scripts, scenes, helpers, and blueprints to recommend consolidations and native conversions."
+    },
+    "snapshot_recommendation": {
+      "name": "Manage Pre-Apply Recommendation Snapshots (Admin Only)",
+      "description": "Save, list, mark reverted, or delete scrubbed automation/script snapshots captured before applying recommendations via the HA Config REST API.",
+      "fields": {
+        "action": {
+          "name": "Action",
+          "description": "Operation to perform (save, list, get, mark_reverted, or delete)."
+        },
+        "snapshot_id": {
+          "name": "Snapshot ID",
+          "description": "Snapshot identifier for get, mark_reverted, or delete actions."
+        },
+        "target_type": {
+          "name": "Target Type",
+          "description": "automation or script."
+        },
+        "target_id": {
+          "name": "Target ID",
+          "description": "Home Assistant automation or script config ID."
+        },
+        "alias": {
+          "name": "Alias",
+          "description": "Friendly alias for the target automation or script."
+        },
+        "suggestion_id": {
+          "name": "Suggestion ID",
+          "description": "Proactive recommendation ID associated with this snapshot."
+        },
+        "existed_before": {
+          "name": "Existed Before Apply",
+          "description": "True if overwriting an existing automation/script; False if newly created."
+        },
+        "previous_config": {
+          "name": "Previous Config",
+          "description": "Scrubbed config dictionary prior to apply."
+        },
+        "applied_config": {
+          "name": "Applied Config",
+          "description": "Scrubbed config dictionary applied by the recommendation."
+        },
+        "include_reverted": {
+          "name": "Include Reverted",
+          "description": "Include already-reverted snapshots when listing."
+        },
+        "limit": {
+          "name": "Limit",
+          "description": "Maximum snapshots to return (1-50)."
+        }
+      }
+    },
+    "manage_guest_mode": {
+      "name": "Manage Guest Mode (Admin Only)",
+      "description": "Inspect status, activate/deactivate Guest Mode, evaluate overnight occupancy or geofencing, and synchronize Guest ↔ Admin dashboards.",
+      "fields": {
+        "action": {
+          "name": "Action",
+          "description": "Operation to perform (status, activate, deactivate, evaluate_overnight, evaluate_geofence, or sync_dashboard)."
+        },
+        "auto_off_hours": {
+          "name": "Auto-Off Hours",
+          "description": "Optional auto-off duration in hours when activating Guest Mode (0 = manual)."
+        },
+        "direction": {
+          "name": "Dashboard Sync Direction",
+          "description": "Sync direction for sync_dashboard (admin_to_guest or guest_to_admin)."
+        },
+        "force_regenerate": {
+          "name": "Force Regenerate Dashboard",
+          "description": "Rebuild Guest dashboard views from scratch instead of preserving customizations."
+        },
+        "execute_actions": {
+          "name": "Execute Actions",
+          "description": "Whether evaluate_overnight or evaluate_geofence should execute configured actions/notifications."
+        },
+        "entity_id": {
+          "name": "Changed Entity ID",
+          "description": "Optional person or device_tracker entity ID for evaluate_geofence."
+        },
+        "old_state": {
+          "name": "Old State",
+          "description": "Optional previous state for evaluate_geofence."
+        },
+        "new_state": {
+          "name": "New State",
+          "description": "Optional new state for evaluate_geofence."
+        }
+      }
+    },
+    "generate_lighting_effect": {
+      "name": "Generate Lighting Effect (Admin Only)",
+      "description": "Synthesize and save a custom dynamic lighting effect from natural language or presets, complete with HA Scene/Script YAML exports.",
+      "fields": {
+        "prompt": {
+          "name": "Prompt",
+          "description": "Natural language description of the desired lighting effect, colors, mood, speed, and brightness."
+        },
+        "name": {
+          "name": "Display Name",
+          "description": "Optional custom name for the generated effect."
+        },
+        "area_ids": {
+          "name": "Target Area IDs",
+          "description": "Optional list of area IDs to target."
+        },
+        "entity_ids": {
+          "name": "Target Light Entity IDs",
+          "description": "Optional list of light entity IDs to target."
+        },
+        "motion": {
+          "name": "Motion Style",
+          "description": "Animation motion style (static, breathe, wave, flicker, chase)."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "Animation speed preset (slow, medium, fast)."
+        },
+        "brightness_pct": {
+          "name": "Brightness (%)",
+          "description": "Target brightness percentage (5-100)."
+        },
+        "engine_mode": {
+          "name": "Engine Mode",
+          "description": "Execution mode (auto, sequencer, or native)."
+        },
+        "prefer_native": {
+          "name": "Prefer Native Hardware Effects",
+          "description": "Prefer built-in effect_list matches when engine_mode is auto."
+        },
+        "use_ai": {
+          "name": "Use Local LLM Enrichment",
+          "description": "Optionally refine palette/title using configured local LLM with silent deterministic fallback."
+        },
+        "apply_immediately": {
+          "name": "Apply Immediately",
+          "description": "Start playing the generated effect immediately after saving."
+        }
+      }
+    },
+    "apply_lighting_effect": {
+      "name": "Apply Lighting Effect",
+      "description": "Play a curated preset, saved custom effect, or ad-hoc prompt across discovered lights using capability-aware dispatch and phased sequencing.",
+      "fields": {
+        "effect": {
+          "name": "Effect ID, Preset Key, or Prompt",
+          "description": "Identifier of a preset/saved effect or natural language description."
+        },
+        "area_ids": {
+          "name": "Target Area IDs",
+          "description": "Optional list of area IDs to target."
+        },
+        "entity_ids": {
+          "name": "Target Light Entity IDs",
+          "description": "Optional list of light entity IDs to target."
+        },
+        "engine_mode": {
+          "name": "Engine Mode",
+          "description": "Execution mode (auto, sequencer, or native)."
+        },
+        "native_effect_name": {
+          "name": "Native Effect Name",
+          "description": "Optional exact native effect_list entry name to trigger on capable strips."
+        },
+        "brightness_pct": {
+          "name": "Brightness Override (%)",
+          "description": "Optional brightness percentage override (5-100)."
+        },
+        "speed": {
+          "name": "Speed Override",
+          "description": "Optional animation speed override (slow, medium, fast)."
+        },
+        "duration_minutes": {
+          "name": "Max Duration (Minutes)",
+          "description": "Optional safety auto-stop duration in minutes (default 120)."
+        },
+        "prompt": {
+          "name": "Dynamic Prompt (1-Step)",
+          "description": "Optional natural language phrase to synthesize and play on the fly without saving a custom effect first."
+        },
+        "seasonal_auto": {
+          "name": "Seasonal / Holiday Auto Theme",
+          "description": "Automatically select today's exact holiday theme (on holidays/eves only) or accurate monthly theme."
+        },
+        "date": {
+          "name": "Date Override (YYYY-MM-DD)",
+          "description": "Optional ISO date to preview/evaluate a specific holiday or month for seasonal_auto."
+        },
+        "use_ai": {
+          "name": "Use Local LLM Enrichment",
+          "description": "Optionally refine a 1-step dynamic prompt palette/motion using the local LLM with silent deterministic fallback."
+        },
+        "respect_external_off": {
+          "name": "Stop When Turned Off Externally",
+          "description": "Automatically drop any light (and cancel the run when all are off) if turned off by a switch or automation."
+        }
+      }
+    },
+    "stop_lighting_effect": {
+      "name": "Stop Lighting Effect",
+      "description": "Stop active lighting effect run(s) and optionally restore snapshotted prior light states.",
+      "fields": {
+        "run_id": {
+          "name": "Run ID",
+          "description": "Optional specific active run ID to stop."
+        },
+        "entity_ids": {
+          "name": "Target Light Entity IDs",
+          "description": "Optional list of light entity IDs whose running effects should stop."
+        },
+        "area_ids": {
+          "name": "Target Area IDs",
+          "description": "Optional list of area IDs whose running effects should stop."
+        },
+        "restore": {
+          "name": "Restore Previous States",
+          "description": "Restore snapshotted prior brightness, color, color temperature, and on/off states."
+        },
+        "turn_off": {
+          "name": "Turn Off Lights",
+          "description": "Turn off all stopped/targeted lights in a single step after canceling the running effect."
+        }
+      }
+    },
+    "list_lighting_effects": {
+      "name": "List Lighting Effects",
+      "description": "List discovered light capabilities, curated presets, saved custom effects, and active runs."
+    },
+    "delete_lighting_effect": {
+      "name": "Delete Lighting Effect (Admin Only)",
+      "description": "Delete a saved custom lighting effect from storage.",
+      "fields": {
+        "effect_id": {
+          "name": "Effect ID",
+          "description": "Identifier of the saved custom lighting effect to delete."
         }
       }
     }

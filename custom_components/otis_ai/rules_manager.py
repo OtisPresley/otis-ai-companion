@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 _LOGGER = logging.getLogger(__name__)
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_VALID_AMBIENT_TRIGGER_MODES = ("sun_elevation", "time_of_day", "hybrid", "lux")
 
 STORAGE_KEY = "otis_ai_rules"
 STORAGE_VERSION = 1
@@ -40,7 +43,52 @@ DEFAULT_RULES: dict[str, Any] = {
     "notification_intake_updates": True,
     "notification_intake_integrations": True,
     "notification_intake_recorder": True,
+    "notification_intake_alarm_triggered": True,
     "notification_intake_cooldown_seconds": 300,
+    "ambient_lighting_inside_on_below": 0.0,
+    "ambient_lighting_inside_off_above": 5.0,
+    "ambient_lighting_outside_on_below": -1.0,
+    "ambient_lighting_outside_off_above": 3.0,
+    "ambient_lighting_cloudy_offset_deg": 4.0,
+    "ambient_lighting_block_in_bed": True,
+    "ambient_lighting_block_quiet_hours": True,
+    "ambient_lighting_trigger_mode": "sun_elevation",
+    "ambient_lighting_earliest_time": "",
+    "ambient_lighting_latest_time": "",
+    "ambient_lighting_lux_sensor": "",
+    "ambient_lighting_lux_on_below": 50.0,
+    "ambient_lighting_lux_off_above": 150.0,
+    "ambient_lighting_custom_profiles": {},
+    "ambient_covers_elevation_threshold": 35.0,
+    "ambient_covers_glare_azimuth_max": 180.0,
+    "ambient_covers_deadband_pct": 10,
+    "ambient_covers_open_tilt": 50,
+    "ambient_covers_glare_tilt": 75,
+    "ambient_covers_closed_tilt": 0,
+    "ambient_covers_trigger_mode": "sun_elevation",
+    "ambient_covers_earliest_time": "",
+    "ambient_covers_latest_time": "",
+    "ambient_covers_lux_sensor": "",
+    "ambient_covers_lux_glare_above": 15000.0,
+    "ambient_schedule_lighting_enabled": False,
+    "ambient_schedule_lighting_profile": "inside_adaptive",
+    "ambient_schedule_lighting_targets": [],
+    "ambient_schedule_lighting_interval_minutes": 5,
+    "ambient_schedule_covers_enabled": False,
+    "ambient_schedule_covers_type": "tilt",
+    "ambient_schedule_covers_targets": [],
+    "ambient_schedule_covers_interval_minutes": 10,
+    "fast_unlock_disarm_enabled": False,
+    "fast_unlock_disarm_locks": [],
+    "fast_unlock_disarm_allowed_users": [],
+    "fast_unlock_disarm_disarm_modes": [
+        "armed_away",
+        "armed_home",
+        "armed_night",
+        "armed_vacation",
+        "pending",
+    ],
+    "fast_unlock_disarm_notify": True,
     "announcements_enabled": True,
     "announcement_auto_categories": [
         "critical",
@@ -85,8 +133,30 @@ DEFAULT_RULES: dict[str, Any] = {
     "voice_filter_passersby": True,
     "guest_mode_enabled": False,
     "guest_mode_auto_off_hours": 0,
+    "guest_mode_auto_off_at": "",
+    "guest_mode_programmed_slot": 9,
     "guest_mode_climate_snapshot": {},
     "guest_mode_programmed_locks": [],
+    "guest_overnight_detection_enabled": True,
+    "guest_overnight_auto_activate": False,
+    "guest_overnight_sensors": [],
+    "guest_overnight_window_start": "22:00",
+    "guest_overnight_window_end": "06:30",
+    "guest_overnight_min_minutes": 20,
+    "guest_ha_user_management_enabled": True,
+    "guest_ha_user_id": "",
+    "guest_mobile_app_management_enabled": True,
+    "guest_mobile_app_entry_ids": [],
+    "guest_geofence_actions_enabled": True,
+    "guest_person_entities": [],
+    "guest_geofence_lock_on_all_away": True,
+    "guest_geofence_arm_away_on_all_away": False,
+    "guest_geofence_disarm_on_guest_arrival": False,
+    "guest_geofence_notify": True,
+    "guest_dashboard_sync_enabled": True,
+    "guest_dashboard_url_path": "otis-guest",
+    "guest_dashboard_allowed_areas": [],
+    "guest_dashboard_hide_when_inactive": True,
     "person_profiles": {},
     "ignored_persons": [],
     "wizard_state": {},
@@ -149,7 +219,7 @@ def scrub_sensitive_text(text: str) -> str:
     if not isinstance(text, str) or not text:
         return text
     out = _re.sub(
-        r"(?i)\b((?:guest\s+|temporary\s+|door\s+|alarm\s+|user\s+)?(?:lock\s*)?(?:code|pin|passcode|password|api[_\s-]?key|secret|token))\s*([:=#]|is)\s*['\"]?([A-Za-z0-9_\-\.]{3,})['\"]?",
+        r"(?i)\b((?:guest\s+|temporary\s+|door\s+|alarm\s+|user\s+)?(?:lock\s*)?(?:(?<!error\s)(?<!status\s)(?<!http\s)(?<!exit\s)(?<!return\s)(?<!response\s)(?<!zip\s)(?<!postal\s)(?<!area\s)(?<!country\s)code|pin|passcode|password|api[_\s-]?key|secret|token))\s*([:=#]|is)\s*['\"]?([A-Za-z0-9_\-\.]{3,})['\"]?",
         r"\1\2 [REDACTED]",
         text,
     )
@@ -341,9 +411,102 @@ class BehavioralRulesManager:
             "notification_intake_updates",
             "notification_intake_integrations",
             "notification_intake_recorder",
+            "notification_intake_alarm_triggered",
         ):
             if intake_key in merged:
                 merged[intake_key] = bool(merged[intake_key])
+        for amb_bool_key in (
+            "ambient_lighting_block_in_bed",
+            "ambient_lighting_block_quiet_hours",
+            "ambient_schedule_lighting_enabled",
+            "ambient_schedule_covers_enabled",
+        ):
+            if amb_bool_key in merged:
+                merged[amb_bool_key] = bool(merged[amb_bool_key])
+        for amb_mode_key in ("ambient_lighting_trigger_mode", "ambient_covers_trigger_mode"):
+            if amb_mode_key in merged:
+                mode_val = str(merged[amb_mode_key] or "").strip().lower()
+                merged[amb_mode_key] = mode_val if mode_val in _VALID_AMBIENT_TRIGGER_MODES else "sun_elevation"
+        for amb_time_key in (
+            "ambient_lighting_earliest_time",
+            "ambient_lighting_latest_time",
+            "ambient_covers_earliest_time",
+            "ambient_covers_latest_time",
+        ):
+            if amb_time_key in merged:
+                t_val = str(merged[amb_time_key] or "").strip()
+                merged[amb_time_key] = t_val if _HHMM_RE.match(t_val) else ""
+        for amb_sensor_key in ("ambient_lighting_lux_sensor", "ambient_covers_lux_sensor"):
+            if amb_sensor_key in merged:
+                s_val = str(merged[amb_sensor_key] or "").strip()
+                merged[amb_sensor_key] = s_val if s_val.startswith("sensor.") else ""
+        for amb_float_key, lo, hi, default_val in (
+            ("ambient_lighting_inside_on_below", -20.0, 45.0, 0.0),
+            ("ambient_lighting_inside_off_above", -20.0, 45.0, 5.0),
+            ("ambient_lighting_outside_on_below", -20.0, 45.0, -1.0),
+            ("ambient_lighting_outside_off_above", -20.0, 45.0, 3.0),
+            ("ambient_lighting_cloudy_offset_deg", 0.0, 15.0, 4.0),
+            ("ambient_lighting_lux_on_below", 0.0, 100000.0, 50.0),
+            ("ambient_lighting_lux_off_above", 0.0, 100000.0, 150.0),
+            ("ambient_covers_elevation_threshold", 0.0, 80.0, 35.0),
+            ("ambient_covers_glare_azimuth_max", 0.0, 360.0, 180.0),
+            ("ambient_covers_lux_glare_above", 100.0, 200000.0, 15000.0),
+        ):
+            if amb_float_key in merged:
+                try:
+                    merged[amb_float_key] = max(lo, min(hi, float(merged[amb_float_key])))
+                except (ValueError, TypeError):
+                    merged[amb_float_key] = default_val
+        for amb_int_key, lo, hi, default_val in (
+            ("ambient_covers_deadband_pct", 0, 40, 10),
+            ("ambient_covers_open_tilt", 0, 100, 50),
+            ("ambient_covers_glare_tilt", 0, 100, 75),
+            ("ambient_covers_closed_tilt", 0, 100, 0),
+            ("ambient_schedule_lighting_interval_minutes", 1, 60, 5),
+            ("ambient_schedule_covers_interval_minutes", 1, 60, 10),
+        ):
+            if amb_int_key in merged:
+                try:
+                    merged[amb_int_key] = max(lo, min(hi, int(float(merged[amb_int_key]))))
+                except (ValueError, TypeError):
+                    merged[amb_int_key] = default_val
+        if "ambient_schedule_lighting_profile" in merged:
+            prof_val = str(merged["ambient_schedule_lighting_profile"] or "").strip().lower()
+            merged["ambient_schedule_lighting_profile"] = prof_val or "inside_adaptive"
+        if "ambient_schedule_covers_type" in merged:
+            ctype_val = str(merged["ambient_schedule_covers_type"] or "").strip().lower()
+            merged["ambient_schedule_covers_type"] = ctype_val if ctype_val in ("tilt", "position") else "tilt"
+        for amb_target_key, domain_prefix in (
+            ("ambient_schedule_lighting_targets", "light."),
+            ("ambient_schedule_covers_targets", "cover."),
+        ):
+            if amb_target_key in merged:
+                raw_targets = merged[amb_target_key]
+                items = (
+                    [x.strip() for x in raw_targets.split(",")]
+                    if isinstance(raw_targets, str)
+                    else list(raw_targets) if isinstance(raw_targets, (list, tuple, set)) else []
+                )
+                deduped: list[str] = []
+                for item in items:
+                    eid = str(item or "").strip()
+                    if eid and eid.startswith(domain_prefix) and eid not in deduped:
+                        deduped.append(eid)
+                merged[amb_target_key] = deduped
+        if "ambient_lighting_custom_profiles" in merged and not isinstance(merged["ambient_lighting_custom_profiles"], dict):
+            merged["ambient_lighting_custom_profiles"] = {}
+        for f_bool_key in ("fast_unlock_disarm_enabled", "fast_unlock_disarm_notify"):
+            if f_bool_key in merged:
+                merged[f_bool_key] = bool(merged[f_bool_key])
+        for f_list_key in ("fast_unlock_disarm_locks", "fast_unlock_disarm_allowed_users", "fast_unlock_disarm_disarm_modes"):
+            if f_list_key in merged:
+                raw_list = merged[f_list_key]
+                if isinstance(raw_list, str):
+                    merged[f_list_key] = [x.strip() for x in raw_list.split(",") if x.strip()]
+                elif isinstance(raw_list, list):
+                    merged[f_list_key] = [str(x).strip() for x in raw_list if str(x).strip()]
+                else:
+                    merged[f_list_key] = []
         if "notification_intake_cooldown_seconds" in merged:
             try:
                 merged["notification_intake_cooldown_seconds"] = max(0, min(86400, int(merged["notification_intake_cooldown_seconds"])))
@@ -412,6 +575,72 @@ class BehavioralRulesManager:
                 merged["excluded_load_shed_entities"] = list(dict.fromkeys(str(x).strip().lower() for x in merged["excluded_load_shed_entities"] if x))
             else:
                 merged["excluded_load_shed_entities"] = []
+
+        if "guest_mode_enabled" in merged:
+            merged["guest_mode_enabled"] = bool(merged["guest_mode_enabled"])
+        for g_bool_key in (
+            "guest_overnight_detection_enabled",
+            "guest_overnight_auto_activate",
+            "guest_ha_user_management_enabled",
+            "guest_mobile_app_management_enabled",
+            "guest_geofence_actions_enabled",
+            "guest_geofence_lock_on_all_away",
+            "guest_geofence_arm_away_on_all_away",
+            "guest_geofence_disarm_on_guest_arrival",
+            "guest_geofence_notify",
+            "guest_dashboard_sync_enabled",
+            "guest_dashboard_hide_when_inactive",
+        ):
+            if g_bool_key in merged:
+                merged[g_bool_key] = bool(merged[g_bool_key])
+        for g_int_key, lo, hi, default_val in (
+            ("guest_mode_auto_off_hours", 0, 720, 0),
+            ("guest_mode_programmed_slot", 1, 250, 9),
+            ("guest_overnight_min_minutes", 5, 240, 20),
+        ):
+            if g_int_key in merged:
+                try:
+                    merged[g_int_key] = max(lo, min(hi, int(float(merged[g_int_key]))))
+                except (ValueError, TypeError):
+                    merged[g_int_key] = default_val
+        for g_list_key in (
+            "guest_overnight_sensors",
+            "guest_mobile_app_entry_ids",
+            "guest_person_entities",
+            "guest_dashboard_allowed_areas",
+            "guest_mode_programmed_locks",
+        ):
+            if g_list_key in merged:
+                raw_g = merged[g_list_key]
+                if isinstance(raw_g, str):
+                    merged[g_list_key] = list(dict.fromkeys(x.strip() for x in raw_g.split(",") if x.strip()))
+                elif isinstance(raw_g, (list, tuple, set)):
+                    merged[g_list_key] = list(dict.fromkeys(str(x).strip() for x in raw_g if str(x).strip()))
+                else:
+                    merged[g_list_key] = []
+        import re as _re_guest
+
+        for g_time_key, default_hhmm in (
+            ("guest_overnight_window_start", "22:00"),
+            ("guest_overnight_window_end", "06:30"),
+        ):
+            if g_time_key in merged:
+                t_val = str(merged[g_time_key] or "").strip()
+                m_hhmm = _re_guest.match(r"^(\d{1,2}):(\d{2})", t_val)
+                if m_hhmm and 0 <= int(m_hhmm.group(1)) <= 23 and 0 <= int(m_hhmm.group(2)) <= 59:
+                    merged[g_time_key] = f"{int(m_hhmm.group(1)):02d}:{int(m_hhmm.group(2)):02d}"
+                else:
+                    merged[g_time_key] = default_hhmm
+        if "guest_mode_auto_off_at" in merged:
+            merged["guest_mode_auto_off_at"] = str(merged["guest_mode_auto_off_at"] or "").strip()
+        if "guest_ha_user_id" in merged:
+            merged["guest_ha_user_id"] = str(merged["guest_ha_user_id"] or "").strip()
+        if "guest_dashboard_url_path" in merged:
+            raw_slug = str(merged["guest_dashboard_url_path"] or "").strip().lower()
+            raw_slug = _re_guest.sub(r"[^a-z0-9_-]+", "-", raw_slug).strip("-_")
+            merged["guest_dashboard_url_path"] = raw_slug or "otis-guest"
+        if "guest_mode_climate_snapshot" in merged and not isinstance(merged["guest_mode_climate_snapshot"], dict):
+            merged["guest_mode_climate_snapshot"] = {}
 
         if "wizard_state" in new_rules and isinstance(new_rules["wizard_state"], dict):
             existing_wiz = dict(self._rules.get("wizard_state") or {})

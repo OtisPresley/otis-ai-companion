@@ -719,6 +719,12 @@ export const modalsMixin = {
               </div>`
             : ""}
 
+          ${canApplyApi
+            ? `<div style="padding: 6px 10px; border-radius: 7px; font-size: 0.72rem; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.32); color: #34d399;">
+                📸 <strong>Auto-snapshot before apply</strong> — Otis saves the previous config (or marks as newly created) so you can 1-click revert from <em>Capabilities → Pre-Apply Snapshots</em>.
+              </div>`
+            : ""}
+
           <pre style="margin: 0; padding: 12px; border-radius: 10px; background: rgba(0, 0, 0, 0.38); border: 1px solid var(--otis-surface-border); color: #e2e8f0; font-size: 0.75rem; line-height: 1.45; overflow: auto; max-height: 320px; white-space: pre-wrap; word-break: break-word;"><code>${this._escapeHtml(m.yaml || "")}</code></pre>
 
           ${m.verifyMessage
@@ -796,23 +802,27 @@ export const modalsMixin = {
           </div>
 
           <!-- Tabs Navigation -->
-          <div style="display: flex; gap: 8px; border-bottom: 1px solid var(--otis-surface-border); padding: 0 0 10px 0; margin-bottom: 16px; overflow-x: auto;">
+          <div id="rules-modal-tabs" style="display: flex; gap: 8px; border-bottom: 1px solid var(--otis-surface-border); padding: 0 0 10px 0; margin-bottom: 16px; overflow-x: auto;">
             <button type="button" class="tab-btn ${activeTab === "wizard" ? "active" : ""}" id="rules-tab-wizard" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap; font-weight: 600; border-color: ${activeTab === "wizard" ? "var(--otis-primary)" : "rgba(14,165,233,0.3)"}; background: ${activeTab === "wizard" ? "var(--otis-primary)" : "rgba(14,165,233,0.1)"}; color: ${activeTab === "wizard" ? "#fff" : "var(--otis-primary)"};">🧙‍♂️ Rules Wizard</button>
             <button type="button" class="tab-btn ${activeTab === "dashboard" ? "active" : ""}" id="rules-tab-dashboard" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap;">📱 Dashboard & Layout</button>
             <button type="button" class="tab-btn ${activeTab === "persona" ? "active" : ""}" id="rules-tab-persona" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap;">🎭 Persona & Tone</button>
             <button type="button" class="tab-btn ${activeTab === "safety" ? "active" : ""}" id="rules-tab-safety" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap;">🛡️ Autonomy & Safety</button>
+            <button type="button" class="tab-btn ${activeTab === "ambient" ? "active" : ""}" id="rules-tab-ambient" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap;">☀️ Lighting & Covers</button>
             <button type="button" class="tab-btn ${activeTab === "voice" ? "active" : ""}" id="rules-tab-voice" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap;">🔊 Voice & Quiet Hours</button>
-            <button type="button" class="tab-btn ${activeTab === "people" ? "active" : ""}" id="rules-tab-people" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap;">👥 People & Pets</button>
+            <button type="button" class="tab-btn ${activeTab === "guest" ? "active" : ""}" id="rules-tab-guest" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap;">👥 Guest Mode</button>
+            <button type="button" class="tab-btn ${activeTab === "people" ? "active" : ""}" id="rules-tab-people" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap;">👤 People & Pets</button>
             <button type="button" class="tab-btn ${activeTab === "instructions" ? "active" : ""}" id="rules-tab-instructions" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap;">📝 Custom Instructions</button>
           </div>
 
           <!-- Tab Content (Scrollable) -->
-          <div style="overflow-y: auto; flex: 1; padding-right: 4px; display: flex; flex-direction: column; gap: 14px;">
+          <div id="rules-modal-scroll" style="overflow-y: auto; flex: 1; padding-right: 4px; display: flex; flex-direction: column; gap: 14px;">
             ${activeTab === "wizard" ? this._renderRulesWizardTab(rules) : ""}
             ${activeTab === "dashboard" ? this._renderRulesDashboardTab(rules) : ""}
             ${activeTab === "persona" ? this._renderRulesPersonaTab(rules) : ""}
             ${activeTab === "safety" ? this._renderRulesSafetyTab(rules) : ""}
+            ${activeTab === "ambient" ? this._renderRulesAmbientTab(rules) : ""}
             ${activeTab === "voice" ? this._renderRulesVoiceTab(rules) : ""}
+            ${activeTab === "guest" ? this._renderRulesGuestTab(rules) : ""}
             ${activeTab === "people" ? this._renderRulesPeopleTab(rules) : ""}
             ${activeTab === "instructions" ? this._renderRulesInstructionsTab(rules) : ""}
           </div>
@@ -1162,6 +1172,665 @@ export const modalsMixin = {
             Configurable system-wide in <em>Settings ➔ Devices &amp; Services ➔ Otis AI Companion ➔ Configure</em>.
           </div>
         </div>
+
+        ${(() => {
+          const lockTopo = this._capabilityMap?.lock_topology || {};
+          const discLocks = Array.isArray(lockTopo.locks) ? lockTopo.locks : [];
+          const supportedCount = Number(lockTopo.supported_locks_count || 0);
+          const alarmoAvail = Boolean(lockTopo.alarmo_available);
+          const fastEnabled = Boolean(rules.fast_unlock_disarm_enabled);
+          const fastNotify = rules.fast_unlock_disarm_notify !== false;
+          const csv = (v) => (Array.isArray(v) ? v.join(", ") : String(v || ""));
+          const liveList = this._lockCodesList || null;
+          const managedCodes = Array.isArray(liveList?.managed_codes)
+            ? liveList.managed_codes
+            : (Array.isArray(lockTopo.managed_codes) ? lockTopo.managed_codes : []);
+          const alarmoUsers = Array.isArray(liveList?.alarmo_users)
+            ? liveList.alarmo_users
+            : (Array.isArray(lockTopo.alarmo_users) ? lockTopo.alarmo_users : []);
+          const perLockCodes = liveList && liveList.locks && typeof liveList.locks === "object" ? liveList.locks : {};
+          const lockCodeRows = [];
+          const seenLockRowKeys = new Set();
+          Object.entries(perLockCodes).forEach(([lockEid, items]) => {
+            (Array.isArray(items) ? items : []).forEach((it) => {
+              const nm = String(it?.name || "").trim();
+              if (!nm) return;
+              const k = nm.toLowerCase();
+              if (!seenLockRowKeys.has(k)) {
+                seenLockRowKeys.add(k);
+                lockCodeRows.push({
+                  name: nm,
+                  code_length: Number(it?.code_length || 0),
+                  sources: [lockEid],
+                  synced_to_alarmo: alarmoUsers.some((u) => String(u?.name || "").trim().toLowerCase() === k),
+                });
+              } else {
+                const existing = lockCodeRows.find((r) => r.name.toLowerCase() === k);
+                if (existing && !existing.sources.includes(lockEid)) existing.sources.push(lockEid);
+                if (existing && !existing.code_length && Number(it?.code_length || 0)) {
+                  existing.code_length = Number(it.code_length);
+                }
+              }
+            });
+          });
+          managedCodes.forEach((mc) => {
+            const nm = String(mc?.name || "").trim();
+            if (!nm) return;
+            const k = nm.toLowerCase();
+            if (!seenLockRowKeys.has(k)) {
+              seenLockRowKeys.add(k);
+              lockCodeRows.push({
+                name: nm,
+                code_length: Number(mc?.code_length || 0),
+                sources: Array.isArray(mc?.locks) ? mc.locks : [],
+                synced_to_alarmo: Boolean(mc?.synced_to_alarmo) || alarmoUsers.some((u) => String(u?.name || "").trim().toLowerCase() === k),
+              });
+            }
+          });
+          alarmoUsers.forEach((u) => {
+            const nm = String(u?.name || "").trim();
+            if (!nm) return;
+            const k = nm.toLowerCase();
+            if (!seenLockRowKeys.has(k)) {
+              seenLockRowKeys.add(k);
+              lockCodeRows.push({
+                name: nm,
+                code_length: Number(u?.code_length || 0),
+                sources: [],
+                synced_to_alarmo: true,
+                alarmo_only: true,
+              });
+            }
+          });
+          const loadingCodes = Boolean(this._loadingLockCodes);
+          const addingCode = Boolean(this._addingLockCode);
+          const deletingCodeName = String(this._deletingLockCodeName || "");
+          const readingPins = Boolean(this._readingSchlagePins);
+          const revealedPins = this._revealedSchlagePins && typeof this._revealedSchlagePins === "object"
+            ? this._revealedSchlagePins
+            : null;
+          const isAdminUser = Boolean(this._hass?.user?.is_admin);
+          const hasSchlageLock = discLocks.some((lk) => String(lk?.backend || "").toLowerCase() === "schlage");
+          return `
+            <div style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary); margin-top: 10px;">🔐 Fast Door-Unlock Disarm &amp; Universal Lock Codes:</div>
+            <label class="rules-setting-row" style="cursor: pointer;">
+              <div>
+                <div class="rules-setting-label">Disarm Alarm on Verified Keypad PIN Unlock</div>
+                <div class="rules-setting-desc">Verified keypad PIN unlocks only — manual thumbturns, physical keys, and mobile app unlocks are always ignored.</div>
+              </div>
+              <input type="checkbox" id="rules-input-fast-unlock-enabled" ${fastEnabled ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+            </label>
+            <label class="rules-setting-row" style="cursor: pointer;">
+              <div>
+                <div class="rules-setting-label">Send Disarm Confirmation Notification</div>
+                <div class="rules-setting-desc">Posts a silent confirmation showing which door and keypad user disarmed the alarm.</div>
+              </div>
+              <input type="checkbox" id="rules-input-fast-unlock-notify" ${fastNotify ? "checked" : ""} style="width: 16px; height: 16px; cursor: pointer;" />
+            </label>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+                <div class="rules-setting-label">Allowed Keypad Users (optional CSV):</div>
+                <input type="text" id="rules-input-fast-unlock-users" value="${this._escapeHtml(csv(rules.fast_unlock_disarm_allowed_users))}" placeholder="Blank = any verified keypad user" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+              <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+                <div class="rules-setting-label">Eligible Locks (optional CSV):</div>
+                <input type="text" id="rules-input-fast-unlock-locks" value="${this._escapeHtml(csv(rules.fast_unlock_disarm_locks))}" placeholder="Blank = all smart locks" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 4px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+            </div>
+
+            <div style="background: rgba(15, 23, 42, 0.35); border: 1px solid var(--otis-surface-border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+                <span style="font-size: 0.78rem; font-weight: 700;">🔐 Discovered Smart Locks (${discLocks.length})</span>
+                <span style="font-size: 0.68rem; padding: 2px 7px; border-radius: 999px; background: ${alarmoAvail ? "rgba(74,222,128,0.16)" : "rgba(148,163,184,0.18)"}; color: ${alarmoAvail ? "#4ade80" : "var(--otis-text-muted)"}; font-weight: 600;">Alarmo: ${alarmoAvail ? "Ready" : "Not detected"}</span>
+              </div>
+              ${discLocks.length > 0
+                ? `<div style="display: flex; flex-direction: column; gap: 5px;">
+                    ${discLocks.map((lk) => {
+                      const st = String(lk.state || "unknown").toLowerCase();
+                      const stColor = st === "locked" ? "#4ade80" : (st === "unlocked" ? "#fbbf24" : "#94a3b8");
+                      const backendLabel = String(lk.backend || "unsupported");
+                      const supported = Boolean(lk.code_management_supported);
+                      return `
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; background: rgba(0,0,0,0.18); border: 1px solid rgba(148,163,184,0.16); border-radius: 6px; padding: 6px 8px;">
+                          <div style="min-width: 0;">
+                            <div style="font-size: 0.75rem; font-weight: 600; color: var(--otis-text);">${this._escapeHtml(lk.name || lk.entity_id)}</div>
+                            <div style="font-size: 0.68rem; color: var(--otis-text-muted); font-family: monospace;">${this._escapeHtml(lk.entity_id)}</div>
+                          </div>
+                          <div style="display: flex; gap: 5px; align-items: center; flex-wrap: wrap;">
+                            <span style="font-size: 0.67rem; padding: 2px 7px; border-radius: 999px; background: rgba(148,163,184,0.14); color: ${stColor}; font-weight: 600;">${this._escapeHtml(st)}</span>
+                            <span style="font-size: 0.67rem; padding: 2px 7px; border-radius: 999px; background: ${supported ? "rgba(56,189,248,0.16)" : "rgba(148,163,184,0.16)"}; color: ${supported ? "#38bdf8" : "var(--otis-text-muted)"}; font-weight: 600;">${this._escapeHtml(backendLabel)}</span>
+                          </div>
+                        </div>
+                      `;
+                    }).join("")}
+                  </div>`
+                : `<div style="font-size: 0.72rem; color: var(--otis-text-muted);">No smart locks discovered yet. Ensure your lock integration is loaded and refresh capabilities.</div>`
+              }
+            </div>
+
+            <div style="background: rgba(0,0,0,0.16); border: 1px solid var(--otis-surface-border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+                <span style="font-size: 0.78rem; font-weight: 700;">Universal Lock Code Quick-Manager (Admin Only)</span>
+                <span style="font-size: 0.7rem; color: var(--otis-text-muted);">${supportedCount} supported lock(s) · Alarmo: ${alarmoAvail ? "Ready" : "Not detected"}</span>
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                <input type="text" id="lock-code-name" placeholder="Code name (e.g. Guest)" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+                <input type="password" id="lock-code-pin" inputmode="numeric" maxlength="8" autocomplete="new-password" placeholder="4–8 digit PIN (never stored)" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+              </div>
+              <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                <label style="display: flex; align-items: center; gap: 6px; font-size: 0.74rem; cursor: pointer;">
+                  <input type="checkbox" id="lock-code-sync-alarmo" ${alarmoAvail ? "checked" : "disabled"} />
+                  <span>Sync with Alarmo</span>
+                </label>
+                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                  <button type="button" class="subview-chip" id="btn-lock-code-add" style="background: var(--otis-primary); color: #fff; font-weight: 600; padding: 5px 12px; border: none; cursor: pointer;" ${addingCode ? "disabled" : ""}>${addingCode ? "⏳ Syncing…" : "+ Add / Sync Code"}</button>
+                  <button type="button" class="btn-toolbar" id="btn-lock-code-list" style="padding: 5px 10px; font-size: 0.73rem; cursor: pointer;" ${loadingCodes ? "disabled" : ""}>${loadingCodes ? "⏳ Refreshing…" : "🔄 Refresh Locks &amp; Alarmo"}</button>
+                  ${isAdminUser && hasSchlageLock ? `<button type="button" class="btn-toolbar" id="btn-lock-code-reveal" style="padding: 5px 10px; font-size: 0.73rem; cursor: pointer;" ${readingPins ? "disabled" : ""}>${readingPins ? "⏳ Reading…" : (revealedPins ? "🙈 Hide PINs" : "👁 Reveal Schlage PINs")}</button>` : ""}
+                </div>
+              </div>
+
+              <div id="lock-codes-list-container" style="margin-top: 2px; border-top: 1px solid rgba(148,163,184,0.16); padding-top: 8px; display: flex; flex-direction: column; gap: 5px;">
+                <div style="font-size: 0.72rem; font-weight: 700; color: var(--otis-text-secondary);">Active Lock Codes &amp; Alarmo Users ${liveList ? "(Live Audited)" : "(Cached Metadata)"}</div>
+                ${lockCodeRows.length > 0
+                  ? lockCodeRows.map((row) => {
+                      const revealedPin = revealedPins ? String(revealedPins[row.name.toLowerCase()] || "") : "";
+                      const isDeletingThis = deletingCodeName === row.name;
+                      return `
+                      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; background: rgba(15,23,42,0.4); border: 1px solid rgba(148,163,184,0.14); border-radius: 6px; padding: 5px 8px;">
+                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                          <span style="font-size: 0.74rem; font-weight: 600; color: var(--otis-text);">${this._escapeHtml(row.name)}</span>
+                          ${revealedPin ? `<span style="font-size: 0.68rem; padding: 1px 7px; border-radius: 999px; background: rgba(56,189,248,0.18); color: #7dd3fc; font-family: monospace; font-weight: 700;">PIN: ${this._escapeHtml(revealedPin)}</span>` : ""}
+                          ${row.code_length > 0 ? `<span style="font-size: 0.66rem; padding: 1px 6px; border-radius: 999px; background: rgba(148,163,184,0.15); color: var(--otis-text-secondary);">${row.code_length}-digit PIN</span>` : ""}
+                          ${row.sources.length > 0 ? `<span style="font-size: 0.66rem; color: var(--otis-text-muted);">${this._escapeHtml(row.sources.join(", "))}</span>` : ""}
+                          ${row.synced_to_alarmo ? `<span style="font-size: 0.65rem; padding: 1px 6px; border-radius: 999px; background: rgba(74,222,128,0.14); color: #4ade80; font-weight: 600;">Alarmo</span>` : ""}
+                          ${row.alarmo_only ? `<span style="font-size: 0.65rem; padding: 1px 6px; border-radius: 999px; background: rgba(251,191,36,0.14); color: #fbbf24;">Alarmo only</span>` : ""}
+                        </div>
+                        <button type="button" class="btn-toolbar btn-lock-code-quick-del" data-code-name="${this._escapeHtml(row.name)}" style="padding: 2px 7px; font-size: 0.67rem; cursor: pointer;" ${isDeletingThis ? "disabled" : ""} title="Delete '${this._escapeHtml(row.name)}' from locks &amp; Alarmo">${isDeletingThis ? "⏳" : "🗑"}</button>
+                      </div>
+                    `;
+                    }).join("")
+                  : `<div style="font-size: 0.71rem; color: var(--otis-text-muted);">Click <strong>🔄 Refresh Locks &amp; Alarmo</strong> to fetch live lock code names and Alarmo user sync status.</div>`
+                }
+                <div style="font-size: 0.69rem; color: var(--otis-text-muted); line-height: 1.35; margin-top: 2px;">
+                  🔒 <strong>Admin Security Note:</strong> Otis's backend, storage, logs, and prompts never store or return raw PIN digits. Clicking <strong>Reveal Schlage PINs</strong> queries Home Assistant's native <code>schlage.get_codes</code> directly in your admin browser and auto-hides after 30 seconds. Alarmo hashes PINs one-way, so <em>Alarmo only</em> users cannot be pushed to locks automatically — enter their name &amp; PIN above and click <strong>+ Add / Sync Code</strong> to sync them.
+                </div>
+              </div>
+            </div>
+          `;
+        })()}
+      </div>
+    `;
+  },
+
+  _renderRulesAmbientTab(rules) {
+    const customProfilesObj =
+      rules.ambient_lighting_custom_profiles &&
+      typeof rules.ambient_lighting_custom_profiles === "object" &&
+      !Array.isArray(rules.ambient_lighting_custom_profiles)
+        ? rules.ambient_lighting_custom_profiles
+        : {};
+    const customProfilesJson = JSON.stringify(customProfilesObj, null, 2);
+    const ambientSummary = this._capabilityMap?.ambient_broker || {};
+    const discoveredLux = Array.isArray(ambientSummary.lux_sensors) ? [...ambientSummary.lux_sensors] : [];
+    Object.values(this._hass?.states || {}).forEach((st) => {
+      const eid = String(st?.entity_id || "");
+      if (!eid.startsWith("sensor.") || discoveredLux.includes(eid)) return;
+      const attrs = st?.attributes || {};
+      const dc = String(attrs.device_class || "").toLowerCase();
+      const unit = String(attrs.unit_of_measurement || "").toLowerCase();
+      if (dc === "illuminance" || unit === "lx" || unit === "lux") discoveredLux.push(eid);
+    });
+    discoveredLux.sort();
+    const luxDatalistHtml = discoveredLux
+      .map((eid) => `<option value="${this._escapeHtml(eid)}"></option>`)
+      .join("");
+    const lightingTriggerMode = String(rules.ambient_lighting_trigger_mode || "sun_elevation").toLowerCase();
+    const coversTriggerMode = String(rules.ambient_covers_trigger_mode || "sun_elevation").toLowerCase();
+    const lightingSchedTargetsCsv = Array.isArray(rules.ambient_schedule_lighting_targets)
+      ? rules.ambient_schedule_lighting_targets.join(", ")
+      : "";
+    const coversSchedTargetsCsv = Array.isArray(rules.ambient_schedule_covers_targets)
+      ? rules.ambient_schedule_covers_targets.join(", ")
+      : "";
+    const lightingSchedProfile = String(rules.ambient_schedule_lighting_profile || "inside_adaptive");
+    const customProfileNames = Object.keys(customProfilesObj);
+    const lightingProfileOptions = ["inside_adaptive", "outside_adaptive", "arrival", "bed_navigation", ...customProfileNames]
+      .filter((v, i, arr) => v && arr.indexOf(v) === i);
+    const coversSchedType = String(rules.ambient_schedule_covers_type || "tilt").toLowerCase();
+    const schedLightingActive = Boolean(ambientSummary.schedule_lighting_active);
+    const schedCoversActive = Boolean(ambientSummary.schedule_covers_active);
+    const schedLightingEnabled = Boolean(rules.ambient_schedule_lighting_enabled);
+    const schedCoversEnabled = Boolean(rules.ambient_schedule_covers_enabled);
+    const fmtTs = (ts) => {
+      if (!ts || !Number.isFinite(Number(ts))) return "never";
+      try {
+        return new Date(Number(ts) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      } catch (_err) {
+        return "recent";
+      }
+    };
+    const inputStyle =
+      "width: 100%; box-sizing: border-box; padding: 5px 6px; margin-top: 3px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);";
+    const renderModeOptions = (selected) =>
+      [
+        ["sun_elevation", "Sun Elevation (default)"],
+        ["time_of_day", "Time of Day Window"],
+        ["hybrid", "Hybrid (Time Clamps + Sun/Lux)"],
+        ["lux", "Illuminance (Lux Sensor)"],
+      ]
+        .map(
+          ([val, label]) =>
+            `<option value="${val}" ${selected === val ? "selected" : ""}>${this._escapeHtml(label)}</option>`
+        )
+        .join("");
+    return `
+      <div style="display: flex; flex-direction: column; gap: 12px;">
+        <datalist id="ambient-lux-sensor-list">${luxDatalistHtml}</datalist>
+        <div style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary);">☀️ Ambient Broker (Adaptive Lighting &amp; Covers):</div>
+        <div style="font-size: 0.74rem; color: var(--otis-text-secondary); line-height: 1.4;">
+          Configure solar elevation, time-of-day clamps, illuminance (lux) triggers, cover glare/tilt targets, and optional autonomous evaluation schedules for <code>otis_ai.ambient_lighting</code> and <code>otis_ai.ambient_covers</code>.
+        </div>
+
+        <div style="font-size: 0.78rem; font-weight: 700; color: var(--otis-text);">Lighting Trigger Mode &amp; Clamps</div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: rgba(0,0,0,0.16); padding: 10px; border-radius: 8px; border: 1px solid var(--otis-surface-border);">
+          <label style="font-size: 0.74rem; grid-column: span 2;">Trigger Mode
+            <select class="rules-ambient-select" data-rule-key="ambient_lighting_trigger_mode" style="${inputStyle}">
+              ${renderModeOptions(lightingTriggerMode)}
+            </select>
+          </label>
+          <label style="font-size: 0.74rem;">Earliest Time (HH:MM)
+            <input type="text" placeholder="e.g. 16:30" class="rules-ambient-text" data-rule-key="ambient_lighting_earliest_time" value="${this._escapeHtml(rules.ambient_lighting_earliest_time || "")}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Latest Time (HH:MM)
+            <input type="text" placeholder="e.g. 20:30" class="rules-ambient-text" data-rule-key="ambient_lighting_latest_time" value="${this._escapeHtml(rules.ambient_lighting_latest_time || "")}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem; grid-column: span 2;">Lux Sensor (optional; auto-discovers if blank)
+            <input type="text" list="ambient-lux-sensor-list" placeholder="sensor.living_room_illuminance" class="rules-ambient-text" data-rule-key="ambient_lighting_lux_sensor" value="${this._escapeHtml(rules.ambient_lighting_lux_sensor || "")}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Lux On Below (lx)
+            <input type="number" step="5" min="0" max="100000" class="rules-ambient-input" data-rule-key="ambient_lighting_lux_on_below" value="${Number(rules.ambient_lighting_lux_on_below ?? 50)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Lux Off Above (lx)
+            <input type="number" step="5" min="0" max="100000" class="rules-ambient-input" data-rule-key="ambient_lighting_lux_off_above" value="${Number(rules.ambient_lighting_lux_off_above ?? 150)}" style="${inputStyle}" />
+          </label>
+        </div>
+
+        <div style="font-size: 0.78rem; font-weight: 700; color: var(--otis-text);">Lighting Sun Elevation Thresholds (°)</div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: rgba(0,0,0,0.16); padding: 10px; border-radius: 8px; border: 1px solid var(--otis-surface-border);">
+          <label style="font-size: 0.74rem;">Inside On Below (°)
+            <input type="number" step="0.5" min="-20" max="45" class="rules-ambient-input" data-rule-key="ambient_lighting_inside_on_below" value="${Number(rules.ambient_lighting_inside_on_below ?? 0)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Inside Off Above (°)
+            <input type="number" step="0.5" min="-20" max="45" class="rules-ambient-input" data-rule-key="ambient_lighting_inside_off_above" value="${Number(rules.ambient_lighting_inside_off_above ?? 5)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Outside On Below (°)
+            <input type="number" step="0.5" min="-20" max="45" class="rules-ambient-input" data-rule-key="ambient_lighting_outside_on_below" value="${Number(rules.ambient_lighting_outside_on_below ?? -1)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Outside Off Above (°)
+            <input type="number" step="0.5" min="-20" max="45" class="rules-ambient-input" data-rule-key="ambient_lighting_outside_off_above" value="${Number(rules.ambient_lighting_outside_off_above ?? 3)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Cloudy Offset (°)
+            <input type="number" step="0.5" min="0" max="15" class="rules-ambient-input" data-rule-key="ambient_lighting_cloudy_offset_deg" value="${Number(rules.ambient_lighting_cloudy_offset_deg ?? 4)}" style="${inputStyle}" />
+          </label>
+          <div style="display: flex; flex-direction: column; justify-content: center; gap: 6px;">
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 0.74rem; cursor: pointer;">
+              <input type="checkbox" class="rules-ambient-toggle" data-rule-key="ambient_lighting_block_in_bed" ${rules.ambient_lighting_block_in_bed !== false ? "checked" : ""} />
+              <span>Block turn-on when in bed</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 0.74rem; cursor: pointer;">
+              <input type="checkbox" class="rules-ambient-toggle" data-rule-key="ambient_lighting_block_quiet_hours" ${rules.ambient_lighting_block_quiet_hours !== false ? "checked" : ""} />
+              <span>Block turn-on in quiet hours</span>
+            </label>
+          </div>
+        </div>
+
+        <div style="font-size: 0.78rem; font-weight: 700; color: var(--otis-text);">Adaptive Covers Trigger &amp; Glare Protection</div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: rgba(0,0,0,0.16); padding: 10px; border-radius: 8px; border: 1px solid var(--otis-surface-border);">
+          <label style="font-size: 0.74rem; grid-column: span 2;">Cover Trigger Mode
+            <select class="rules-ambient-select" data-rule-key="ambient_covers_trigger_mode" style="${inputStyle}">
+              ${renderModeOptions(coversTriggerMode)}
+            </select>
+          </label>
+          <label style="font-size: 0.74rem;">Open Window Start (HH:MM)
+            <input type="text" placeholder="e.g. 07:30" class="rules-ambient-text" data-rule-key="ambient_covers_earliest_time" value="${this._escapeHtml(rules.ambient_covers_earliest_time || "")}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Close Window End (HH:MM)
+            <input type="text" placeholder="e.g. 20:00" class="rules-ambient-text" data-rule-key="ambient_covers_latest_time" value="${this._escapeHtml(rules.ambient_covers_latest_time || "")}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Cover Lux Sensor (optional)
+            <input type="text" list="ambient-lux-sensor-list" placeholder="sensor.window_illuminance" class="rules-ambient-text" data-rule-key="ambient_covers_lux_sensor" value="${this._escapeHtml(rules.ambient_covers_lux_sensor || "")}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Lux Glare Above (lx)
+            <input type="number" step="100" min="100" max="200000" class="rules-ambient-input" data-rule-key="ambient_covers_lux_glare_above" value="${Number(rules.ambient_covers_lux_glare_above ?? 15000)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Cover Deadband (%)
+            <input type="number" step="1" min="0" max="40" class="rules-ambient-input" data-rule-key="ambient_covers_deadband_pct" value="${Number(rules.ambient_covers_deadband_pct ?? 10)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Cover Glare Elev (°)
+            <input type="number" step="1" min="0" max="80" class="rules-ambient-input" data-rule-key="ambient_covers_elevation_threshold" value="${Number(rules.ambient_covers_elevation_threshold ?? 35)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Cover Glare Azimuth (°)
+            <input type="number" step="5" min="0" max="360" class="rules-ambient-input" data-rule-key="ambient_covers_glare_azimuth_max" value="${Number(rules.ambient_covers_glare_azimuth_max ?? 180)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Open Tilt Target (%)
+            <input type="number" step="1" min="0" max="100" class="rules-ambient-input" data-rule-key="ambient_covers_open_tilt" value="${Number(rules.ambient_covers_open_tilt ?? 50)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Glare Tilt Target (%)
+            <input type="number" step="1" min="0" max="100" class="rules-ambient-input" data-rule-key="ambient_covers_glare_tilt" value="${Number(rules.ambient_covers_glare_tilt ?? 75)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem;">Closed Tilt Target (%)
+            <input type="number" step="1" min="0" max="100" class="rules-ambient-input" data-rule-key="ambient_covers_closed_tilt" value="${Number(rules.ambient_covers_closed_tilt ?? 0)}" style="${inputStyle}" />
+          </label>
+        </div>
+
+        <div style="font-size: 0.78rem; font-weight: 700; color: var(--otis-text);">Optional Autonomous Evaluation Schedules</div>
+        <div style="font-size: 0.72rem; color: var(--otis-text-secondary); padding: 7px 9px; border-radius: 7px; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.2);">
+          Lighting timer: <strong style="color: ${schedLightingActive ? "#4ade80" : "var(--otis-text-muted)"};">${schedLightingActive ? "Active" : schedLightingEnabled ? "Waiting for targets" : "Paused"}</strong> (last run: ${this._escapeHtml(fmtTs(ambientSummary.schedule_lighting_last_run))}${ambientSummary.schedule_lighting_phase ? `, phase: ${this._escapeHtml(ambientSummary.schedule_lighting_phase)}` : ""})
+          &nbsp;|&nbsp;
+          Covers timer: <strong style="color: ${schedCoversActive ? "#4ade80" : "var(--otis-text-muted)"};">${schedCoversActive ? "Active" : schedCoversEnabled ? "Waiting for targets" : "Paused"}</strong> (last run: ${this._escapeHtml(fmtTs(ambientSummary.schedule_covers_last_run))})
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: rgba(0,0,0,0.16); padding: 10px; border-radius: 8px; border: 1px solid var(--otis-surface-border);">
+          <label style="display: flex; align-items: center; gap: 6px; font-size: 0.74rem; cursor: pointer; grid-column: span 2;">
+            <input type="checkbox" class="rules-ambient-toggle" data-rule-key="ambient_schedule_lighting_enabled" ${schedLightingEnabled ? "checked" : ""} />
+            <span>Enable autonomous adaptive lighting schedule (phase-transition anti-fight)</span>
+          </label>
+          <label style="font-size: 0.74rem;">Lighting Profile
+            <select class="rules-ambient-select" data-rule-key="ambient_schedule_lighting_profile" style="${inputStyle}">
+              ${lightingProfileOptions.map((p) => `<option value="${this._escapeHtml(p)}" ${lightingSchedProfile === p ? "selected" : ""}>${this._escapeHtml(p)}</option>`).join("")}
+            </select>
+          </label>
+          <label style="font-size: 0.74rem;">Lighting Interval (min)
+            <input type="number" step="1" min="1" max="60" class="rules-ambient-input" data-rule-key="ambient_schedule_lighting_interval_minutes" value="${Number(rules.ambient_schedule_lighting_interval_minutes ?? 5)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem; grid-column: span 2;">Target Lights (comma-separated <code>light.*</code> entity IDs)
+            <input type="text" placeholder="light.living_room, light.foyer" class="rules-ambient-csv" data-rule-key="ambient_schedule_lighting_targets" value="${this._escapeHtml(lightingSchedTargetsCsv)}" style="${inputStyle}" />
+          </label>
+
+          <label style="display: flex; align-items: center; gap: 6px; font-size: 0.74rem; cursor: pointer; grid-column: span 2; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--otis-surface-border);">
+            <input type="checkbox" class="rules-ambient-toggle" data-rule-key="ambient_schedule_covers_enabled" ${schedCoversEnabled ? "checked" : ""} />
+            <span>Enable autonomous glare-aware covers schedule (deadband protected)</span>
+          </label>
+          <label style="font-size: 0.74rem;">Cover Control Type
+            <select class="rules-ambient-select" data-rule-key="ambient_schedule_covers_type" style="${inputStyle}">
+              <option value="tilt" ${coversSchedType === "tilt" ? "selected" : ""}>Tilt</option>
+              <option value="position" ${coversSchedType === "position" ? "selected" : ""}>Position</option>
+            </select>
+          </label>
+          <label style="font-size: 0.74rem;">Covers Interval (min)
+            <input type="number" step="1" min="1" max="60" class="rules-ambient-input" data-rule-key="ambient_schedule_covers_interval_minutes" value="${Number(rules.ambient_schedule_covers_interval_minutes ?? 10)}" style="${inputStyle}" />
+          </label>
+          <label style="font-size: 0.74rem; grid-column: span 2;">Target Covers (comma-separated <code>cover.*</code> entity IDs)
+            <input type="text" placeholder="cover.study_blinds, cover.living_room_shades" class="rules-ambient-csv" data-rule-key="ambient_schedule_covers_targets" value="${this._escapeHtml(coversSchedTargetsCsv)}" style="${inputStyle}" />
+          </label>
+        </div>
+
+        <div style="font-size: 0.78rem; font-weight: 700; color: var(--otis-text);">Custom Lighting Profiles (JSON)</div>
+        <div style="font-size: 0.72rem; color: var(--otis-text-secondary);">
+          Define named overrides for <code>otis_ai.ambient_lighting</code> (e.g. <code>{"cinema": {"sun_on_below": 12, "sun_off_above": 15, "trigger_mode": "hybrid", "earliest_time": "17:00", "latest_time": "21:00"}}</code>).
+        </div>
+        <textarea id="rules-input-ambient-custom-profiles" rows="5" placeholder='{\n  "cinema": {\n    "sun_on_below": 12,\n    "sun_off_above": 15,\n    "block_when_in_bed": false,\n    "block_during_quiet_hours": false\n  }\n}' style="width: 100%; box-sizing: border-box; font-family: monospace; font-size: 0.74rem; padding: 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border); resize: vertical;">${this._escapeHtml(customProfilesJson)}</textarea>
+      </div>
+    `;
+  },
+
+  _renderRulesGuestTab(rules) {
+    const gm = this._capabilityMap?.guest_mode || {};
+    const ov = gm.overnight_detection || {};
+    const ac = gm.accounts || {};
+    const gf = gm.geofence || {};
+    const gfSnap = gf.snapshot || {};
+    const ds = gm.dashboard_sync || {};
+
+    const isActive =
+      this._hass?.states?.["switch.otis_guest_mode"]?.state === "on" ||
+      Boolean(gm.active || rules.guest_mode_enabled);
+    const overnightEnabled = rules.guest_overnight_detection_enabled !== false;
+    const overnightAutoActivate = Boolean(rules.guest_overnight_auto_activate);
+    const overnightStart = rules.guest_overnight_window_start || "22:00";
+    const overnightEnd = rules.guest_overnight_window_end || "06:30";
+    const overnightMinMins = Number(rules.guest_overnight_min_minutes || 20);
+    const overnightSensorsCsv = Array.isArray(rules.guest_overnight_sensors) ? rules.guest_overnight_sensors.join(", ") : "";
+    const discoveredSensors = Array.isArray(ov.sensors) ? ov.sensors : [];
+
+    const haUserMgmt = rules.guest_ha_user_management_enabled !== false;
+    const selectedUserId = String(rules.guest_ha_user_id || "");
+    const eligibleUsers = Array.isArray(ac.eligible_users) ? ac.eligible_users : [];
+    const mobileMgmt = rules.guest_mobile_app_management_enabled !== false;
+    const selectedMobileIds = Array.isArray(rules.guest_mobile_app_entry_ids) ? rules.guest_mobile_app_entry_ids : [];
+    const discoveredMobileApps = Array.isArray(ac.mobile_apps) ? ac.mobile_apps : [];
+
+    const geofenceEnabled = rules.guest_geofence_actions_enabled !== false;
+    const selectedGuestPersons = Array.isArray(rules.guest_person_entities) ? rules.guest_person_entities : [];
+    const allPersons = Object.values(this._hass?.states || {}).filter((st) => st?.entity_id?.startsWith("person."));
+    const lockAllAway = rules.guest_geofence_lock_on_all_away !== false;
+    const armAllAway = Boolean(rules.guest_geofence_arm_away_on_all_away);
+    const disarmOnArrival = Boolean(rules.guest_geofence_disarm_on_guest_arrival);
+    const geoNotify = rules.guest_geofence_notify !== false;
+
+    const dashSyncEnabled = rules.guest_dashboard_sync_enabled !== false;
+    const dashHideInactive = rules.guest_dashboard_hide_when_inactive !== false;
+    const dashUrlPath = String(rules.guest_dashboard_url_path || ds.url_path || "otis-guest");
+    const allowedAreaList = Array.isArray(rules.guest_dashboard_allowed_areas) ? rules.guest_dashboard_allowed_areas : [];
+    const allAreasMap = this._capabilityMap?.areas || {};
+    const allAreas = Object.entries(allAreasMap).map(([id, info]) => ({
+      id,
+      name: typeof info === "object" ? info?.name || id : String(info || id),
+    }));
+
+    return `
+      <div style="display: flex; flex-direction: column; gap: 14px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border-radius: 8px; background: rgba(15,23,42,0.45); border: 1px solid ${isActive ? "rgba(16,185,129,0.5)" : "var(--otis-surface-border)"};">
+          <div style="display: flex; flex-direction: column; gap: 2px;">
+            <div style="font-size: 0.84rem; font-weight: 700; color: ${isActive ? "#34d399" : "var(--otis-text)"};">
+              👥 Guest Mode: ${isActive ? "ACTIVE" : "INACTIVE"}
+            </div>
+            <div style="font-size: 0.7rem; color: var(--otis-text-muted);">
+              ${ov.detected ? "🌙 Overnight occupancy detected · " : ""}Residents home: ${(gfSnap.residents_home || []).length} · Guests home: ${(gfSnap.guests_home || []).length}${(gfSnap.guests_unknown || []).length ? ` (${(gfSnap.guests_unknown || []).length} inactive)` : ""}
+              ${gm.auto_off_at ? ` · Auto-off: ${this._escapeHtml(gm.auto_off_at)}` : ""}
+            </div>
+          </div>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <button type="button" class="btn-toolbar" id="btn-guest-tab-toggle" style="padding: 5px 10px; font-size: 0.72rem; ${isActive ? "color: #f87171; border-color: rgba(248,113,113,0.45);" : "color: #34d399; border-color: rgba(52,211,153,0.45);"}">
+              ${isActive ? "Deactivate" : "Activate"}
+            </button>
+            <button type="button" class="btn-toolbar btn-guest-sync-dash" data-direction="admin_to_guest" style="padding: 5px 10px; font-size: 0.72rem;">↻ Admin → Guest</button>
+            <button type="button" class="btn-toolbar btn-guest-sync-dash" data-direction="guest_to_admin" style="padding: 5px 10px; font-size: 0.72rem;">↺ Guest → Admin</button>
+          </div>
+        </div>
+
+        <div style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary);">🌙 Overnight Guest Room Occupancy Detection</div>
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Enable Overnight Occupancy Detection</div>
+            <div class="rules-setting-desc">Monitors guest-room presence, bed, and person-classified sensors during sleeping hours (generic camera motion/vehicle/pet sensors are automatically ignored).</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-overnight-enabled" ${overnightEnabled ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Auto-Activate Guest Mode on Confirmation</div>
+            <div class="rules-setting-desc">When off, Otis alerts admins and posts a Proactive Feed suggestion instead of turning Guest Mode on automatically.</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-overnight-auto-activate" ${overnightAutoActivate ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;">
+          <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+            <div class="rules-setting-label">Window Start</div>
+            <input type="time" id="rules-input-guest-overnight-start" value="${this._escapeHtml(overnightStart)}" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+          </div>
+          <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+            <div class="rules-setting-label">Window End</div>
+            <input type="time" id="rules-input-guest-overnight-end" value="${this._escapeHtml(overnightEnd)}" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+          </div>
+          <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start;">
+            <div class="rules-setting-label">Min Minutes</div>
+            <input type="number" id="rules-input-guest-overnight-min-mins" min="5" max="240" value="${overnightMinMins}" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+          </div>
+        </div>
+        <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start; gap: 6px;">
+          <div class="rules-setting-label">Override Overnight Sensors (optional CSV)</div>
+          <input type="text" id="rules-input-guest-overnight-sensors" value="${this._escapeHtml(overnightSensorsCsv)}" placeholder="Auto-discovered if blank (e.g. binary_sensor.guest_room_presence)" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+          ${discoveredSensors.length > 0
+            ? `<div style="display: flex; flex-wrap: wrap; gap: 5px;">${discoveredSensors.map((s) => `<span class="topo-tag">${this._escapeHtml(s.name || s.entity_id)} (${this._escapeHtml(s.state || "unknown")})</span>`).join("")}</div>`
+            : `<div style="font-size: 0.7rem; color: var(--otis-text-muted);">No guest-room sensors auto-discovered yet.</div>`}
+        </div>
+
+        <div style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary); margin-top: 4px;">🔑 HA Guest User &amp; Guest Mobile App</div>
+        <div style="font-size: 0.71rem; color: var(--otis-text-muted);">Owner, admin, and system-generated accounts (and their mobile apps) are strictly protected and never shown or disabled here.</div>
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Enable/Disable HA Guest User with Guest Mode</div>
+            <div class="rules-setting-desc">Sets the selected non-admin HA user active when Guest Mode turns ON and inactive when OFF.</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-ha-user-mgmt" ${haUserMgmt ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+        <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start; gap: 6px;">
+          <div class="rules-setting-label">Target Guest HA User</div>
+          <select id="rules-input-guest-ha-user-id" style="width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);">
+            <option value="" ${!selectedUserId ? "selected" : ""}>Auto-match single "Guest" user</option>
+            ${eligibleUsers.map((u) => `<option value="${this._escapeHtml(u.user_id)}" ${selectedUserId === u.user_id ? "selected" : ""}>${this._escapeHtml(u.name)} (${u.is_active ? "Active" : "Inactive"}${u.auto_matched ? " · Auto" : ""})</option>`).join("")}
+          </select>
+        </div>
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Enable/Disable Guest Mobile App Entry</div>
+            <div class="rules-setting-desc">Disables selected non-admin <code>mobile_app</code> config entries when Guest Mode ends and re-enables them during visits.</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-mobile-mgmt" ${mobileMgmt ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+        ${discoveredMobileApps.length > 0
+          ? (() => {
+              const primaryApps = discoveredMobileApps.filter(
+                (m) => m.category === "guest" || m.auto_matched || selectedMobileIds.includes(m.entry_id)
+              );
+              const otherApps = discoveredMobileApps.filter(
+                (m) => !(m.category === "guest" || m.auto_matched || selectedMobileIds.includes(m.entry_id))
+              );
+              const renderAppRow = (m) => `
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 0.76rem; cursor: pointer;">
+                  <input type="checkbox" class="rules-guest-mobile-chk" value="${this._escapeHtml(m.entry_id)}" ${selectedMobileIds.includes(m.entry_id) ? "checked" : ""} />
+                  <span>${this._escapeHtml(m.title)} (${m.is_enabled ? "Enabled" : "Disabled"}${m.auto_matched ? " · Auto" : ""}${m.category === "kiosk" ? " · Kiosk/Tablet" : ""})</span>
+                </label>
+              `;
+              return `<div class="rules-setting-row" style="flex-direction: column; align-items: flex-start; gap: 6px;">
+                <div class="rules-setting-label">Eligible Guest Mobile Apps</div>
+                ${primaryApps.length > 0
+                  ? primaryApps.map(renderAppRow).join("")
+                  : `<div style="font-size: 0.72rem; color: var(--otis-text-muted);">No guest-matched mobile_app entries found.</div>`}
+                ${otherApps.length > 0
+                  ? `<details style="width: 100%; margin-top: 2px;">
+                      <summary style="font-size: 0.72rem; color: var(--otis-text-muted); cursor: pointer;">Show other non-admin devices (Advanced · ${otherApps.length})</summary>
+                      <div style="display: flex; flex-direction: column; gap: 4px; margin-top: 6px; padding-left: 4px;">
+                        ${otherApps.map(renderAppRow).join("")}
+                      </div>
+                    </details>`
+                  : ""}
+              </div>`;
+            })()
+          : `<div style="font-size: 0.7rem; color: var(--otis-text-muted);">No eligible non-admin mobile_app entries discovered.</div>`}
+
+        <div style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary); margin-top: 4px;">📍 Geofencing-Aware Alarm &amp; Lock Actions</div>
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Enable Geofencing-Aware Actions</div>
+            <div class="rules-setting-desc">Suppresses Armed Away when residents leave while guests stay home, and secures the house when everyone is away.</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-geofence-enabled" ${geofenceEnabled ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+        ${(() => {
+          const profiles = rules.person_profiles || {};
+          const filteredPersons = allPersons.filter((p) => {
+            const eid = String(p.entity_id || "");
+            const pid = eid.split(".").slice(1).join(".").toLowerCase();
+            if (selectedGuestPersons.includes(eid)) return true;
+            const prof = profiles[eid] || profiles[pid] || {};
+            const pType = String(prof.entity_type || "").toLowerCase();
+            if (pType === "pet" || pType === "ignored") return false;
+            const hay = `${eid} ${p.attributes?.friendly_name || ""}`.toLowerCase();
+            if (/\b(kitchen|theater|tablet|kiosk|wall|panel)\b/.test(hay)) return false;
+            return true;
+          });
+          if (!filteredPersons.length) return "";
+          return `<div class="rules-setting-row" style="flex-direction: column; align-items: flex-start; gap: 4px;">
+              <div class="rules-setting-label">Guest Person Entities (optional override)</div>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                ${filteredPersons.map((p) => {
+                  const eid = p.entity_id;
+                  const fname = p.attributes?.friendly_name || eid;
+                  const isAutoGuest = /\bguest\b/i.test(`${eid} ${fname}`);
+                  return `<label style="display: flex; align-items: center; gap: 5px; font-size: 0.75rem; cursor: pointer;">
+                    <input type="checkbox" class="rules-guest-person-chk" value="${this._escapeHtml(eid)}" ${selectedGuestPersons.includes(eid) ? "checked" : ""} />
+                    <span>${this._escapeHtml(fname)}${isAutoGuest ? " (Auto)" : ""}</span>
+                  </label>`;
+                }).join("")}
+              </div>
+            </div>`;
+        })()}
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Auto-Lock When Everyone Is Away</div>
+            <div class="rules-setting-desc">Locks unlocked deadbolts only when both residents and guests have left.</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-geo-lock-away" ${lockAllAway ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Arm Away When Everyone Is Away</div>
+            <div class="rules-setting-desc">Arms disarmed alarm panels to Armed Away when both residents and guests leave (suppressed if a guest is still home).</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-geo-arm-away" ${armAllAway ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Disarm Alarm on Guest Arrival (Opt-In)</div>
+            <div class="rules-setting-desc">Disarms only <code>armed_away</code> or <code>pending</code> (never <code>triggered</code>). GPS arrival never auto-unlocks deadbolts — keypad PIN is recommended.</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-geo-disarm-arrival" ${disarmOnArrival ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Notify Admins on Guest Geofence Events</div>
+            <div class="rules-setting-desc">Sends admin notifications for guest arrivals, away-arm suppressions, and all-away lock/arm actions.</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-geo-notify" ${geoNotify ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+
+        <div style="font-size: 0.82rem; font-weight: 700; color: var(--otis-primary); margin-top: 4px;">🖥️ Guest ↔ Admin Dashboard Sync</div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+          <button type="button" class="btn-toolbar btn-guest-sync-dash" data-direction="admin_to_guest" style="padding: 6px 12px; font-size: 0.74rem; color: var(--otis-primary); border-color: var(--otis-primary); font-weight: 600;">↻ Sync Guest Dashboard (Admin → Guest)</button>
+          <button type="button" class="btn-toolbar btn-guest-sync-dash" data-direction="guest_to_admin" style="padding: 6px 12px; font-size: 0.74rem;">↺ Sync Room Layout (Guest → Admin)</button>
+        </div>
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Enable Guest Dashboard Sync</div>
+            <div class="rules-setting-desc">Maintains a privacy-hardened guest dashboard (strips alarms, cameras, locks, people, scripts, and private areas) synced with your Admin theme and rooms.</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-dash-sync" ${dashSyncEnabled ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+        <label class="rules-setting-row" style="cursor: pointer;">
+          <div>
+            <div class="rules-setting-label">Hide Guest Dashboard from Sidebar When Inactive</div>
+            <div class="rules-setting-desc">Shows the guest dashboard in the sidebar when Guest Mode is ON and hides it automatically when OFF.</div>
+          </div>
+          <input type="checkbox" id="rules-input-guest-dash-hide" ${dashHideInactive ? "checked" : ""} style="width: 18px; height: 18px; cursor: pointer;" />
+        </label>
+        <div class="rules-setting-row" style="flex-direction: column; align-items: flex-start; gap: 6px;">
+          <div class="rules-setting-label">Guest Dashboard URL Path</div>
+          <input type="text" id="rules-input-guest-dash-url" value="${this._escapeHtml(dashUrlPath)}" placeholder="otis-guest" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; background: var(--otis-surface); color: var(--otis-text); border: 1px solid var(--otis-surface-border);" />
+        </div>
+        ${allAreas.length > 0
+          ? `<div class="rules-setting-row" style="flex-direction: column; align-items: flex-start; gap: 4px;">
+              <div class="rules-setting-label">Allowed Guest Dashboard Areas (blank = auto common/guest areas)</div>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; max-height: 110px; overflow-y: auto;">
+                ${allAreas.map((a) => `
+                  <label style="display: flex; align-items: center; gap: 5px; font-size: 0.74rem; cursor: pointer;">
+                    <input type="checkbox" class="rules-guest-area-chk" value="${this._escapeHtml(a.id)}" ${allowedAreaList.includes(a.id) ? "checked" : ""} />
+                    <span>${this._escapeHtml(a.name)}</span>
+                  </label>
+                `).join("")}
+              </div>
+            </div>`
+          : ""}
       </div>
     `;
   },
@@ -1367,6 +2036,7 @@ export const modalsMixin = {
             ["notification_intake_updates", "Updates"],
             ["notification_intake_integrations", "Integrations"],
             ["notification_intake_recorder", "Recorder / DB"],
+            ["notification_intake_alarm_triggered", "Alarm Triggered"],
           ];
           const annEnabled = rules.announcements_enabled !== false;
           const annRestore = rules.announcement_restore_state !== false;
@@ -1979,11 +2649,27 @@ export const modalsMixin = {
               </div>
               <div style="display: flex; flex-direction: column; gap: 8px;">
 
+                ${(() => {
+                  const discMap = this._capabilityMap?.conversation_agents_discovery || {};
+                  const discForDomain = (dom) =>
+                    Object.values(discMap).find((d) => d && String(d.domain || "").toLowerCase() === dom) || null;
+                  const liveModelNote = (dom, fallbackText) => {
+                    const entry = discForDomain(dom);
+                    if (!entry) return fallbackText;
+                    const recId = entry.recommended_model?.id || "";
+                    const curId = entry.current_model || "";
+                    const parts = [];
+                    if (curId) parts.push(`Current: <code>${this._escapeHtml(curId)}</code>`);
+                    if (recId) parts.push(`Top live option: <code>${this._escapeHtml(recId)}</code>`);
+                    if (entry.model_count > 0) parts.push(`${Number(entry.model_count)} discovered via ${this._escapeHtml(entry.source_label || "live API")}`);
+                    return parts.length > 0 ? `${fallbackText} <br><strong>Live discovery:</strong> ${parts.join(" • ")}.` : fallbackText;
+                  };
+                  return `
                 <!-- Anthropic Claude -->
                 <div style="padding: 10px 14px; background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 10px; border-left: 3px solid #10b981;">
                   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; flex-wrap: wrap; gap: 6px;">
                     <span class="failover-agent-name" data-domain="anthropic" style="font-weight: 700; font-size: 0.84rem; color: #10b981; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;" title="Click to add Anthropic integration">
-                      🏆 Anthropic Claude (Claude 3.7 / 3.5 Sonnet &amp; Haiku) ↗
+                      🏆 Anthropic Claude ↗
                     </span>
                     <div style="display: flex; align-items: center; gap: 6px;">
                       <span style="font-size: 0.66rem; font-weight: 700; padding: 2px 8px; border-radius: 10px; background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.4);">PAID PRIORITY #1</span>
@@ -1993,7 +2679,7 @@ export const modalsMixin = {
                     </div>
                   </div>
                   <div style="font-size: 0.74rem; color: var(--otis-text-muted); line-height: 1.4;">
-                    Best-in-class Home Assistant YAML synthesis, zero hallucination adherence, and 200K context window. Always routed first when configured.
+                    ${liveModelNote("anthropic", "Best-in-class Home Assistant YAML synthesis, tool calling, and large context window. Always routed first when configured.")}
                   </div>
                 </div>
 
@@ -2001,7 +2687,7 @@ export const modalsMixin = {
                 <div style="padding: 10px 14px; background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 10px; border-left: 3px solid #a855f7;">
                   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; flex-wrap: wrap; gap: 6px;">
                     <span class="failover-agent-name" data-domain="openai_conversation" style="font-weight: 700; font-size: 0.84rem; color: #c084fc; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;" title="Click to add OpenAI Conversation integration">
-                      🤖 OpenAI (GPT-4o / GPT-4o-mini) ↗
+                      🤖 OpenAI Conversation ↗
                     </span>
                     <div style="display: flex; align-items: center; gap: 6px;">
                       <span style="font-size: 0.66rem; font-weight: 700; padding: 2px 8px; border-radius: 10px; background: rgba(168, 85, 247, 0.2); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.4);">PAID MICRO-COST</span>
@@ -2011,7 +2697,7 @@ export const modalsMixin = {
                     </div>
                   </div>
                   <div style="font-size: 0.74rem; color: var(--otis-text-muted); line-height: 1.4;">
-                    High-reliability Paid API with fast tool execution and huge context window (~$0.15 / 1M tokens on <code>gpt-4o-mini</code>). Automatically prioritized ahead of free tiers.
+                    ${liveModelNote("openai_conversation", "High-reliability paid API with fast tool execution and large context window. Automatically prioritized ahead of free tiers.")}
                   </div>
                 </div>
 
@@ -2019,7 +2705,7 @@ export const modalsMixin = {
                 <div style="padding: 10px 14px; background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 10px; border-left: 3px solid #38bdf8;">
                   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; flex-wrap: wrap; gap: 6px;">
                     <span class="failover-agent-name" data-domain="open_router" style="font-weight: 700; font-size: 0.84rem; color: #38bdf8; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;" title="Click to add OpenRouter integration">
-                      🔀 OpenRouter (Paid Credits vs. Free Router) ↗
+                      🔀 OpenRouter (Paid Models vs. Free Router) ↗
                     </span>
                     <div style="display: flex; align-items: center; gap: 6px;">
                       <span style="font-size: 0.66rem; font-weight: 700; padding: 2px 8px; border-radius: 10px; background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4);">USE PAID MODELS ONLY</span>
@@ -2029,7 +2715,7 @@ export const modalsMixin = {
                     </div>
                   </div>
                   <div style="font-size: 0.74rem; color: var(--otis-text-muted); line-height: 1.4;">
-                    <strong>Paid Models Recommended:</strong> Selecting paid models (e.g. <code>anthropic/claude-3.5-sonnet</code>, <code>openai/gpt-4o-mini</code>, <code>x-ai/grok-3</code>) gives you Priority 1 routing. <strong style="color: #f87171;">Avoid <code>openrouter/free</code> (Free Models Router):</strong> Free community models suffer from 20–45s queue delays, leaked DSML tags, and frequent rate limits (automatically demoted behind Local LLM).
+                    ${liveModelNote("open_router", "<strong>Paid concrete models</strong> receive Priority 1 routing. <strong style=\"color: #f87171;\">Avoid <code>openrouter/free</code>:</strong> free community queues suffer high latency and rate limits.")}
                   </div>
                 </div>
 
@@ -2047,9 +2733,11 @@ export const modalsMixin = {
                     </div>
                   </div>
                   <div style="font-size: 0.74rem; color: var(--otis-text-muted); line-height: 1.4;">
-                    Fast and capable with large 1M token context, but the <strong>Google AI Studio Free Tier is frequently congested (<code>RESOURCE_EXHAUSTED</code> / HTTP 429 / 503)</strong>. Use <code>models/gemini-3.5-flash-lite</code> or enable Pay-As-You-Go billing in Google AI Studio for reliable uptime.
+                    ${liveModelNote("google_generative_ai_conversation", "Fast with a large context window, though the free tier can return <code>RESOURCE_EXHAUSTED</code> (429/503). Enable Pay-As-You-Go billing in Google AI Studio for reliable uptime.")}
                   </div>
                 </div>
+                  `;
+                })()}
 
                 <!-- Ollama Local LLM -->
                 <div style="padding: 10px 14px; background: var(--otis-surface); border: 1px solid var(--otis-surface-border); border-radius: 10px; border-left: 3px solid #10b981;">
@@ -2232,7 +2920,6 @@ export const modalsMixin = {
       const ha = document.querySelector("home-assistant");
       if (ha) {
         ha.dispatchEvent(setthemeEvent);
-        ha.dispatchEvent(new CustomEvent("settheme", { detail: themeKey, bubbles: true, composed: true }));
       }
 
       // 4. Update localStorage if HA tracks selected theme
@@ -2249,6 +2936,291 @@ export const modalsMixin = {
     }
   },
 
+  _renderLightingEffectsModal() {
+    const isAdmin = Boolean(this._hass?.user?.is_admin || this._hass?.user?.is_owner);
+    const fx = this._capabilityMap?.lighting_effects || {};
+    const caps = fx.capabilities || {};
+    const lights = Array.isArray(caps.lights) ? caps.lights : [];
+    const areasObj = caps.areas && typeof caps.areas === "object" ? caps.areas : {};
+    const areaList = Object.values(areasObj)
+      .filter((a) => a && a.area_id)
+      .sort((a, b) => String(a.area_name || a.area_id).localeCompare(String(b.area_name || b.area_id)));
+    const presets = Array.isArray(fx.presets) ? fx.presets : [];
+    const customEffects = Array.isArray(fx.custom_effects) ? fx.custom_effects : [];
+    const activeRuns = Array.isArray(fx.active_runs) ? fx.active_runs : [];
+    const selectedArea = String(this._lightingSelectedArea || "");
+    const selectedEntities = Array.isArray(this._lightingSelectedEntities) ? this._lightingSelectedEntities : [];
+    const engineMode = String(this._lightingEngineMode || "auto");
+    const briVal = Number.isFinite(Number(this._lightingBrightness)) ? Math.max(5, Math.min(100, Number(this._lightingBrightness))) : 80;
+    const speedVal = String(this._lightingSpeed || "medium");
+    const showAllLights = Boolean(this._lightingShowAllLights);
+    const seasonalToday = fx.seasonal_today || null;
+
+    const eligibleLights = lights.filter((l) => {
+      if (l.is_indicator || l.is_group) return false;
+      if (showAllLights) return l.effect_capable || l.supports_color_temp || l.supports_brightness;
+      return Boolean(l.effect_capable ?? (l.supports_color || (l.supports_native_effects && l.effect_list?.length)));
+    });
+    const eligibleAreaIds = new Set(eligibleLights.map((l) => String(l.area_id || "")).filter(Boolean));
+    const visibleAreas = areaList.filter((a) => eligibleAreaIds.has(String(a.area_id)));
+
+    const filteredLights = selectedArea
+      ? eligibleLights.filter((l) => String(l.area_id || "") === selectedArea)
+      : eligibleLights;
+    const nativeLights = filteredLights.filter((l) => Array.isArray(l.effect_list) && l.effect_list.length > 0);
+    const capableTotal = lights.filter((l) => !l.is_indicator && !l.is_group && Boolean(l.effect_capable ?? (l.supports_color || (l.supports_native_effects && l.effect_list?.length)))).length;
+
+    const tierBadge = (l) => {
+      if (l.capability_tier === "strip_with_effects") return "🌈 Effects";
+      if (l.capability_tier === "rgb_color") return "🎨 RGB";
+      if (l.capability_tier === "tunable_white") return "🌡️ Tunable";
+      if (l.capability_tier === "dimmable") return "☀️ Dim";
+      return "💡 On/Off";
+    };
+
+    const renderSwatches = (palette) =>
+      (Array.isArray(palette) ? palette : [])
+        .slice(0, 6)
+        .map((c) => {
+          const safe = this._safeCssColor(c, "#38bdf8");
+          return `<span class="theme-swatch" style="background: ${safe};" title="${this._escapeHtml(String(c))}"></span>`;
+        })
+        .join("");
+
+    return `
+      <div class="modal-overlay" id="lighting-modal-backdrop">
+        <div class="modal-card" style="max-width: 720px; max-height: calc(100vh - 48px); display: flex; flex-direction: column;">
+          <div class="modal-header">
+            <div>
+              <div class="modal-title">
+                <span>✨</span>
+                <span>Dynamic AI Lighting Effects Studio</span>
+              </div>
+              <div class="modal-subtitle">
+                Capability-aware multi-strip wave sequencer &amp; native effect launcher • ${capableTotal} effect-capable lights (${Number(caps.summary?.native_effect_lights || 0)} native effect strips)
+              </div>
+            </div>
+            <button type="button" class="modal-close-btn" id="lighting-modal-close-btn">✕</button>
+          </div>
+
+          <div style="overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px;">
+            ${activeRuns.length > 0
+              ? `
+              <div class="lighting-active-banner">
+                <div style="display: flex; flex-direction: column; gap: 2px;">
+                  <strong style="font-size: 0.8rem; color: #34d399;">● ${activeRuns.length} Active Effect${activeRuns.length === 1 ? "" : "s"} Running</strong>
+                  <span style="font-size: 0.72rem; color: var(--otis-text-muted);">
+                    ${activeRuns.map((r) => `${this._escapeHtml(r.name || r.effect_id)} (${(r.target_entity_ids || []).length} lights)`).join(" • ")}
+                  </span>
+                </div>
+                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                  <button type="button" class="btn-toolbar btn-stop-lighting-run" data-run-id="" style="padding: 4px 10px; font-size: 0.74rem;">⏹ Stop All</button>
+                  <button type="button" class="btn-toolbar btn-turnoff-lighting-run" data-run-id="" style="padding: 4px 10px; font-size: 0.74rem; color: #f87171; border-color: rgba(248,113,113,0.45);">⏻ Stop &amp; Turn Off</button>
+                  <button type="button" class="btn-toolbar btn-restore-lighting-run" data-run-id="" style="padding: 4px 10px; font-size: 0.74rem; color: #fbbf24; border-color: rgba(251,191,36,0.45);">↩️ Stop &amp; Restore</button>
+                </div>
+              </div>`
+              : ""}
+
+            <!-- Target Scope & Playback Controls -->
+            <div class="guide-box" style="display: flex; flex-direction: column; gap: 8px;">
+              <div class="lighting-controls-row">
+                <label class="lighting-ctrl-field">
+                  <span>Area Scope</span>
+                  <select id="lighting-area-select" class="lighting-select">
+                    <option value="" ${selectedArea === "" ? "selected" : ""}>All Color / Effect Lights (${capableTotal})</option>
+                    ${visibleAreas
+                      .map(
+                        (a) =>
+                          `<option value="${this._escapeHtml(a.area_id)}" ${selectedArea === String(a.area_id) ? "selected" : ""}>${this._escapeHtml(a.area_name || a.area_id)} (${Number(a.effect_capable_lights ?? a.total_lights ?? 0)})</option>`
+                      )
+                      .join("")}
+                  </select>
+                </label>
+                <label class="lighting-ctrl-field">
+                  <span>Engine</span>
+                  <select id="lighting-engine-select" class="lighting-select">
+                    <option value="auto" ${engineMode === "auto" ? "selected" : ""}>Smart Auto</option>
+                    <option value="sequencer" ${engineMode === "sequencer" ? "selected" : ""}>Otis Sequencer</option>
+                    <option value="native" ${engineMode === "native" ? "selected" : ""}>Native Hardware</option>
+                  </select>
+                </label>
+                <label class="lighting-ctrl-field">
+                  <span>Speed</span>
+                  <select id="lighting-speed-select" class="lighting-select">
+                    <option value="slow" ${speedVal === "slow" ? "selected" : ""}>Slow</option>
+                    <option value="medium" ${speedVal === "medium" ? "selected" : ""}>Medium</option>
+                    <option value="fast" ${speedVal === "fast" ? "selected" : ""}>Fast</option>
+                  </select>
+                </label>
+                <label class="lighting-ctrl-field">
+                  <span>Brightness (<strong id="lighting-brightness-lbl">${briVal}%</strong>)</span>
+                  <input type="range" id="lighting-brightness-slider" min="5" max="100" step="5" value="${briVal}" />
+                </label>
+              </div>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 0.71rem; color: var(--otis-text-muted);">
+                <span>Showing ${filteredLights.length} ${showAllLights ? "color/tunable/dimmable" : "effect-capable"} light${filteredLights.length === 1 ? "" : "s"} (AP LEDs &amp; groups auto-hidden)</span>
+                <label style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer;">
+                  <input type="checkbox" id="lighting-show-all-toggle" ${showAllLights ? "checked" : ""} />
+                  <span>Show tunable/dimmable</span>
+                </label>
+              </div>
+              ${filteredLights.length > 0
+                ? `<div class="lighting-target-chips">
+                    ${filteredLights
+                      .map((l) => {
+                        const checked = selectedEntities.includes(l.entity_id);
+                        return `<button type="button" class="lighting-target-chip ${checked ? "active" : ""} ${l.available ? "" : "unavailable"}" data-entity-id="${this._escapeHtml(l.entity_id)}" title="${this._escapeHtml(l.entity_id)} • ${this._escapeHtml(l.platform || "light")}${l.effect_list?.length ? ` • ${l.effect_list.length} native effects` : ""}">
+                          <span>${checked ? "✓ " : ""}${this._escapeHtml(l.name || l.entity_id)}</span>
+                          <span class="lighting-chip-tier">${tierBadge(l)}</span>
+                        </button>`;
+                      })
+                      .join("")}
+                  </div>`
+                : `<div style="font-size: 0.74rem; color: var(--otis-text-muted);">No lights discovered in this scope.</div>`}
+            </div>
+
+            ${isAdmin
+              ? `
+              <!-- Admin AI Natural Language Generator -->
+              <div class="guide-box" style="display: flex; flex-direction: column; gap: 8px;">
+                <div style="font-weight: 700; font-size: 0.84rem; color: var(--otis-primary);">
+                  ✨ AI Lighting Effect Generator
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                  <input
+                    type="text"
+                    id="lighting-prompt-input"
+                    value="${this._escapeHtml(this._draftLightingPrompt || "")}"
+                    placeholder="e.g. Slow aurora borealis wave in emerald, cyan and violet at 70%"
+                    style="flex: 1; min-width: 220px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--otis-surface-border); background: var(--otis-surface); color: var(--otis-text); font-size: 0.82rem;"
+                  />
+                  <button
+                    type="button"
+                    class="btn-modal-primary"
+                    id="btn-generate-lighting-ai"
+                    style="white-space: nowrap;"
+                    ${this._generatingLightingEffect ? "disabled" : ""}
+                  >
+                    ${this._generatingLightingEffect ? `<div class="spinner" style="width: 14px; height: 14px;"></div> Creating...` : "✨ Generate & Play"}
+                  </button>
+                </div>
+              </div>`
+              : ""}
+
+            ${customEffects.length > 0
+              ? `
+              <div>
+                <div style="font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--otis-text-muted); margin-bottom: 8px;">
+                  Saved Custom Effects (${customEffects.length})
+                </div>
+                <div class="theme-grid" style="margin-bottom: 6px;">
+                  ${customEffects
+                    .map((eff) => {
+                      const pPrimary = this._safeCssColor(eff.palette?.[0], "#38bdf8");
+                      return `
+                        <div class="theme-card" style="border-left: 3px solid ${pPrimary};">
+                          <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                            <span style="font-weight: 700; font-size: 0.84rem; color: var(--otis-text);">${this._escapeHtml(eff.name || eff.effect_id)}</span>
+                            <div class="theme-swatches">${renderSwatches(eff.palette)}</div>
+                          </div>
+                          <div style="font-size: 0.72rem; color: var(--otis-text-muted);">
+                            ${this._escapeHtml(String(eff.motion || "wave"))} • ${Number(eff.brightness_pct || 80)}% • ${this._escapeHtml(String(eff.speed || "medium"))}
+                          </div>
+                          <div style="display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap;">
+                            <button type="button" class="btn-modal-primary btn-play-lighting-effect" data-effect-id="${this._escapeHtml(eff.effect_id)}" style="flex: 1; padding: 4px 8px; font-size: 0.74rem;">▶ Play</button>
+                            <button type="button" class="btn-toolbar btn-copy-lighting-yaml" data-effect-id="${this._escapeHtml(eff.effect_id)}" data-yaml-kind="script" style="padding: 4px 8px; font-size: 0.72rem;" title="Copy HA Script YAML">📋 YAML</button>
+                            ${isAdmin ? `<button type="button" class="btn-toolbar btn-delete-lighting-effect" data-effect-id="${this._escapeHtml(eff.effect_id)}" style="padding: 4px 8px; color: #f43f5e;" title="Delete Effect">🗑️</button>` : ""}
+                          </div>
+                        </div>`;
+                    })
+                    .join("")}
+                </div>
+              </div>`
+              : ""}
+
+            ${seasonalToday
+              ? `
+              <!-- Today's Seasonal / Holiday Auto Theme -->
+              <div class="guide-box" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border-left: 3px solid ${this._safeCssColor(seasonalToday.palette?.[0], "#38bdf8")};">
+                <div style="display: flex; flex-direction: column; gap: 3px;">
+                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span style="font-weight: 700; font-size: 0.84rem; color: var(--otis-text);">
+                      ${seasonalToday.is_holiday ? "🎉" : "📅"} ${this._escapeHtml(seasonalToday.name || "Seasonal Theme")}
+                    </span>
+                    <div class="theme-swatches">${renderSwatches(seasonalToday.palette)}</div>
+                  </div>
+                  <div style="font-size: 0.71rem; color: var(--otis-text-muted);">
+                    ${seasonalToday.is_holiday ? `Holiday Override (${this._escapeHtml(seasonalToday.holiday_name || "")})` : `${this._escapeHtml(seasonalToday.month_name || "")} Monthly Theme`} • ${this._escapeHtml(seasonalToday.motion || "wave")} • ${Number(seasonalToday.brightness_pct || 70)}% • Use <code>effect: seasonal_auto</code> in automations
+                  </div>
+                </div>
+                <button type="button" class="btn-modal-primary btn-play-lighting-effect" data-effect-id="seasonal_auto" style="padding: 5px 12px; font-size: 0.75rem; white-space: nowrap;">▶ Play Today's Theme</button>
+              </div>`
+              : ""}
+
+            <!-- Curated Master Presets -->
+            <div>
+              <div style="font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--otis-text-muted); margin-bottom: 8px;">
+                Curated Master Presets (${presets.length})
+              </div>
+              <div class="theme-grid">
+                ${presets
+                  .map((p) => {
+                    const pPrimary = this._safeCssColor(p.palette?.[0], "#38bdf8");
+                    return `
+                      <div class="theme-card" style="border-left: 3px solid ${pPrimary};">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                          <span style="font-weight: 700; font-size: 0.84rem; color: var(--otis-text);">${this._escapeHtml(p.name || p.key)}</span>
+                          <div class="theme-swatches">${renderSwatches(p.palette)}</div>
+                        </div>
+                        <div style="font-size: 0.71rem; color: var(--otis-text-muted); line-height: 1.35;">
+                          ${this._escapeHtml(p.description || "")}
+                        </div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 2px;">
+                          <span style="font-size: 0.68rem; color: var(--otis-text-muted);">${this._escapeHtml(String(p.motion || "wave"))} • ${Number(p.brightness_pct || 80)}%</span>
+                          <button type="button" class="btn-modal-primary btn-play-lighting-effect" data-effect-id="${this._escapeHtml(p.key || p.effect_id)}" style="padding: 4px 10px; font-size: 0.74rem;">▶ Play Now</button>
+                        </div>
+                      </div>`;
+                  })
+                  .join("")}
+              </div>
+            </div>
+
+            ${nativeLights.length > 0
+              ? `
+              <details class="guide-box" style="padding: 10px 12px;">
+                <summary style="cursor: pointer; font-weight: 700; font-size: 0.8rem; color: var(--otis-text);">
+                  🎛️ Native Hardware Effects Quick-Launcher (${nativeLights.length} strip${nativeLights.length === 1 ? "" : "s"})
+                </summary>
+                <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 10px;">
+                  ${nativeLights
+                    .map(
+                      (nl) => `
+                      <div style="display: flex; flex-direction: column; gap: 5px;">
+                        <div style="font-size: 0.74rem; font-weight: 600; color: var(--otis-text);">
+                          ${this._escapeHtml(nl.name || nl.entity_id)}
+                          <span style="color: var(--otis-text-muted); font-weight: 400;">(${this._escapeHtml(nl.platform || "light")} • ${this._escapeHtml(nl.area_name || "")})</span>
+                        </div>
+                        <div style="display: flex; flex-wrap: wrap; gap: 5px;">
+                          ${(nl.effect_list || [])
+                            .slice(0, 24)
+                            .map((effName) => {
+                              const isCur = String(nl.current_effect || "") === String(effName);
+                              return `<button type="button" class="lighting-native-pill btn-native-light-effect ${isCur ? "active" : ""}" data-entity-id="${this._escapeHtml(nl.entity_id)}" data-effect-name="${this._escapeHtml(effName)}">${this._escapeHtml(effName)}</button>`;
+                            })
+                            .join("")}
+                        </div>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+              </details>`
+              : ""}
+          </div>
+        </div>
+      </div>
+    `;
+  },
+
   async _deleteThemeDirect(themeKey) {
     if (!this._hass || !themeKey) return;
     try {
@@ -2258,6 +3230,135 @@ export const modalsMixin = {
     } catch (err) {
       console.error("Error deleting theme:", err);
       this._showToast("Error deleting theme", true);
+    }
+  },
+
+  _openLightingEffectsModal(preselectAreaId = null, preselectEntityIds = null) {
+    this._lightingSelectedArea = preselectAreaId ? String(preselectAreaId) : "";
+    this._lightingSelectedEntities = Array.isArray(preselectEntityIds)
+      ? preselectEntityIds.filter(Boolean)
+      : [];
+    this._lightingModalOpen = true;
+    this._render();
+    if (!this._capabilityMap?.lighting_effects && typeof this._fetchData === "function") {
+      this._fetchData();
+    }
+  },
+
+  async _generateLightingEffectAi(prompt) {
+    if (!this._hass || !prompt || this._generatingLightingEffect) return;
+    this._generatingLightingEffect = true;
+    this._render();
+    try {
+      const payload = {
+        prompt,
+        engine_mode: this._lightingEngineMode || "auto",
+        speed: this._lightingSpeed || "medium",
+        brightness_pct: Number(this._lightingBrightness || 80),
+        apply_immediately: true,
+      };
+      if (this._lightingSelectedArea) payload.area_ids = [this._lightingSelectedArea];
+      if (Array.isArray(this._lightingSelectedEntities) && this._lightingSelectedEntities.length > 0) {
+        payload.entity_ids = [...this._lightingSelectedEntities];
+      }
+      const res = await this._hass.callService("otis_ai", "generate_lighting_effect", payload, undefined, true, true);
+      const data = res?.response || res || {};
+      this._draftLightingPrompt = "";
+      if (data.success) {
+        const effName = data.effect?.name || data.effect_id || "Custom Effect";
+        const count = (data.apply_result?.applied_lights || []).length;
+        this._showToast(`✨ Created & playing "${effName}"${count ? ` on ${count} light(s)` : ""}!`);
+      } else {
+        this._showToast(data.error || "Could not generate lighting effect", true);
+      }
+      await this._fetchData();
+    } catch (err) {
+      this._showToast(`Lighting effect error: ${err?.message || err}`, true);
+    } finally {
+      this._generatingLightingEffect = false;
+      this._render();
+    }
+  },
+
+  async _applyLightingEffectDirect(effectId) {
+    if (!this._hass || !effectId) return;
+    try {
+      const payload = {
+        effect: effectId,
+        engine_mode: this._lightingEngineMode || "auto",
+        speed: this._lightingSpeed || "medium",
+        brightness_pct: Number(this._lightingBrightness || 80),
+      };
+      if (this._lightingSelectedArea) payload.area_ids = [this._lightingSelectedArea];
+      if (Array.isArray(this._lightingSelectedEntities) && this._lightingSelectedEntities.length > 0) {
+        payload.entity_ids = [...this._lightingSelectedEntities];
+      }
+      const res = await this._hass.callService("otis_ai", "apply_lighting_effect", payload, undefined, true, true);
+      const data = res?.response || res || {};
+      if (data.success) {
+        const n = (data.applied_lights || []).length;
+        this._showToast(`▶ Playing "${data.name || effectId}" on ${n} light(s)`);
+        await this._fetchData();
+      } else {
+        this._showToast(data.error || "Could not start lighting effect", true);
+      }
+    } catch (err) {
+      this._showToast(`Failed to start effect: ${err?.message || err}`, true);
+    }
+  },
+
+  async _stopLightingEffectDirect(runId = null, restore = false, turnOff = false) {
+    if (!this._hass) return;
+    try {
+      const payload = { restore: Boolean(restore), turn_off: Boolean(turnOff) };
+      if (runId) payload.run_id = runId;
+      const res = await this._hass.callService("otis_ai", "stop_lighting_effect", payload, undefined, true, true);
+      const data = res?.response || res || {};
+      if (data.success) {
+        const s = (data.stopped_runs || []).length;
+        const r = (data.restored_lights || []).length;
+        const offCnt = (data.turned_off_lights || []).length;
+        const msg = turnOff
+          ? `⏻ Stopped ${s} effect(s) & turned off ${offCnt} light(s)`
+          : restore
+            ? `↩️ Stopped ${s} effect(s) & restored ${r} light(s)`
+            : `⏹ Stopped ${s} effect(s)`;
+        this._showToast(msg);
+        await this._fetchData();
+      } else {
+        this._showToast(data.error || "No matching running effect", true);
+      }
+    } catch (err) {
+      this._showToast(`Failed to stop effect: ${err?.message || err}`, true);
+    }
+  },
+
+  async _deleteLightingEffectDirect(effectId) {
+    if (!this._hass || !effectId) return;
+    try {
+      const res = await this._hass.callService("otis_ai", "delete_lighting_effect", { effect_id: effectId }, undefined, true, true);
+      const data = res?.response || res || {};
+      if (data.success) {
+        this._showToast(`🗑️ Deleted lighting effect "${effectId}"`);
+        await this._fetchData();
+      } else {
+        this._showToast(data.error || "Could not delete effect", true);
+      }
+    } catch (err) {
+      this._showToast(`Delete failed: ${err?.message || err}`, true);
+    }
+  },
+
+  async _applyNativeLightEffect(entityId, effectName) {
+    if (!this._hass || !entityId || !effectName) return;
+    try {
+      await this._hass.callService("light", "turn_on", {
+        entity_id: entityId,
+        effect: effectName,
+      });
+      this._showToast(`🎛️ Activated "${effectName}" on ${entityId}`);
+    } catch (err) {
+      this._showToast(`Native effect failed: ${err?.message || err}`, true);
     }
   },
 

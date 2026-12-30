@@ -118,11 +118,26 @@ def is_motion_sensor(entity_id: str) -> bool:
     return any(kw in lower_id for kw in MOTION_KEYWORDS)
 
 
+_NON_CONTACT_TOKENS = (
+    "doorbell", "cloud_connection", "connectivity", "_outlet", "_plug",
+    "_keypad", "_problem", "_motion", "_occupancy", "_presence", "_visitor",
+    "_person", "_vehicle", "_pet", "_tamper", "_battery", "_update", "_sleep",
+)
+_APPLIANCE_DOOR_TOKENS = (
+    "fridge", "refrigerator", "freezer", "flex_zone", "oven",
+    "microwave", "dishwasher", "washer", "dryer", "ice_maker", "wine_cooler",
+)
+
+
 def is_contact_sensor(entity_id: str) -> bool:
-    """Return True if entity_id is a door, window, or contact binary sensor."""
+    """Return True if entity_id is a perimeter door, window, or contact binary sensor."""
     if not entity_id or not entity_id.startswith("binary_sensor."):
         return False
     lower_id = entity_id.lower()
+    if any(tok in lower_id for tok in _NON_CONTACT_TOKENS):
+        return False
+    if any(tok in lower_id for tok in _APPLIANCE_DOOR_TOKENS):
+        return False
     return any(kw in lower_id for kw in CONTACT_KEYWORDS)
 
 

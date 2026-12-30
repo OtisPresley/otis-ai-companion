@@ -1126,6 +1126,34 @@ test_local_llm:
       selector:
         text:
 
+test_conversation_agents:
+  name: Test Conversation Agents
+  description: Probe all configured Home Assistant conversation agents and Local Edge AI (Ollama) to report live availability, latency, throughput, active model, and scrubbed error diagnostics.
+  fields:
+    agent_id:
+      name: Agent ID
+      description: Optional conversation agent entity_id or local_llm:model identifier to test individually (omit to test all discovered agents).
+      required: false
+      selector:
+        text:
+    timeout:
+      name: Cloud Timeout (Seconds)
+      description: Maximum seconds to wait per cloud conversation agent (default 25).
+      required: false
+      default: 25
+      selector:
+        number:
+          min: 5
+          max: 120
+          mode: box
+    include_local:
+      name: Include Local Edge AI
+      description: Also probe the configured Local Edge AI (Ollama) server when enabled.
+      required: false
+      default: true
+      selector:
+        boolean:
+
 benchmark_local_llm:
   name: Benchmark Local LLM
   description: Execute a standardized smart home reasoning prompt against the local LLM and record throughput (tokens/sec), generation latency, and inference fidelity.
@@ -1983,8 +2011,8 @@ notify:
             - always
             - never
     tts:
-      name: Spoken Announcement
-      description: "'auto' (default) speaks reminders, critical/security alerts, doorbells, and finished appliances via Otis Announcements while suppressing quiet hours and empty-house audio."
+      name: Spoken Announcement Mode
+      description: "Leaving this field unchecked defaults to 'auto' (which speaks critical/security alerts, doorbells, reminders, and finished appliances via Otis Announcements while suppressing quiet hours and empty-house audio). To force silence, check this field and select 'never'."
       required: false
       default: auto
       selector:
@@ -2048,6 +2076,18 @@ notify:
       advanced: true
       selector:
         text:
+    popup_tablets:
+      name: Tablet Popup Mode
+      description: "'auto' (default) opens fullscreen Browser Mod popups on tablet/kiosk screens for critical/emergency alerts."
+      required: false
+      advanced: true
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - always
+            - never
     snooze_minutes:
       name: Snooze Duration (minutes)
       description: Minutes to wait before re-sending a snoozed actionable notification (default 30).
@@ -2224,8 +2264,803 @@ upgrade_automation_best_practices:
       selector:
         boolean:
 
+ambient_lighting:
+  name: Ambient Broker Lighting Decision
+  description: Evaluate adaptive solar, cloudy-offset, bed-occupancy, quiet-hours, and manual-override guards and optionally control target lights without helper scripts.
+  fields:
+    profile:
+      name: Lighting Profile
+      description: Adaptive profile (inside_adaptive, outside_adaptive, arrival, or bed_navigation).
+      required: false
+      default: inside_adaptive
+      selector:
+        select:
+          options:
+            - inside_adaptive
+            - outside_adaptive
+            - arrival
+            - bed_navigation
+    action:
+      name: Action
+      description: Decision mode (evaluate, turn_on, or turn_off).
+      required: false
+      default: evaluate
+      selector:
+        select:
+          options:
+            - evaluate
+            - turn_on
+            - turn_off
+    target_lights:
+      name: Target Lights
+      description: Optional light entity IDs to control when allowed.
+      required: false
+      selector:
+        entity:
+          domain: light
+          multiple: true
+    source:
+      name: Caller Source
+      description: Optional identifier for diagnostics and decision history.
+      required: false
+      selector:
+        text:
+    sun_on_below:
+      name: Sun Turn-On Elevation
+      description: Optional override for turn-on solar elevation threshold (degrees).
+      required: false
+      selector:
+        number:
+          min: -20
+          max: 45
+          step: 0.5
+          mode: box
+    sun_off_above:
+      name: Sun Turn-Off Elevation
+      description: Optional override for turn-off solar elevation threshold (degrees).
+      required: false
+      selector:
+        number:
+          min: -20
+          max: 45
+          step: 0.5
+          mode: box
+    cloudy_offset_deg:
+      name: Cloudy Offset (Degrees)
+      description: Elevation offset added during cloudy/rainy weather (default 4.0).
+      required: false
+      default: 4.0
+      selector:
+        number:
+          min: 0
+          max: 15
+          step: 0.5
+          mode: box
+    block_when_in_bed:
+      name: Block When In Bed
+      description: Optional override to block turn_on when any bed-occupancy sensor is active.
+      required: false
+      selector:
+        boolean:
+    block_during_quiet_hours:
+      name: Block During Quiet Hours
+      description: Optional override to block turn_on during Otis quiet hours.
+      required: false
+      selector:
+        boolean:
+    manual_override_active:
+      name: Manual Override Active
+      description: Set true when a manual wall-switch override should block automation changes.
+      required: false
+      default: false
+      selector:
+        boolean:
+    brightness_pct:
+      name: Brightness Percent
+      description: Optional brightness percentage (1-100) for turn_on.
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box
+    trigger_mode:
+      name: Trigger Mode
+      description: Trigger evaluation mode (sun_elevation, time_of_day, hybrid, or lux).
+      required: false
+      selector:
+        select:
+          options:
+            - sun_elevation
+            - time_of_day
+            - hybrid
+            - lux
+    earliest_time:
+      name: Earliest Time (HH:MM)
+      description: Optional earliest time clamp or window start (24-hour HH:MM).
+      required: false
+      selector:
+        text:
+    latest_time:
+      name: Latest Time (HH:MM)
+      description: Optional latest time clamp or window end (24-hour HH:MM).
+      required: false
+      selector:
+        text:
+    lux_sensor:
+      name: Illuminance Sensor
+      description: Optional illuminance sensor entity ID (auto-discovered if omitted in lux mode).
+      required: false
+      selector:
+        entity:
+          domain: sensor
+          device_class: illuminance
+    lux_on_below:
+      name: Lux Turn-On Threshold
+      description: Turn on when illuminance is at or below this value (lx).
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: 5
+          mode: box
+    lux_off_above:
+      name: Lux Turn-Off Threshold
+      description: Turn off when illuminance is at or above this value (lx).
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: 5
+          mode: box
 
+ambient_covers:
+  name: Ambient Broker Cover Control
+  description: Compute glare-aware cover tilt or position using solar elevation, azimuth, and weather, suppressing redundant commands within deadband.
+  fields:
+    targets:
+      name: Target Covers
+      description: Cover entity IDs to control.
+      required: true
+      selector:
+        entity:
+          domain: cover
+          multiple: true
+    cover_type:
+      name: Cover Control Type
+      description: Control either tilt angle or linear position.
+      required: false
+      default: tilt
+      selector:
+        select:
+          options:
+            - tilt
+            - position
+    profile:
+      name: Cover Profile
+      description: Profile override (auto, open, closed, or tilted).
+      required: false
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - open
+            - closed
+            - tilted
+    elevation_threshold:
+      name: Glare Elevation Threshold
+      description: Sun elevation threshold for glare tracking in degrees (default 35).
+      required: false
+      default: 35
+      selector:
+        number:
+          min: 0
+          max: 80
+          step: 1
+          mode: box
+    glare_azimuth_max:
+      name: Glare Azimuth Max
+      description: Maximum sun azimuth angle for morning glare tracking in degrees (default 180).
+      required: false
+      default: 180
+      selector:
+        number:
+          min: 0
+          max: 360
+          step: 5
+          mode: box
+    deadband_pct:
+      name: Deadband Percent
+      description: Skip commanding covers already within this percentage of the target (default 10).
+      required: false
+      default: 10
+      selector:
+        number:
+          min: 0
+          max: 40
+          step: 1
+          mode: box
+    open_tilt:
+      name: Open Tilt
+      description: Daytime open tilt percentage (default 50).
+      required: false
+      default: 50
+      selector:
+        number:
+          min: 0
+          max: 100
+          mode: box
+    glare_tilt:
+      name: Glare Tilt
+      description: Glare-reduction tilt percentage (default 75).
+      required: false
+      default: 75
+      selector:
+        number:
+          min: 0
+          max: 100
+          mode: box
+    closed_tilt:
+      name: Closed Tilt
+      description: Nighttime or closed tilt percentage (default 0).
+      required: false
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 100
+          mode: box
+    open_position:
+      name: Open Position
+      description: Open linear position percentage (default 100).
+      required: false
+      default: 100
+      selector:
+        number:
+          min: 0
+          max: 100
+          mode: box
+    closed_position:
+      name: Closed Position
+      description: Closed linear position percentage (default 0).
+      required: false
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 100
+          mode: box
+    trigger_mode:
+      name: Trigger Mode
+      description: Trigger evaluation mode (sun_elevation, time_of_day, hybrid, or lux).
+      required: false
+      selector:
+        select:
+          options:
+            - sun_elevation
+            - time_of_day
+            - hybrid
+            - lux
+    earliest_time:
+      name: Earliest Time (HH:MM)
+      description: Optional open-window start time (24-hour HH:MM).
+      required: false
+      selector:
+        text:
+    latest_time:
+      name: Latest Time (HH:MM)
+      description: Optional close-window end time (24-hour HH:MM).
+      required: false
+      selector:
+        text:
+    lux_sensor:
+      name: Illuminance Sensor
+      description: Optional illuminance sensor entity ID (auto-discovered if omitted in lux mode).
+      required: false
+      selector:
+        entity:
+          domain: sensor
+          device_class: illuminance
+    lux_glare_above:
+      name: Lux Glare Threshold
+      description: Apply glare tilt when illuminance meets or exceeds this value (lx).
+      required: false
+      selector:
+        number:
+          min: 100
+          max: 200000
+          step: 100
+          mode: box
 
+manage_lock_code:
+  name: Manage Lock Code (Admin Only)
+  description: List, add, or delete lock PIN codes across verified lock integrations (Schlage, Z-Wave JS) with optional Alarmo user sync. PIN codes are never stored in plaintext or returned.
+  fields:
+    action:
+      name: Action
+      description: Operation to perform (list, add, or delete).
+      required: true
+      default: list
+      selector:
+        select:
+          options:
+            - list
+            - add
+            - delete
+    name:
+      name: Code Name
+      description: User label for the PIN code (required for add/delete).
+      required: false
+      selector:
+        text:
+    code:
+      name: PIN Code
+      description: Numeric 4-8 digit PIN code (required for add; never logged or stored).
+      required: false
+      selector:
+        text:
+          type: password
+    lock_entity_ids:
+      name: Target Locks
+      description: Optional list of lock entity IDs (defaults to all supported locks).
+      required: false
+      selector:
+        entity:
+          domain: lock
+          multiple: true
+    code_slot:
+      name: Code Slot
+      description: Numeric slot index for Z-Wave JS locks.
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 250
+          mode: box
+    start_time:
+      name: Start Time
+      description: Optional ISO8601 activation time for temporary codes (requires end_time).
+      required: false
+      selector:
+        text:
+    end_time:
+      name: End Time
+      description: Optional ISO8601 expiration time for temporary codes (requires start_time).
+      required: false
+      selector:
+        text:
+    sync_alarmo:
+      name: Sync with Alarmo
+      description: Also create/update/remove matching Alarmo user entry.
+      required: false
+      default: false
+      selector:
+        boolean:
+    can_arm:
+      name: Alarmo Can Arm
+      description: Allow synced Alarmo user to arm the panel.
+      required: false
+      default: true
+      selector:
+        boolean:
+    can_disarm:
+      name: Alarmo Can Disarm
+      description: Allow synced Alarmo user to disarm the panel.
+      required: false
+      default: true
+      selector:
+        boolean:
 
+sync_alarmo_lock_codes:
+  name: Sync Alarmo Lock Code Metadata (Admin Only)
+  description: Refresh known keypad user names comparing locks and Alarmo without copying or exposing PIN secrets.
 
+audit_ha_architecture:
+  name: Audit HA Architecture Best Practices (Admin Only)
+  description: Evaluate host CPU/RAM/disk profile against live automations, scripts, scenes, helpers, and blueprints to recommend consolidations and native conversions.
+
+snapshot_recommendation:
+  name: Manage Pre-Apply Recommendation Snapshots (Admin Only)
+  description: Save, list, mark reverted, or delete scrubbed automation/script snapshots captured before applying recommendations via the HA Config REST API.
+  fields:
+    action:
+      name: Action
+      description: Operation to perform (save, list, get, mark_reverted, or delete).
+      required: false
+      default: list
+      selector:
+        select:
+          options:
+            - list
+            - get
+            - save
+            - mark_reverted
+            - delete
+    snapshot_id:
+      name: Snapshot ID
+      description: Snapshot identifier for get, mark_reverted, or delete actions.
+      required: false
+      selector:
+        text:
+    target_type:
+      name: Target Type
+      description: automation or script.
+      required: false
+      default: automation
+      selector:
+        select:
+          options:
+            - automation
+            - script
+    target_id:
+      name: Target ID
+      description: Home Assistant automation or script config ID.
+      required: false
+      selector:
+        text:
+    alias:
+      name: Alias
+      description: Friendly alias for the target automation or script.
+      required: false
+      selector:
+        text:
+    suggestion_id:
+      name: Suggestion ID
+      description: Proactive recommendation ID associated with this snapshot.
+      required: false
+      selector:
+        text:
+    existed_before:
+      name: Existed Before Apply
+      description: True if overwriting an existing automation/script; False if newly created.
+      required: false
+      default: false
+      selector:
+        boolean:
+    previous_config:
+      name: Previous Config
+      description: Scrubbed config dictionary prior to apply (object).
+      required: false
+      selector:
+        object:
+    applied_config:
+      name: Applied Config
+      description: Scrubbed config dictionary applied by the recommendation (object).
+      required: false
+      selector:
+        object:
+    include_reverted:
+      name: Include Reverted
+      description: Include already-reverted snapshots when listing.
+      required: false
+      default: true
+      selector:
+        boolean:
+    limit:
+      name: Limit
+      description: Maximum snapshots to return (1-50).
+      required: false
+      default: 25
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+
+manage_guest_mode:
+  name: Manage Guest Mode (Admin Only)
+  description: Inspect status, activate/deactivate Guest Mode, evaluate overnight occupancy or geofencing, and synchronize Guest ↔ Admin dashboards.
+  fields:
+    action:
+      name: Action
+      description: Operation to perform (status, activate, deactivate, evaluate_overnight, evaluate_geofence, or sync_dashboard).
+      required: false
+      default: status
+      selector:
+        select:
+          options:
+            - status
+            - activate
+            - deactivate
+            - evaluate_overnight
+            - evaluate_geofence
+            - sync_dashboard
+    auto_off_hours:
+      name: Auto-Off Hours
+      description: Optional auto-off duration in hours when activating Guest Mode (0 = manual).
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 720
+          mode: box
+    direction:
+      name: Dashboard Sync Direction
+      description: Sync direction for sync_dashboard (admin_to_guest or guest_to_admin).
+      required: false
+      default: admin_to_guest
+      selector:
+        select:
+          options:
+            - admin_to_guest
+            - guest_to_admin
+    force_regenerate:
+      name: Force Regenerate Dashboard
+      description: Rebuild Guest dashboard views from scratch instead of preserving customizations.
+      required: false
+      default: false
+      selector:
+        boolean:
+    execute_actions:
+      name: Execute Actions
+      description: Whether evaluate_overnight or evaluate_geofence should execute configured actions/notifications.
+      required: false
+      default: true
+      selector:
+        boolean:
+    entity_id:
+      name: Changed Entity ID
+      description: Optional person or device_tracker entity ID for evaluate_geofence.
+      required: false
+      selector:
+        text:
+    old_state:
+      name: Old State
+      description: Optional previous state for evaluate_geofence.
+      required: false
+      selector:
+        text:
+    new_state:
+      name: New State
+      description: Optional new state for evaluate_geofence.
+      required: false
+      selector:
+        text:
+
+generate_lighting_effect:
+  name: Generate Lighting Effect (Admin Only)
+  description: Synthesize and save a custom dynamic lighting effect from natural language or presets, complete with HA Scene/Script YAML exports.
+  fields:
+    prompt:
+      name: Prompt
+      description: Natural language description of the desired lighting effect, colors, mood, speed, and brightness.
+      required: true
+      selector:
+        text:
+    name:
+      name: Display Name
+      description: Optional custom name for the generated effect.
+      required: false
+      selector:
+        text:
+    area_ids:
+      name: Target Area IDs
+      description: Optional list of area IDs to target.
+      required: false
+      selector:
+        object:
+    entity_ids:
+      name: Target Light Entity IDs
+      description: Optional list of light entity IDs to target.
+      required: false
+      selector:
+        object:
+    motion:
+      name: Motion Style
+      description: Animation motion style (static, breathe, wave, flicker, chase).
+      required: false
+      selector:
+        select:
+          options:
+            - wave
+            - breathe
+            - flicker
+            - chase
+            - static
+    speed:
+      name: Speed
+      description: Animation speed preset (slow, medium, fast).
+      required: false
+      selector:
+        select:
+          options:
+            - slow
+            - medium
+            - fast
+    brightness_pct:
+      name: Brightness (%)
+      description: Target brightness percentage (5-100).
+      required: false
+      selector:
+        number:
+          min: 5
+          max: 100
+          mode: slider
+    engine_mode:
+      name: Engine Mode
+      description: Execution mode (auto, sequencer, or native).
+      required: false
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - sequencer
+            - native
+    prefer_native:
+      name: Prefer Native Hardware Effects
+      description: Prefer built-in effect_list matches when engine_mode is auto.
+      required: false
+      default: false
+      selector:
+        boolean:
+    use_ai:
+      name: Use Local LLM Enrichment
+      description: Optionally refine palette/title using configured local LLM with silent deterministic fallback.
+      required: false
+      default: false
+      selector:
+        boolean:
+    apply_immediately:
+      name: Apply Immediately
+      description: Start playing the generated effect immediately after saving.
+      required: false
+      default: false
+      selector:
+        boolean:
+
+apply_lighting_effect:
+  name: Apply Lighting Effect
+  description: Play a curated preset, seasonal/holiday theme (seasonal_auto), saved custom effect, or 1-step dynamic prompt across lights and light groups using capability-aware dispatch and phased sequencing.
+  fields:
+    effect:
+      name: Effect ID, Preset Key, or Prompt
+      description: Identifier of a preset (e.g. aurora_borealis), seasonal_auto, saved effect ID, or natural language description. Optional if prompt or seasonal_auto is set.
+      required: false
+      selector:
+        text:
+    prompt:
+      name: Dynamic Prompt (1-Step)
+      description: Optional natural language phrase to synthesize and play on the fly without saving a custom effect first.
+      required: false
+      selector:
+        text:
+    seasonal_auto:
+      name: Seasonal / Holiday Auto Theme
+      description: Automatically select today's exact holiday theme (on holidays/eves only) or accurate monthly theme.
+      required: false
+      default: false
+      selector:
+        boolean:
+    date:
+      name: Date Override (YYYY-MM-DD)
+      description: Optional ISO date to preview/evaluate a specific holiday or month for seasonal_auto.
+      required: false
+      selector:
+        text:
+    use_ai:
+      name: Use Local LLM Enrichment
+      description: Optionally refine a 1-step dynamic prompt palette/motion using the local LLM with silent deterministic fallback.
+      required: false
+      default: false
+      selector:
+        boolean:
+    respect_external_off:
+      name: Stop When Turned Off Externally
+      description: Automatically drop any light (and cancel the run when all are off) if turned off by a switch or automation.
+      required: false
+      default: true
+      selector:
+        boolean:
+    area_ids:
+      name: Target Area IDs
+      description: Optional list of area IDs to target.
+      required: false
+      selector:
+        object:
+    entity_ids:
+      name: Target Light Entity IDs
+      description: Optional list of light entity IDs to target.
+      required: false
+      selector:
+        object:
+    engine_mode:
+      name: Engine Mode
+      description: Execution mode (auto, sequencer, or native).
+      required: false
+      selector:
+        select:
+          options:
+            - auto
+            - sequencer
+            - native
+    native_effect_name:
+      name: Native Effect Name
+      description: Optional exact native effect_list entry name to trigger on capable strips.
+      required: false
+      selector:
+        text:
+    brightness_pct:
+      name: Brightness Override (%)
+      description: Optional brightness percentage override (5-100).
+      required: false
+      selector:
+        number:
+          min: 5
+          max: 100
+          mode: slider
+    speed:
+      name: Speed Override
+      description: Optional animation speed override (slow, medium, fast).
+      required: false
+      selector:
+        select:
+          options:
+            - slow
+            - medium
+            - fast
+    duration_minutes:
+      name: Max Duration (Minutes)
+      description: Optional safety auto-stop duration in minutes (default 120).
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 480
+          mode: box
+
+stop_lighting_effect:
+  name: Stop Lighting Effect
+  description: Stop active lighting effect run(s) and optionally restore snapshotted prior light states.
+  fields:
+    run_id:
+      name: Run ID
+      description: Optional specific active run ID to stop.
+      required: false
+      selector:
+        text:
+    entity_ids:
+      name: Target Light Entity IDs
+      description: Optional list of light entity IDs whose running effects should stop.
+      required: false
+      selector:
+        object:
+    area_ids:
+      name: Target Area IDs
+      description: Optional list of area IDs whose running effects should stop.
+      required: false
+      selector:
+        object:
+    restore:
+      name: Restore Previous States
+      description: Restore snapshotted prior brightness, color, color temperature, and on/off states.
+      required: false
+      default: false
+      selector:
+        boolean:
+    turn_off:
+      name: Turn Off Lights
+      description: Turn off all stopped/targeted lights in a single step after canceling the running effect.
+      required: false
+      default: false
+      selector:
+        boolean:
+
+list_lighting_effects:
+  name: List Lighting Effects
+  description: List discovered light capabilities, curated presets, saved custom effects, and active runs.
+
+delete_lighting_effect:
+  name: Delete Lighting Effect (Admin Only)
+  description: Delete a saved custom lighting effect from storage.
+  fields:
+    effect_id:
+      name: Effect ID
+      description: Identifier of the saved custom lighting effect to delete.
+      required: true
+      selector:
+        text:
 

@@ -503,6 +503,58 @@ def audit_home_blueprint(
                 match_keywords=("exterior", "sunset"),
             ))
 
+        # Sun-elevation adaptive lighting via native Otis AmbientBroker (+ optional seasonal calendar)
+        has_sun = "sun.sun" in all_eids
+        adaptive_lights = filter_room_lights(
+            sorted(e["entity_id"] for e in by_domain.get("light", []) if e.get("entity_category") not in ("config", "diagnostic")),
+            hass=hass,
+        )
+        calendars = sorted(e["entity_id"] for e in by_domain.get("calendar", []))
+        if has_sun and adaptive_lights:
+            adaptive_actions: list[dict[str, Any]] = [
+                {
+                    "action": "otis_ai.ambient_lighting",
+                    "data": {
+                        "profile": "inside_adaptive",
+                        "action": "{{ 'turn_on' if (state_attr('sun.sun', 'elevation') | float(0)) < 12 else 'turn_off' }}",
+                        "target_lights": adaptive_lights[:16],
+                        "source": "sun_elevation_adaptive_blueprint",
+                    },
+                    "response_variable": "ambient_decision",
+                },
+            ]
+            if calendars:
+                adaptive_actions.append({
+                    "action": "calendar.get_events",
+                    "target": {"entity_id": calendars[0]},
+                    "data": {"duration": {"hours": 1}},
+                    "response_variable": "seasonal_events",
+                })
+            adaptive_entities = sorted(set(["sun.sun", *adaptive_lights[:16], *(calendars[:1] if calendars else [])]))
+            items.append(_finalize_item(
+                blueprint_id="bp_lighting_sun_elevation_adaptive",
+                pack="lighting",
+                alias="Otis Blueprint: Sun-Elevation Adaptive Lighting",
+                description=(
+                    "Replaces complex sun-elevation lighting blueprints with native `otis_ai.ambient_lighting` "
+                    "(cloudy-weather elevation offset, in-bed guard, quiet hours, manual-override respect)"
+                    + (" and seasonal calendar awareness." if calendars else ".")
+                ),
+                area_id=None,
+                entities_involved=adaptive_entities,
+                raw_config={
+                    "triggers": [
+                        {"trigger": "numeric_state", "entity_id": "sun.sun", "attribute": "elevation", "below": 12, "id": "sun_low"},
+                        {"trigger": "numeric_state", "entity_id": "sun.sun", "attribute": "elevation", "above": 15, "id": "sun_high"},
+                    ],
+                    "conditions": [],
+                    "actions": adaptive_actions,
+                },
+                default_mode="restart",
+                existing_automations=existing_automations,
+                match_keywords=("sun", "elevation"),
+            ))
+
     # ------------------------------------------------------------------
     # 3. Safety, Leak Shutoff & Night Perimeter Lockup
     # ------------------------------------------------------------------
@@ -593,6 +645,118 @@ def audit_home_blueprint(
                 match_keywords=("night", "lock"),
             ))
 
+        # Unified presence + bedtime + alarm notifications (ZERO plaintext alarm PINs stored in YAML)
+        if alarms and persons:
+            in_bed_sensors = sorted(
+                e["entity_id"]
+                for e in by_domain.get("binary_sensor", [])
+                if any(tok in e["entity_id"].lower() for tok in ("in_bed", "bed_presence", "sleepnumber", "sleepiq"))
+                and any(k in e["entity_id"].lower() for k in ("in_bed", "bed_presence", "occupied"))
+            )
+            interior_lights = filter_room_lights(
+                sorted(
+                    e["entity_id"]
+                    for e in by_domain.get("light", [])
+                    if e.get("entity_category") not in ("config", "diagnostic")
+                    and not any(tok in f"{e['entity_id']} {e.get('name', '')}".lower() for tok in _EXTERIOR_TOKENS)
+                ),
+                hass=hass,
+            )[:12]
+            unified_triggers: list[dict[str, Any]] = [
+                {"trigger": "state", "entity_id": persons, "from": "home", "for": {"minutes": 10}, "id": "everyone_away"},
+                {"trigger": "state", "entity_id": alarms[0], "to": ["pending", "triggered"], "id": "alarm_alert"},
+                {"trigger": "time", "at": "07:00:00", "id": "morning_wake"},
+            ]
+            if in_bed_sensors:
+                unified_triggers.append({"trigger": "state", "entity_id": in_bed_sensors, "to": "on", "for": {"minutes": 2}, "id": "bedtime_arm"})
+                unified_triggers.append({"trigger": "state", "entity_id": in_bed_sensors, "to": "off", "for": {"minutes": 2}, "id": "wake_disarm"})
+            else:
+                unified_triggers.append({"trigger": "time", "at": "23:15:00", "id": "bedtime_arm"})
+
+            arm_away_seq: list[dict[str, Any]] = []
+            arm_night_seq: list[dict[str, Any]] = []
+            if interior_lights:
+                light_guard_seq = {
+                    "if": [
+                        {
+                            "condition": "template",
+                            "value_template": (
+                                "{{ (expand("
+                                + str(interior_lights)
+                                + ") | selectattr('state', 'equalto', 'on') | list | count) > 0 }}"
+                            ),
+                        }
+                    ],
+                    "then": [{"action": "light.turn_off", "target": {"entity_id": interior_lights}}],
+                }
+                arm_away_seq.append(light_guard_seq)
+                arm_night_seq.append(light_guard_seq)
+            arm_away_seq.append({"action": "alarm_control_panel.alarm_arm_away", "target": {"entity_id": alarms[0]}})
+            arm_night_seq.append({"action": "alarm_control_panel.alarm_arm_night", "target": {"entity_id": alarms[0]}})
+
+            unified_choices: list[dict[str, Any]] = [
+                {
+                    "conditions": [
+                        {"condition": "trigger", "id": "everyone_away"},
+                        {"condition": "state", "entity_id": guest_mode_entity, "state": "off"},
+                        {"condition": "not", "conditions": [{"condition": "state", "entity_id": alarms[0], "state": "armed_away"}]},
+                    ],
+                    "sequence": arm_away_seq,
+                },
+                {
+                    "conditions": [
+                        {"condition": "trigger", "id": "bedtime_arm"},
+                        {"condition": "state", "entity_id": alarms[0], "state": "disarmed"},
+                    ],
+                    "sequence": arm_night_seq,
+                },
+                {
+                    "conditions": [
+                        {"condition": "trigger", "id": ["morning_wake", "wake_disarm"]},
+                        {"condition": "state", "entity_id": alarms[0], "state": "armed_night"},
+                    ],
+                    "sequence": [
+                        _notify_action(
+                            title="🌅 Good Morning — Alarm Ready to Disarm",
+                            message="Residents awake while panel is armed night. Disarm via keypad or HA app.",
+                            severity="info",
+                            tag="otis_morning_disarm_prompt",
+                        )
+                    ],
+                },
+                {
+                    "conditions": [{"condition": "trigger", "id": "alarm_alert"}],
+                    "sequence": [
+                        _notify_action(
+                            title="🚨 Alarm {{ trigger.to_state.state | upper }}",
+                            message="Open sensors: {{ state_attr('" + alarms[0] + "', 'open_sensors') | default('none') }}",
+                            severity="critical",
+                            tag="otis_unified_alarm_alert",
+                        )
+                    ],
+                },
+            ]
+            items.append(_finalize_item(
+                blueprint_id="bp_security_unified_presence_bedtime_alarm",
+                pack="safety_security",
+                alias="Otis Blueprint: Unified Presence & Bedtime Alarm",
+                description=(
+                    "Native HA 2026 replacement for monolithic alarm blueprints: arms Away/Night with `guest_mode` guard, "
+                    "turns off active interior lights only, routes `pending`/`triggered` + `open_sensors` through `otis_ai.notify`, "
+                    "and stores zero plaintext alarm PINs in YAML."
+                ),
+                area_id=None,
+                entities_involved=sorted(set([alarms[0], *persons, *in_bed_sensors, *interior_lights, guest_mode_entity])),
+                raw_config={
+                    "triggers": unified_triggers,
+                    "conditions": [],
+                    "actions": [{"choose": unified_choices}],
+                },
+                default_mode="queued",
+                existing_automations=existing_automations,
+                match_keywords=("unified", "alarm"),
+            ))
+
     # ------------------------------------------------------------------
     # 4. Adaptive Climate Setback & Open-Window Guard
     # ------------------------------------------------------------------
@@ -676,6 +840,232 @@ def audit_home_blueprint(
                 default_mode="single",
                 existing_automations=existing_automations,
                 match_keywords=("window", "hvac"),
+            ))
+
+        # 5-band outdoor temperature climate schedule with Away (overrides Night) & Night offsets
+        weathers = sorted(e["entity_id"] for e in by_domain.get("weather", []))
+        outdoor_temps = sorted(
+            e["entity_id"]
+            for e in by_domain.get("sensor", [])
+            if e.get("device_class") == "temperature"
+            and any(tok in e["entity_id"].lower() for tok in ("outdoor", "outside", "exterior", "porch", "weather"))
+        )
+        if climates and (weathers or outdoor_temps):
+            temp_src = weathers[0] if weathers else outdoor_temps[0]
+            temp_unit = "°F"
+            if hass is not None and getattr(getattr(hass, "config", None), "units", None) is not None:
+                raw_unit = str(getattr(hass.config.units, "temperature_unit", "°F") or "°F")
+                if "C" in raw_unit.upper():
+                    temp_unit = "°C"
+            if temp_unit == "°C":
+                t_cold, t_cool, t_mild, t_warm = 10, 15.5, 21, 26.5
+                away_h, away_c, night_h, night_c = -2.0, 2.0, -1.0, 1.0
+                base_h_cold, base_h_mild, base_c_mild, base_c_hot = 20.5, 21.0, 24.5, 23.0
+                temp_expr = f"{{{{ state_attr('{temp_src}', 'temperature') | float(20) }}}}" if temp_src.startswith("weather.") else f"{{{{ states('{temp_src}') | float(20) }}}}"
+            else:
+                t_cold, t_cool, t_mild, t_warm = 50, 60, 70, 80
+                away_h, away_c, night_h, night_c = -4.0, 4.0, -2.0, 2.0
+                base_h_cold, base_h_mild, base_c_mild, base_c_hot = 69.0, 70.0, 76.0, 73.0
+                temp_expr = f"{{{{ state_attr('{temp_src}', 'temperature') | float(70) }}}}" if temp_src.startswith("weather.") else f"{{{{ states('{temp_src}') | float(70) }}}}"
+            band_triggers: list[dict[str, Any]] = [
+                {"trigger": "state", "entity_id": temp_src, "id": "outdoor_changed"},
+                {"trigger": "time", "at": "06:30:00", "id": "day_shift"},
+                {"trigger": "time", "at": "22:30:00", "id": "night_shift"},
+            ]
+            if persons:
+                band_triggers.append({"trigger": "state", "entity_id": persons, "id": "occupancy_changed"})
+            band_vars = {
+                "outdoor_temp": temp_expr,
+                "is_away": f"{{{{ is_state('{house_mode_entity}', 'Away') }}}}",
+                "is_night": f"{{{{ is_state('{house_mode_entity}', 'Night') }}}}",
+                "desired_mode": (
+                    "{% set t = outdoor_temp | float %}"
+                    f"{{% if t < {t_cool} %}}heat"
+                    f"{{% elif t < {t_warm} %}}heat_cool"
+                    "{% else %}cool{% endif %}"
+                ),
+                "heat_offset": f"{{{{ {away_h} if is_away else ({night_h} if is_night else 0) }}}}",
+                "cool_offset": f"{{{{ {away_c} if is_away else ({night_c} if is_night else 0) }}}}",
+                "target_heat": (
+                    "{% set t = outdoor_temp | float %}"
+                    f"{{% set base = {base_h_cold} if t < {t_cold} else {base_h_mild} %}}"
+                    "{{ (base + (heat_offset | float)) | round(1) }}"
+                ),
+                "target_cool": (
+                    "{% set t = outdoor_temp | float %}"
+                    f"{{% set base = {base_c_hot} if t >= {t_warm} else ({base_c_mild} if t >= {t_mild} else {base_c_mild + (1.0 if temp_unit == '°C' else 2.0)}) %}}"
+                    "{{ (base + (cool_offset | float)) | round(1) }}"
+                ),
+            }
+            band_actions: list[dict[str, Any]] = [
+                {"variables": band_vars},
+                {
+                    "if": [
+                        {
+                            "condition": "template",
+                            "value_template": f"{{{{ states('{climates[0]}') != desired_mode }}}}",
+                        }
+                    ],
+                    "then": [
+                        {
+                            "action": "climate.set_hvac_mode",
+                            "target": {"entity_id": climates[0]},
+                            "data": {"hvac_mode": "{{ desired_mode }}"},
+                        }
+                    ],
+                },
+                {
+                    "choose": [
+                        {
+                            "conditions": [{"condition": "template", "value_template": "{{ desired_mode == 'heat' }}"}],
+                            "sequence": [
+                                {
+                                    "action": "climate.set_temperature",
+                                    "target": {"entity_id": climates[0]},
+                                    "data": {"temperature": "{{ target_heat }}"},
+                                }
+                            ],
+                        },
+                        {
+                            "conditions": [{"condition": "template", "value_template": "{{ desired_mode == 'cool' }}"}],
+                            "sequence": [
+                                {
+                                    "action": "climate.set_temperature",
+                                    "target": {"entity_id": climates[0]},
+                                    "data": {"temperature": "{{ target_cool }}"},
+                                }
+                            ],
+                        },
+                        {
+                            "conditions": [{"condition": "template", "value_template": "{{ desired_mode == 'heat_cool' }}"}],
+                            "sequence": [
+                                {
+                                    "action": "climate.set_temperature",
+                                    "target": {"entity_id": climates[0]},
+                                    "data": {
+                                        "target_temp_low": "{{ target_heat }}",
+                                        "target_temp_high": "{{ target_cool }}",
+                                    },
+                                }
+                            ],
+                        },
+                    ]
+                },
+            ]
+            items.append(_finalize_item(
+                blueprint_id="bp_climate_5band_outdoor_offsets",
+                pack="climate",
+                alias="Otis Blueprint: 5-Band Climate With Away/Night Offsets",
+                description=(
+                    f"Outdoor 5-band temperature schedule ({temp_unit}, Cold/Cool/Mild/Warm/Hot) with "
+                    "Away (overrides Night) and Night offsets plus explicit HVAC mode transition guard."
+                ),
+                area_id=None,
+                entities_involved=sorted(set([climates[0], temp_src, *persons, house_mode_entity])),
+                raw_config={
+                    "triggers": band_triggers,
+                    "conditions": [],
+                    "actions": band_actions,
+                },
+                default_mode="single",
+                existing_automations=existing_automations,
+                match_keywords=("5-band", "offset"),
+            ))
+
+        # Smart-bed phased Core Climate (High -> Medium -> Low) with 600-min timer refresh & pause/resume
+        bed_sensors = sorted(
+            e["entity_id"]
+            for e in by_domain.get("binary_sensor", [])
+            if any(tok in e["entity_id"].lower() for tok in ("in_bed", "sleepnumber", "sleepiq"))
+        )
+        core_selects = sorted(
+            e["entity_id"]
+            for e in by_domain.get("select", [])
+            if "core_climate" in e["entity_id"].lower()
+        )
+        core_timers = sorted(
+            e["entity_id"]
+            for e in by_domain.get("number", [])
+            if "core_climate_timer" in e["entity_id"].lower()
+        )
+        foot_warmers = sorted(
+            e["entity_id"]
+            for e in by_domain.get("select", [])
+            if "foot_warmer" in e["entity_id"].lower()
+        )
+        if bed_sensors and core_selects:
+            bed_eid = bed_sensors[0]
+            core_eid = core_selects[0]
+            timer_eid = core_timers[0] if core_timers else None
+            fw_eid = foot_warmers[0] if foot_warmers else None
+            bed_temp_src = weathers[0] if weathers else (outdoor_temps[0] if outdoor_temps else None)
+            band_var = (
+                (
+                    f"{{% set t = state_attr('{bed_temp_src}', 'temperature') | float(70) %}}"
+                    if bed_temp_src.startswith("weather.")
+                    else f"{{% set t = states('{bed_temp_src}') | float(70) %}}"
+                )
+                + "{% if t >= 78 %}hot{% elif t >= 58 %}mild{% else %}cold{% endif %}"
+                if bed_temp_src
+                else "mild"
+            )
+
+            def _phase_seq(option_tpl: str, minutes: int) -> list[dict[str, Any]]:
+                seq: list[dict[str, Any]] = [
+                    {"action": "select.select_option", "target": {"entity_id": core_eid}, "data": {"option": option_tpl}}
+                ]
+                if timer_eid:
+                    seq.append({"action": "number.set_value", "target": {"entity_id": timer_eid}, "data": {"value": 600}})
+                seq.append({"delay": {"minutes": minutes}})
+                return seq
+
+            start_seq: list[dict[str, Any]] = [
+                {"variables": {"active_band": band_var}},
+                *_phase_seq("{{ 'High Cool' if active_band == 'hot' else ('High Heat' if active_band == 'cold' else 'Medium Cool') }}", 90),
+                *_phase_seq("{{ 'Medium Cool' if active_band == 'hot' else ('Medium Heat' if active_band == 'cold' else 'Low Cool') }}", 180),
+                *_phase_seq("{{ 'Low Cool' if active_band == 'hot' else 'Low Heat' }}", 180),
+            ]
+            if fw_eid:
+                start_seq.insert(1, {
+                    "if": [{"condition": "template", "value_template": "{{ active_band == 'cold' }}"}],
+                    "then": [{"action": "select.select_option", "target": {"entity_id": fw_eid}, "data": {"option": "Medium"}}],
+                })
+            pause_seq: list[dict[str, Any]] = [
+                {"wait_for_trigger": [{"trigger": "state", "entity_id": bed_eid, "to": "on"}], "timeout": {"minutes": 30}, "continue_on_timeout": True},
+                {
+                    "if": [{"condition": "template", "value_template": "{{ not wait.trigger }}"}],
+                    "then": [{"action": "select.select_option", "target": {"entity_id": core_eid}, "data": {"option": "Off"}}],
+                },
+            ]
+            bed_involved = sorted(set([bed_eid, core_eid, *([timer_eid] if timer_eid else []), *([fw_eid] if fw_eid else []), *([bed_temp_src] if bed_temp_src else [])]))
+            items.append(_finalize_item(
+                blueprint_id="bp_climate_smart_bed_phased_core",
+                pack="climate",
+                alias="Otis Blueprint: Smart-Bed Phased Core Climate",
+                description=(
+                    "Outdoor-temp-banded (Hot/Mild/Cold) 3-phase Core Climate program (High → Medium → Low) "
+                    "with automatic 600-minute timer refresh, optional foot warmer, and out-of-bed pause/resume cutoff."
+                ),
+                area_id=None,
+                entities_involved=bed_involved,
+                raw_config={
+                    "triggers": [
+                        {"trigger": "state", "entity_id": bed_eid, "to": "on", "id": "got_in_bed"},
+                        {"trigger": "state", "entity_id": bed_eid, "to": "off", "id": "got_out_of_bed"},
+                    ],
+                    "conditions": [],
+                    "actions": [
+                        {
+                            "choose": [
+                                {"conditions": [{"condition": "trigger", "id": "got_in_bed"}], "sequence": start_seq},
+                                {"conditions": [{"condition": "trigger", "id": "got_out_of_bed"}], "sequence": pause_seq},
+                            ]
+                        }
+                    ],
+                },
+                default_mode="restart",
+                existing_automations=existing_automations,
+                match_keywords=("core climate", "sleepiq"),
             ))
 
     # ------------------------------------------------------------------

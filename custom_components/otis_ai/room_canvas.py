@@ -73,6 +73,28 @@ VACUUM_MAP_KEYWORDS: tuple[str, ...] = (
     "map", "saved_map", "current_map", "cleaning_map", "vacuum", "floorplan",
 )
 
+INTERNAL_HELPER_SUFFIXES: tuple[str, ...] = (
+    "_last", "_prev", "_previous", "_alert", "_lockout", "_debounce",
+    "_cooldown", "_timestamp", "_cache", "_saved", "_backup", "_snapshot",
+)
+INTERNAL_HELPER_SUBSTRINGS: tuple[str, ...] = (
+    "last_notified", "_bridge_", "_stream", "_lockout",
+)
+
+
+def is_internal_helper_entity(entity: dict[str, Any]) -> bool:
+    """Return True if an entity is an internal automation scratchpad/state-memory helper."""
+    eid = str(entity.get("entity_id") or "").lower()
+    dom = str(entity.get("domain") or eid.split(".", 1)[0]).lower()
+    if dom in ("input_text", "input_datetime"):
+        return True
+    if dom in ("input_number", "input_boolean", "counter"):
+        if eid.endswith(INTERNAL_HELPER_SUFFIXES):
+            return True
+        if any(tok in eid for tok in INTERNAL_HELPER_SUBSTRINGS):
+            return True
+    return False
+
 EXCLUDE_SENSOR_KEYWORDS: tuple[str, ...] = (
     "_count", "person_count", "dog_count", "all_count", "vehicle_count",
     "active_count", "object_count", "sound_level", "noise_level",
@@ -272,8 +294,8 @@ def build_unified_room_payload(
         ):
             if (
                 eid.startswith("light.ap_")
-                or any(x in eid for x in ("_ap_", "poolio", "indicator", "status_led", "keypad"))
-                or any(x in name for x in ("ap ", "poolio", "indicator"))
+                or any(x in eid for x in ("_ap_", "indicator", "status_led", "keypad"))
+                or any(x in name for x in ("ap ", "indicator"))
             ):
                 continue
         if "fan speed" in name or (name == "fan" and "light" not in name):
@@ -375,6 +397,7 @@ def build_unified_room_payload(
         for e in working
         if e.get("domain") in ("scene", "script", "input_boolean")
         and e.get("entity_category") not in ("config", "diagnostic")
+        and not is_internal_helper_entity(e)
         and not any(k in e.get("entity_id", "").lower() for k in NETWORK_INFRA_KEYWORDS)
     ]
 
@@ -384,7 +407,7 @@ def build_unified_room_payload(
         "camera", "sensor", "binary_sensor",
         "person", "weather", "calendar", "zone", "sun", "device_tracker",
         "update", "automation", "tts", "stt", "conversation", "notify",
-        "event", "image", "geo_location",
+        "event", "image", "geo_location", "input_text", "input_datetime",
         *misc_appliance_domains, "scene", "script", "input_boolean",
     }
     dynamic_domains = set(controllable_domains) - handled_domains
@@ -393,6 +416,7 @@ def build_unified_room_payload(
         for e in working
         if e.get("domain") in dynamic_domains
         and e.get("entity_category") not in ("config", "diagnostic")
+        and not is_internal_helper_entity(e)
         and not any(k in e.get("entity_id", "").lower() for k in NETWORK_INFRA_KEYWORDS)
         and not any(k in e.get("entity_id", "").lower() for k in LED_KEYWORDS)
     ]
@@ -536,11 +560,11 @@ def build_unified_room_payload(
         "cameras": deduped_cameras[:6],
         "appliances": appliance_cards,
         "controls": {
-            "switches": switches[:24],
-            "pool_spa": pool_switches[:16],
-            "appliances_misc": appliances_misc[:16],
-            "presets": preset_controls[:32],
-            "extra": extra_controls[:32],
+            "switches": switches[:48],
+            "pool_spa": pool_switches[:32],
+            "appliances_misc": appliances_misc[:32],
+            "presets": preset_controls[:48],
+            "extra": extra_controls[:64],
         },
         "sensors": {
             "telemetry": loose_telemetry,

@@ -163,7 +163,7 @@ class AutonomousCommissioningManager:
                 })
 
         raw_devices = device_reg.devices if hasattr(device_reg, "devices") else []
-        dev_iter = raw_devices.values() if isinstance(raw_devices, dict) else raw_devices
+        dev_iter = raw_devices.values() if type(raw_devices) is dict else raw_devices
         entities = entity_reg.entities if hasattr(entity_reg, "entities") else {}
 
         # Index devices by ID

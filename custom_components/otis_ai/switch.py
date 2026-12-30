@@ -155,10 +155,20 @@ class OtisSwitchEntity(SwitchEntity):
         self.async_write_ha_state()
 
     async def async_added_to_hass(self) -> None:
-        """Register entity in entry store on addition."""
+        """Register entity in entry store and sync persisted rule state on addition."""
         await super().async_added_to_hass()
         otis_data = self.hass.data.setdefault(DOMAIN, {}).setdefault(self._entry_id, {})
         otis_data.setdefault("entities", {})[self.entity_id] = self
+        if self._rules_manager and hasattr(self._rules_manager, "get_rules"):
+            try:
+                rules = self._rules_manager.get_rules()
+                if isinstance(rules, dict) and self._rule_key in rules:
+                    desired = bool(rules[self._rule_key])
+                    if desired != self._attr_is_on:
+                        self._attr_is_on = desired
+                    self.async_write_ha_state()
+            except Exception as err:
+                _LOGGER.debug("Could not sync persisted switch state for %s: %s", self.entity_id, err)
 
     async def async_will_remove_from_hass(self) -> None:
         """Deregister entity from entry store on removal."""

@@ -1699,8 +1699,12 @@ class CopilotEngine:
         ha_syntax_reference: str = "",
         broker_snapshot: str = "",
         broker_protocol: str = "",
+        host_hw: dict[str, Any] | None = None,
     ) -> tuple[str, str, int]:
         """Build the full and compact system prompts with runtime rules and learned facts injected."""
+        from .best_practices_advisor import format_architecture_prompt_guidance
+
+        arch_guidance_block = f"\n{format_architecture_prompt_guidance(host_hw)}\n"
         applied_count, learned_snippet = self.get_learned_facts_prompt_snippet()
         dynamic_rules_block = self.get_dynamic_prompt_rules_snippet()
         learned_block = f"\n{learned_snippet}\n" if learned_snippet else ""
@@ -1810,7 +1814,7 @@ CRITICAL INSTRUCTIONS FOR AUTOMATIONS & SCRIPTS:
 
 7. Concise, Actionable Responses:
    - Keep conversational commentary brief. If any detail is uncertain, ask the user first; otherwise present the GUI-ready YAML block cleanly for the user to copy and apply in Home Assistant.
-{syntax_ref_block}{target_room_context}
+{arch_guidance_block}{syntax_ref_block}{target_room_context}
 User: {user_text}
 """
 

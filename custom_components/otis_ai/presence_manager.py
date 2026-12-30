@@ -624,7 +624,13 @@ class PresenceFusionManager:
                 if ent_entry.area_id:
                     entity_to_area[ent_entry.entity_id] = ent_entry.area_id
                 elif ent_entry.device_id and dev_reg:
-                    dev = dev_reg.async_get(ent_entry.device_id) if hasattr(dev_reg, "async_get") else getattr(dev_reg, "devices", {}).get(ent_entry.device_id)
+                    dev = None
+                    if hasattr(dev_reg, "async_get") and callable(dev_reg.async_get):
+                        dev = dev_reg.async_get(ent_entry.device_id)
+                    else:
+                        raw_devs = getattr(dev_reg, "devices", None)
+                        if type(raw_devs) is dict:
+                            dev = raw_devs.get(ent_entry.device_id)
                     if dev and getattr(dev, "area_id", None):
                         entity_to_area[ent_entry.entity_id] = dev.area_id
 

@@ -688,6 +688,50 @@ def _draw_archetype_icon(
         draw.ellipse((cx - 6, cy + int(r * 0.34), cx + 6, cy + int(r * 0.46)), fill=accent_rgb)
 
 
+def _derive_banner_headline(spec: NotificationBannerSpec) -> str:
+    """Derive a concise, creative 2-5 word visual kicker without echoing the full notification message."""
+    sev = str(spec.severity or "info").lower()
+    raw_icon = str(spec.icon or "bell").strip().lower()
+    icon = _ICON_ALIASES.get(raw_icon, raw_icon)
+    title_raw = str(spec.title or "").strip()
+    title_low = title_raw.lower()
+
+    if "alarm pending" in title_low:
+        return "ENTRY DELAY · DISARM"
+    if "alarm triggered" in title_low or ((raw_icon == "alarm" or "alarm" in title_low) and sev in ("critical", "emergency")):
+        return "SECURITY BREACH"
+    if icon in ("detector", "flame") or "smoke" in title_low or "carbon monoxide" in title_low:
+        return "LIFE SAFETY ALERT"
+    if icon == "drop" or "water leak" in title_low or "flood" in title_low:
+        return "MOISTURE DETECTED"
+    if icon == "package" or "delivery" in title_low or "package" in title_low:
+        return "DELIVERY ARRIVED"
+    if icon == "camera" or "doorbell" in title_low:
+        return "PERIMETER ACTIVITY"
+    if icon == "lock" and ("disarmed" in title_low or "unlocked" in title_low):
+        return "ACCESS UPDATE"
+    if icon == "lock":
+        return "DOOR SECURITY"
+    if icon == "drum" and ("done" in title_low or "complete" in title_low or "finished" in title_low):
+        return "CYCLE COMPLETE"
+    if raw_icon == "battery" or "battery" in title_low:
+        return "POWER ATTENTION"
+    if icon == "update" or "update available" in title_low:
+        return "SYSTEM UPDATE"
+    if icon == "backup":
+        return "BACKUP STATUS"
+    if icon == "calendar":
+        return "UPCOMING EVENT"
+
+    cat = str(spec.category or "").strip()
+    if cat:
+        return cat.upper()[:28]
+    if title_raw:
+        short = title_raw.split(":", 1)[0].strip()
+        return short[:34] if short else "OTIS ALERT"
+    return "OTIS ALERT"
+
+
 def render_banner_png_bytes(
     spec: NotificationBannerSpec,
     palette: dict[str, Any] | None = None,
@@ -755,15 +799,15 @@ def render_banner_png_bytes(
     has_visual_panel = (not has_snapshot) and bool(spec.calendar_date or spec.category or (spec.icon and spec.icon != "bell"))
     content_left = bar_x2 + 28
     content_right = (
-        int(width * 0.56)
+        int(width * 0.44)
         if has_snapshot
-        else (int(width * 0.72) if has_visual_panel else (width - pad - 34))
+        else (int(width * 0.66) if has_visual_panel else (width - pad - 34))
     )
 
     # Fonts
     font_pill = _load_font(22, bold=True)
-    font_title = _load_font(44 if not has_snapshot else 38, bold=True)
-    font_msg = _load_font(28 if not has_snapshot else 24, bold=False)
+    font_title = _load_font(42 if not has_snapshot else 36, bold=True)
+    font_msg = _load_font(24 if not has_snapshot else 22, bold=True)
     font_metric = _load_font(40, bold=True)
     font_metric_lbl = _load_font(20, bold=True)
     font_footer = _load_font(20, bold=False)
@@ -816,26 +860,41 @@ def render_banner_png_bytes(
     ts_w = ts_bbox[2] - ts_bbox[0]
     draw.text((content_right - ts_w, header_y + 8), ts_label, font=font_pill, fill=(*muted_rgb, 255))
 
-    # 5. Icon badge + Title/Message block
-    icon_radius = 44 if not has_snapshot else 38
+    # 5. Decorative rings + Icon badge + concise visual kicker (never re-print body prose verbatim)
+    icon_radius = 44 if not has_snapshot else 36
     icon_cx = content_left + icon_radius
     icon_cy = header_y + 72 + icon_radius
+    for ring_pad, ring_alpha in ((14, 70), (26, 36)):
+        r_out = icon_radius + ring_pad
+        draw.ellipse(
+            (icon_cx - r_out, icon_cy - r_out, icon_cx + r_out, icon_cy + r_out),
+            outline=(*accent_rgb, ring_alpha),
+            width=2,
+        )
     _draw_archetype_icon(draw, icon_cx, icon_cy, icon_radius, spec.icon, accent_rgb, soft_accent)
 
-    text_left = icon_cx + icon_radius + 24
-    text_max_w = max(200, content_right - text_left)
-    title_lines = _wrap_text(draw, spec.title or "Otis AI Notification", font_title, text_max_w, max_lines=2)
-    cur_y = header_y + 68
-    for line in title_lines:
+    text_left = icon_cx + icon_radius + 26
+    text_max_w = max(180, content_right - text_left)
+    kicker_txt = _derive_banner_headline(spec)
+    kicker_lines = _wrap_text(draw, kicker_txt, font_title, text_max_w, max_lines=2)
+    cur_y = header_y + 74
+    for line in kicker_lines:
         draw.text((text_left, cur_y), line, font=font_title, fill=(*text_rgb, 255))
-        cur_y += 50 if not has_snapshot else 44
+        cur_y += 48 if not has_snapshot else 42
 
-    if spec.message:
-        cur_y += 8
-        msg_lines = _wrap_text(draw, spec.message, font_msg, text_max_w, max_lines=3)
-        for line in msg_lines:
-            draw.text((text_left, cur_y), line, font=font_msg, fill=(*muted_rgb, 255))
-            cur_y += 34 if not has_snapshot else 30
+    # Crisp severity-accent sub-label (room/category context, not duplicated body prose)
+    sub_label_parts: list[str] = []
+    if spec.room:
+        sub_label_parts.append(str(spec.room).strip())
+    if spec.category and str(spec.category).strip().lower() not in kicker_txt.lower():
+        sub_label_parts.append(str(spec.category).strip().title())
+    if not sub_label_parts and spec.severity in _CRITICAL_SEVERITIES:
+        sub_label_parts.append("Immediate Attention")
+    if sub_label_parts:
+        cur_y += 6
+        sub_txt = "  •  ".join(sub_label_parts)[:40]
+        draw.text((text_left, cur_y), sub_txt, font=font_msg, fill=(*accent_rgb, 235))
+        cur_y += 32
 
     # 6. Headline Metric callout box (when provided)
     footer_y = height - pad - 44
@@ -904,6 +963,13 @@ def render_banner_png_bytes(
             outline=(*accent_rgb, 150),
             width=2,
         )
+        # Decorative radial backdrop rings inside visual card
+        for ring_r, ring_alpha in ((96, 65), (132, 35)):
+            draw.ellipse(
+                (vis_cx - ring_r, vis_cy - 22 - ring_r, vis_cx + ring_r, vis_cy - 22 + ring_r),
+                outline=(*accent_rgb, ring_alpha),
+                width=2,
+            )
         if spec.calendar_date and len(spec.calendar_date) == 3:
             mon_txt, day_txt, dow_txt = spec.calendar_date
             hdr_h = 64
@@ -1555,8 +1621,43 @@ class NotificationBroker:
         self._recent_device_tags[key] = (now_ts, fingerprint)
         return False
 
+    @staticmethod
+    def _extract_semantic_update_key(title: str, message: str, canonical_icon: str) -> str | None:
+        """Build a cross-source dedup key for HA/add-on update notifications with differing wording."""
+        combined = f"{title} {message}".lower()
+        looks_like_update = canonical_icon == "update" or (
+            "update" in combined and any(w in combined for w in ("available", "new version", "ready to install", "pending", "installed:"))
+        )
+        if not looks_like_update:
+            return None
+        if any(k in combined for k in ("home assistant core", "ha core", "core update")):
+            target = "ha_core"
+        elif any(k in combined for k in ("home assistant supervisor", "supervisor update")):
+            target = "ha_supervisor"
+        elif any(k in combined for k in ("home assistant operating system", "home assistant os", "haos")):
+            target = "ha_os"
+        elif "hacs" in combined:
+            target = "hacs"
+        else:
+            cleaned = re.sub(r"[^a-z0-9]+", "_", re.sub(r"^update\s+available[:\s-]*", "", title.lower())).strip("_")
+            target = cleaned[:40] or "generic_update"
+        ver_match = re.search(r"\b(\d{4}\.\d+\.\d+(?:\.\d+)?|\d+\.\d+\.\d+)\b", combined)
+        ver = ver_match.group(1) if ver_match else "latest"
+        return f"semantic_update:{target}:{ver}"
+
     def _discover_mobile_notify_services(self, explicit_targets: list[str] | str | None = None) -> list[str]:
         """Resolve target notify.* service names (explicit list or auto-discovered mobile_app_*)."""
+        available_notify: dict[str, Any] = {}
+        services_api = getattr(self.hass, "services", None)
+        if services_api is not None and hasattr(services_api, "async_services"):
+            try:
+                all_services = services_api.async_services() or {}
+                raw_notify = all_services.get("notify")
+                if isinstance(raw_notify, dict):
+                    available_notify = raw_notify
+            except Exception:
+                available_notify = {}
+
         if explicit_targets:
             raw_list = [explicit_targets] if isinstance(explicit_targets, str) else list(explicit_targets)
             cleaned: list[str] = []
@@ -1566,19 +1667,15 @@ class NotificationBroker:
                     continue
                 if svc.startswith("notify."):
                     svc = svc.split(".", 1)[1]
-                if svc and svc not in cleaned:
-                    cleaned.append(svc)
+                if not svc or svc in cleaned:
+                    continue
+                if available_notify and svc not in available_notify:
+                    _LOGGER.debug("Skipping unavailable explicit notify target: notify.%s", svc)
+                    continue
+                cleaned.append(svc)
             return cleaned
 
-        services_api = getattr(self.hass, "services", None)
-        if services_api is None or not hasattr(services_api, "async_services"):
-            return []
-        try:
-            all_services = services_api.async_services() or {}
-            notify_svcs = all_services.get("notify") or {}
-            return sorted(s for s in notify_svcs if str(s).startswith("mobile_app_"))
-        except Exception:
-            return []
+        return sorted(s for s in available_notify if str(s).startswith("mobile_app_"))
 
     def _infer_area_from_text(self, text: str) -> tuple[str | None, str | None]:
         """Match the longest HA Area Registry name mentioned in text (word-boundary safe)."""
@@ -1901,6 +1998,27 @@ class NotificationBroker:
             return matched
 
         seen_user_ids: set[str] = set()
+        area_names_low: set[str] = set()
+        try:
+            area_reg = ar.async_get(self.hass)
+            for a_entry in area_reg.async_list_areas():
+                aname = str(getattr(a_entry, "name", "") or "").strip().lower()
+                if aname:
+                    area_names_low.add(aname)
+        except Exception:
+            area_names_low = set()
+
+        kiosk_tokens = ("tablet", "kiosk", "wallpanel", "chromebook", "panel", "browser")
+        phone_tokens = ("phone", "iphone", "pixel", "galaxy", "android")
+
+        def _is_kiosk_only(svcs: list[str]) -> bool:
+            if not svcs:
+                return False
+            has_phone = any(any(p in s.lower() for p in phone_tokens) for s in svcs)
+            if has_phone:
+                return False
+            return all(any(k in s.lower() for k in kiosk_tokens) for s in svcs)
+
         states_api = getattr(self.hass, "states", None)
         person_states = []
         if states_api is not None and hasattr(states_api, "async_all"):
@@ -1929,6 +2047,8 @@ class NotificationBroker:
                 "user_id": uid or None,
                 "is_admin": bool(getattr(user_obj, "is_admin", False)) if user_obj else False,
                 "is_home": str(getattr(st, "state", "") or "").strip().lower() == "home",
+                "is_area_or_kiosk": name.lower() in area_names_low or _is_kiosk_only(svcs),
+                "is_pet_or_unlinked": not uid and not svcs,
                 "services": svcs,
             })
 
@@ -1943,6 +2063,8 @@ class NotificationBroker:
                 "user_id": uid,
                 "is_admin": bool(getattr(user_obj, "is_admin", False)),
                 "is_home": False,
+                "is_area_or_kiosk": name.lower() in area_names_low or _is_kiosk_only(svcs),
+                "is_pet_or_unlinked": False,
                 "services": svcs,
             })
 
@@ -2011,7 +2133,10 @@ class NotificationBroker:
                     (
                         p
                         for p in profiles
-                        if len(str(p.get("name") or "").strip()) >= 3 and not _is_guest_profile(p)
+                        if len(str(p.get("name") or "").strip()) >= 3
+                        and not _is_guest_profile(p)
+                        and not p.get("is_area_or_kiosk")
+                        and not p.get("is_pet_or_unlinked")
                     ),
                     key=lambda p: len(str(p["name"])),
                     reverse=True,
@@ -2434,7 +2559,10 @@ class NotificationBroker:
     ) -> dict[str, Any]:
         """Orchestrate smart TTS / chime announcement with intelligent auto-speaker routing and amp pre/post-flight."""
         rules = self._get_rules()
-        if not rules.get("announcements_enabled", True) and not (explicit_tts_forced and explicit_player):
+        announcements_allowed = bool(rules.get("announcements_enabled", True)) and bool(
+            rules.get("voice_announcements_enabled", True)
+        )
+        if not announcements_allowed and not (explicit_tts_forced and explicit_player):
             return {"announced": False, "suppressed": True, "reason": "announcements disabled in rules", "target": None}
 
         players = self._resolve_intelligent_announcement_players(
@@ -2736,6 +2864,126 @@ class NotificationBroker:
             _LOGGER.info("Smart Notification spoken announcement delivered via %s", delivered_label)
         return {"announced": True, "suppressed": False, "reason": "announced", "target": delivered_label, "zones": active_zones}
 
+    async def _async_dispatch_tablet_popups(
+        self,
+        *,
+        title: str,
+        message: str,
+        severity: str,
+        camera_entity_id: str | None,
+        signed_url: str | None,
+        context: Context | None = None,
+    ) -> list[str]:
+        """Open fullscreen Browser Mod alert popups on dynamically discovered tablet/kiosk browsers."""
+        services_api = getattr(self.hass, "services", None)
+        if services_api is None or not hasattr(services_api, "has_service"):
+            return []
+        try:
+            if not services_api.has_service("browser_mod", "popup"):
+                return []
+        except Exception:
+            return []
+
+        states_api = getattr(self.hass, "states", None)
+        if states_api is None or not hasattr(states_api, "async_all"):
+            return []
+        try:
+            all_sensors = list(states_api.async_all("sensor") or [])
+        except Exception:
+            return []
+
+        preferred_ids: list[str] = []
+        fallback_ids: list[str] = []
+        for st in all_sensors:
+            eid = str(getattr(st, "entity_id", "") or "").lower()
+            if not eid.endswith("_browser_id"):
+                continue
+            val = str(getattr(st, "state", "") or "").strip()
+            if not val or val.lower() in ("unknown", "unavailable", "none"):
+                continue
+            attrs = getattr(st, "attributes", None) or {}
+            fname = str(attrs.get("friendly_name") or "").lower()
+            hay = f"{eid} {fname}"
+            if any(k in hay for k in ("tablet", "kiosk", "wallpanel")):
+                if val not in preferred_ids:
+                    preferred_ids.append(val)
+            elif val not in fallback_ids:
+                fallback_ids.append(val)
+
+        target_ids = preferred_ids or fallback_ids
+        if not target_ids:
+            return []
+
+        cards: list[dict[str, Any]] = [
+            {
+                "type": "markdown",
+                "content": f"**{title}**\n\n{message}" if message else f"**{title}**",
+            }
+        ]
+        if camera_entity_id:
+            cards.append({
+                "type": "picture-glance",
+                "title": "Live View",
+                "camera_image": camera_entity_id,
+                "entities": [],
+                "tap_action": {"action": "more-info"},
+            })
+        if signed_url:
+            cards.append({
+                "type": "picture",
+                "image": signed_url,
+            })
+
+        if severity in ("critical", "emergency"):
+            try:
+                alarm_eids = [
+                    str(getattr(s, "entity_id", ""))
+                    for s in (states_api.async_all("alarm_control_panel") or [])
+                    if str(getattr(s, "entity_id", "")).startswith("alarm_control_panel.")
+                ]
+            except Exception:
+                alarm_eids = []
+            if alarm_eids:
+                cards.append({
+                    "type": "entities",
+                    "title": "Quick Actions",
+                    "show_header_toggle": False,
+                    "entities": [{"entity": eid} for eid in alarm_eids[:2]],
+                })
+
+        cards.append({
+            "type": "button",
+            "name": "Dismiss Alert",
+            "icon": "mdi:close-circle-outline",
+            "show_state": False,
+            "tap_action": {
+                "action": "fire-dom-event",
+                "browser_mod": {"service": "browser_mod.close_popup"},
+            },
+        })
+
+        popped: list[str] = []
+        for browser_id in target_ids:
+            try:
+                await self.hass.services.async_call(
+                    "browser_mod",
+                    "popup",
+                    {
+                        "deviceID": browser_id,
+                        "title": title,
+                        "dismissable": True,
+                        "autoclose": False,
+                        "size": "wide",
+                        "content": {"type": "vertical-stack", "cards": cards},
+                    },
+                    blocking=False,
+                    context=context,
+                )
+                popped.append(f"browser_mod:{browser_id}")
+            except Exception as err:
+                _LOGGER.debug("browser_mod.popup failed for %s: %s", browser_id, err)
+        return popped
+
     async def async_notify(
         self,
         *,
@@ -2761,6 +3009,7 @@ class NotificationBroker:
         tts: bool | str | None = "auto",
         tts_media_player: str | None = None,
         media_url: str | None = None,
+        popup_tablets: bool | str = "auto",
         theme: str | None = None,
         render_banner: bool = True,
         respect_quiet_hours: bool = True,
@@ -2897,19 +3146,42 @@ class NotificationBroker:
             else "active"
         )
 
-        # 3. Companion App payload (unified iOS + Android schema)
+        # 3. Companion App payload (unified iOS + Android schema with DND/Bedtime bypass on critical alerts)
+        is_alarm_alert = bool(
+            str(eff_icon or "").strip().lower() == "alarm"
+            or "alarm" in str(clean_tag or "").lower()
+            or "alarm pending" in clean_title.lower()
+            or "alarm triggered" in clean_title.lower()
+        )
+        push_payload: dict[str, Any] = {"interruption-level": interruption}
+        if is_critical:
+            push_payload["sound"] = {
+                "name": "default",
+                "critical": 1,
+                "volume": 1.0,
+            }
         mobile_data: dict[str, Any] = {
             "url": deep_link,
             "clickAction": deep_link,
             "notification_icon": _MDI_ICON_MAP.get(canonical_icon, "mdi:bell-ring"),
             "color": sev_hex,
-            "channel": f"otis_{sev}",
+            "channel": (
+                "alarm_stream_max"
+                if (is_critical and is_alarm_alert)
+                else ("alarm_stream" if is_critical else f"otis_{sev}")
+            ),
             "importance": "low" if silent_push else ("high" if is_critical else "default"),
-            "push": {"interruption-level": interruption},
+            "push": push_payload,
         }
         if is_critical:
             mobile_data["priority"] = "high"
             mobile_data["ttl"] = 0
+            mobile_data["vibrationPattern"] = "100, 1000, 100, 1000, 100"
+            mobile_data["ledColor"] = sev_hex
+            mobile_data["alert_once"] = False
+            mobile_data["sticky"] = True
+            if is_alarm_alert:
+                mobile_data["persistent"] = True
         mobile_data["tag"] = mobile_tag
         mobile_data["group"] = f"otis_{sev}"
         if signed_url:
@@ -2936,25 +3208,78 @@ class NotificationBroker:
         seen_svcs: set[str] = set()
         notified_mobile_svcs: list[str] = []
         dedup_key = clean_tag or f"auto_{fingerprint}"
-        for svc_name in mobile_services:
-            if svc_name in seen_svcs:
-                continue
-            seen_svcs.add(svc_name)
-            if not is_critical and self._is_device_deduped(svc_name, dedup_key, fingerprint, int(dedup_seconds)):
-                continue
-            try:
-                await self.hass.services.async_call(
-                    "notify",
-                    svc_name,
-                    {"title": clean_title, "message": body_text, "data": mobile_data},
-                    blocking=False,
-                    context=context,
-                )
-                delivered.append(f"notify.{svc_name}")
-                notified_mobile_svcs.append(svc_name)
-            except Exception as err:
-                _LOGGER.debug("Mobile notify.%s failed: %s", svc_name, err)
-                errors.append(f"notify.{svc_name}: {err}")
+        semantic_update_key = self._extract_semantic_update_key(clean_title, body_text, canonical_icon)
+        semantic_update_window = max(int(dedup_seconds), 600) if semantic_update_key else 0
+
+        async def _send_batch(batch_svcs: list[str]) -> None:
+            eligible: list[str] = []
+            for svc_name in batch_svcs:
+                if svc_name in seen_svcs:
+                    continue
+                seen_svcs.add(svc_name)
+                if not is_critical and self._is_device_deduped(svc_name, dedup_key, fingerprint, int(dedup_seconds)):
+                    continue
+                if (
+                    not is_critical
+                    and semantic_update_key
+                    and self._is_device_deduped(svc_name, semantic_update_key, semantic_update_key, semantic_update_window)
+                ):
+                    _LOGGER.debug(
+                        "Skipping duplicate cross-source update push to notify.%s (%s)",
+                        svc_name,
+                        semantic_update_key,
+                    )
+                    continue
+                eligible.append(svc_name)
+
+            if not eligible:
+                return
+
+            async def _push_one(svc_name: str) -> tuple[str, Exception | None]:
+                try:
+                    await asyncio.wait_for(
+                        self.hass.services.async_call(
+                            "notify",
+                            svc_name,
+                            {"title": clean_title, "message": body_text, "data": mobile_data},
+                            blocking=True,
+                            context=context,
+                        ),
+                        timeout=8.0,
+                    )
+                    return svc_name, None
+                except (TimeoutError, asyncio.TimeoutError) as err:
+                    return svc_name, err
+                except Exception as err:
+                    return svc_name, err
+
+            outcomes = await asyncio.gather(*(_push_one(s) for s in eligible), return_exceptions=False)
+            for svc_name, err in outcomes:
+                if err is None:
+                    delivered.append(f"notify.{svc_name}")
+                    notified_mobile_svcs.append(svc_name)
+                else:
+                    _LOGGER.debug("Mobile notify.%s failed: %s", svc_name, err)
+                    errors.append(f"notify.{svc_name}: {err}")
+
+        await _send_batch(mobile_services)
+
+        # Fallback: if audience='auto' resolved to a narrowed set and every push failed,
+        # retry any remaining household mobile services so phones never silently miss alerts.
+        aud_is_auto = audience is None or (isinstance(audience, str) and audience.strip().lower() in ("", "auto"))
+        if not notified_mobile_svcs and not targets and aud_is_auto:
+            all_fallback, _, _ = await self._async_resolve_audience(
+                audience="everyone",
+                explicit_targets=None,
+                combined_text=f"{clean_title or ''} {clean_message or ''}",
+                canonical_icon=canonical_icon,
+                studio_key=str(inferred.get("studio") or "home"),
+                is_critical=is_critical,
+            )
+            untried = [s for s in all_fallback if s not in seen_svcs]
+            if untried:
+                _LOGGER.debug("Auto-audience push failed on primary targets; retrying fallback household devices: %s", untried)
+                await _send_batch(untried)
 
         # 4. HA Persistent Notification Drawer (auto = warning/high/alert/critical/emergency only)
         if persistent is None or (isinstance(persistent, str) and persistent.strip().lower() == "auto"):
@@ -3066,6 +3391,37 @@ class NotificationBroker:
             if ann_res.get("error"):
                 errors.append(f"tts: {ann_res['error']}")
 
+        # 6. Fullscreen Tablet Popups (Browser Mod) on critical/emergency alerts or explicit popup_tablets=True
+        if isinstance(popup_tablets, bool):
+            should_popup = popup_tablets
+        else:
+            pop_mode = str(popup_tablets or "auto").strip().lower()
+            should_popup = pop_mode in ("always", "true", "1", "yes", "on") or (
+                pop_mode == "auto" and sev in ("critical", "emergency")
+            )
+        tablet_popups: list[str] = []
+        if should_popup and not _is_completion_broadcast:
+            tablet_popups = await self._async_dispatch_tablet_popups(
+                title=clean_title,
+                message=body_text,
+                severity=sev,
+                camera_entity_id=eff_camera,
+                signed_url=signed_url,
+                context=context,
+            )
+            delivered.extend(tablet_popups)
+
+        _LOGGER.info(
+            "Otis Notify '%s' [sev=%s, audience=%s]: delivered=%s, tts=%s, popups=%d, errors=%d",
+            clean_title,
+            sev,
+            resolved_audience,
+            delivered,
+            tts_announced,
+            len(tablet_popups),
+            len(errors),
+        )
+
         return {
             "success": True,
             "deduplicated": False,
@@ -3081,6 +3437,7 @@ class NotificationBroker:
             "tts_announced": tts_announced,
             "tts_suppressed": tts_suppressed,
             "tts_reason": tts_reason,
+            "tablet_popups": tablet_popups,
             "tag": clean_tag,
             "audience": resolved_audience,
             "audience_reason": audience_reason,
@@ -3289,6 +3646,7 @@ class NotificationIntakeWatcher:
         self.broker = broker
         self.rules_manager = rules_manager
         self._unsubs: list[Any] = []
+        self._unsub_ha_started: Any = None
         self._tasks: set[asyncio.Task[Any]] = set()
         self._started = False
 
@@ -3336,8 +3694,8 @@ class NotificationIntakeWatcher:
         self._unsubs.append(bus.async_listen("system_log_event", self._on_system_log_event))
         self._unsubs.append(bus.async_listen("call_service", self._on_call_service))
         self._unsubs.append(bus.async_listen(EVENT_STATE_CHANGED, self._on_state_changed))
-        if hasattr(bus, "async_listen_once"):
-            self._unsubs.append(bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._on_ha_started))
+        if getattr(self.hass, "is_running", False) is not True and hasattr(bus, "async_listen_once"):
+            self._unsub_ha_started = bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._on_ha_started)
         self._started = True
         _LOGGER.debug("NotificationIntakeWatcher started (%d listeners)", len(self._unsubs))
 
@@ -3350,6 +3708,12 @@ class NotificationIntakeWatcher:
                 except Exception:
                     pass
         self._unsubs.clear()
+        if callable(self._unsub_ha_started):
+            try:
+                self._unsub_ha_started()
+            except Exception:
+                pass
+        self._unsub_ha_started = None
         for task in list(self._tasks):
             if not task.done():
                 task.cancel()
@@ -3392,6 +3756,7 @@ class NotificationIntakeWatcher:
 
     @callback
     def _on_ha_started(self, _event: Any) -> None:
+        self._unsub_ha_started = None
         if not self._is_enabled("startup"):
             return
         self._dispatch_intake(
@@ -3523,20 +3888,102 @@ class NotificationIntakeWatcher:
 
     @callback
     def _on_state_changed(self, event: Any) -> None:
-        if not self._is_enabled("updates"):
-            return
         data = getattr(event, "data", None) or {}
         if not isinstance(data, dict):
             return
         eid = str(data.get("entity_id") or "")
-        if not eid.startswith("update."):
-            return
         old_st = data.get("old_state")
         new_st = data.get("new_state")
         if new_st is None:
             return
         old_val = str(getattr(old_st, "state", "") or "").lower()
         new_val = str(getattr(new_st, "state", "") or "").lower()
+
+        if eid.startswith("alarm_control_panel."):
+            if new_val not in ("pending", "triggered") or old_val == new_val:
+                return
+            if not self._is_enabled("alarm_triggered"):
+                return
+            attrs = getattr(new_st, "attributes", None) or {}
+            open_sensors = attrs.get("open_sensors")
+            reason_parts: list[str] = []
+            matched_sensor_eid: str | None = None
+            if isinstance(open_sensors, dict):
+                for s_eid, s_state in open_sensors.items():
+                    s_eid_str = str(s_eid)
+                    if matched_sensor_eid is None:
+                        matched_sensor_eid = s_eid_str
+                    s_st = self.hass.states.get(s_eid_str) if hasattr(self.hass, "states") else None
+                    s_name = str((getattr(s_st, "attributes", None) or {}).get("friendly_name") or s_eid_str)
+                    reason_parts.append(f"{s_name} ({s_state})")
+            elif isinstance(open_sensors, (list, tuple)):
+                for s_eid in open_sensors:
+                    s_eid_str = str(s_eid)
+                    if matched_sensor_eid is None:
+                        matched_sensor_eid = s_eid_str
+                    s_st = self.hass.states.get(s_eid_str) if hasattr(self.hass, "states") else None
+                    s_name = str((getattr(s_st, "attributes", None) or {}).get("friendly_name") or s_eid_str)
+                    reason_parts.append(s_name)
+
+            # Resolve room/area from first tripped sensor so NotificationBroker attaches the closest camera snapshot
+            matched_area: str | None = None
+            if matched_sensor_eid and er is not None and hasattr(er, "async_get"):
+                try:
+                    ent_reg = er.async_get(self.hass)
+                    ent_entry = ent_reg.async_get(matched_sensor_eid)
+                    if ent_entry is not None:
+                        matched_area = getattr(ent_entry, "area_id", None)
+                        if not matched_area and getattr(ent_entry, "device_id", None) and dr is not None:
+                            dev = dr.async_get(self.hass).async_get(ent_entry.device_id)
+                            if dev is not None:
+                                matched_area = getattr(dev, "area_id", None)
+                except Exception:
+                    matched_area = None
+
+            arm_mode = str(attrs.get("arm_mode") or "").strip()
+            delay_val = attrs.get("delay")
+            if new_val == "pending":
+                delay_txt = f" ({delay_val}s)" if delay_val not in (None, "", 0) else ""
+                base_reason = ", ".join(reason_parts) if reason_parts else "Entry sensor tripped"
+                reason_txt = f"Entry delay active{delay_txt}: {base_reason}"
+                if arm_mode:
+                    reason_txt = f"{reason_txt} (Mode: {arm_mode})"
+                alert_title = "ALARM PENDING — Disarm Now"
+                alert_tag = f"alarm_pending_{eid.replace('.', '_')}"
+                dedup_s = 15
+                task_name = "otis_ai_intake_alarm_pending"
+            else:
+                reason_txt = ", ".join(reason_parts) if reason_parts else "Alarm triggered"
+                if arm_mode:
+                    reason_txt = f"{reason_txt} (Mode: {arm_mode})"
+                alert_title = "ALARM TRIGGERED"
+                alert_tag = f"alarm_triggered_{eid.replace('.', '_')}"
+                dedup_s = 30
+                task_name = "otis_ai_intake_alarm_triggered"
+
+            self._spawn(
+                self.broker.async_notify(
+                    title=alert_title,
+                    message=reason_txt[:400],
+                    severity="critical",
+                    icon="alarm",
+                    area=matched_area,
+                    url="/command-center/security",
+                    audience="everyone",
+                    popup_tablets=True,
+                    tts="always",
+                    tag=alert_tag,
+                    actions=[{"action": "URI", "title": "Open Security Panel", "uri": "/command-center/security"}],
+                    dedup_seconds=dedup_s,
+                ),
+                name=task_name,
+            )
+            return
+
+        if not self._is_enabled("updates"):
+            return
+        if not eid.startswith("update."):
+            return
         if new_val != "on" or old_val == "on":
             return
         attrs = getattr(new_st, "attributes", None) or {}
