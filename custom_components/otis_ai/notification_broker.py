@@ -2559,10 +2559,7 @@ class NotificationBroker:
     ) -> dict[str, Any]:
         """Orchestrate smart TTS / chime announcement with intelligent auto-speaker routing and amp pre/post-flight."""
         rules = self._get_rules()
-        announcements_allowed = bool(rules.get("announcements_enabled", True)) and bool(
-            rules.get("voice_announcements_enabled", True)
-        )
-        if not announcements_allowed and not (explicit_tts_forced and explicit_player):
+        if not rules.get("announcements_enabled", True) and not (explicit_tts_forced and explicit_player):
             return {"announced": False, "suppressed": True, "reason": "announcements disabled in rules", "target": None}
 
         players = self._resolve_intelligent_announcement_players(

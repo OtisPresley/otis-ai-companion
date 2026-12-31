@@ -272,8 +272,8 @@ def test_chunk5_translations_and_frontend_ui_synced():
     assert "Verified Live" in tabs_js
 
 
-def test_voice_announcements_enabled_false_suppresses_audio_and_summary_has_alarmo_users():
-    """NotificationBroker honors voice_announcements_enabled=False and lock summary includes redacted alarmo_users."""
+def test_announcements_enabled_independent_of_voice_announcements_and_alarmo_users():
+    """NotificationBroker gates only on announcements_enabled (not voice_announcements_enabled) and lock summary redacts alarmo_users."""
     from custom_components.otis_ai.lock_code_manager import UniversalLockCodeManager
     from custom_components.otis_ai.notification_broker import NotificationBroker
 
@@ -292,11 +292,30 @@ def test_voice_announcements_enabled_false_suppresses_audio_and_summary_has_alar
             }
         },
     )
-    rules_mgr = SimpleNamespace(get_rules=lambda: {"announcements_enabled": True, "voice_announcements_enabled": False})
+    # Regular notification TTS must NOT be suppressed by voice_announcements_enabled=False
+    rules_independent = SimpleNamespace(
+        get_rules=lambda: {
+            "announcements_enabled": True,
+            "voice_announcements_enabled": False,
+            "announcement_tts_player": "media_player.vlc_telnet",
+        }
+    )
+    broker_ind = NotificationBroker(hass, rules_manager=rules_independent)
+    ann_ok = asyncio.run(broker_ind._async_announce_audio(spoken_text="Test alert"))
+    assert ann_ok["announced"] is True
+    assert ann_ok["suppressed"] is False
+    hass.services.async_call.assert_called_once()
+    call_args = hass.services.async_call.call_args[0]
+    assert call_args[0] == "tts"
+    assert call_args[1] == "cloud_say"
+
+    # Regular notification TTS IS suppressed when announcements_enabled=False even if voice_announcements_enabled=True
+    rules_mgr = SimpleNamespace(get_rules=lambda: {"announcements_enabled": False, "voice_announcements_enabled": True})
     broker = NotificationBroker(hass, rules_manager=rules_mgr)
     ann_res = asyncio.run(broker._async_announce_audio(spoken_text="Test alert"))
     assert ann_res["announced"] is False
     assert ann_res["suppressed"] is True
+    assert ann_res["reason"] == "announcements disabled in rules"
 
     lcm = UniversalLockCodeManager(hass, rules_manager=rules_mgr)
     lcm._store = MagicMock(async_load=AsyncMock(return_value=None), async_save=AsyncMock())
